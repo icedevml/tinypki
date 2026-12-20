@@ -114,7 +114,7 @@ async def api_create_invitation(
         case SubjectMode.SIMPLE_DNS:
             if not body.req_simple_dns:
                 raise HTTPException(422, "req_simple_dns is required for SIMPLE_DNS subject_mode")
-            cn = body.req_simple_dns.name
+            cn = None
             sans = [f"dns:{body.req_simple_dns.name}"]
 
         case SubjectMode.SIMPLE_EMAIL:
@@ -126,7 +126,7 @@ async def api_create_invitation(
         case SubjectMode.DEFAULT:
             if not body.req_default:
                 raise HTTPException(422, "req_default is required for DEFAULT subject_mode")
-            cn = None
+            cn = body.req_default.subject_common_name
             sans = body.req_default.subject_alt_names
 
         case _:
