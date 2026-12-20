@@ -60,6 +60,27 @@
             </div>
         </div>
         <main class="col-md-9 ms-sm-auto col-lg-10 px-md-4 mb-5">
+            {% set idx = index_status() %}
+            {% if idx.state == "waiting_for_stepca" %}
+            <div class="alert alert-warning mt-3 mb-0" role="alert">
+                <i class="bi bi-hourglass-split"></i> Waiting for Step CA to create its database tables. The certificate list will appear once Step CA has started.
+            </div>
+            {% elif idx.state == "indexing" %}
+            <div class="alert alert-info mt-3 mb-0" role="alert">
+                <i class="bi bi-arrow-repeat"></i> Indexing certificates from Step CA:
+                {{ idx.indexed_counts.get("x509_certs", 0) }} of {{ idx.source_counts.get("x509_certs", "?") }} done. The list may be incomplete.
+            </div>
+            {% elif idx.state in ("starting", "error") or idx.stale %}
+            <div class="alert alert-danger mt-3 mb-0" role="alert">
+                <i class="bi bi-exclamation-triangle"></i> The certificate index is not up to date with Step CA{% if idx.last_success_at %} (last updated {{ idx.last_success_at }}){% endif %}.
+                {% if idx.last_error %}<br><span class="mono">{{ idx.last_error }}</span>{% endif %}
+            </div>
+            {% endif %}
+            {% if idx.failed_rows %}
+            <div class="alert alert-warning mt-3 mb-0" role="alert">
+                <i class="bi bi-exclamation-circle"></i> {{ idx.failed_rows }} row(s) from Step CA's database could not be indexed. See the index_error table and TinyPKI logs.
+            </div>
+            {% endif %}
             {% block content %}{% endblock %}
             <div class="mt-5">
                 <hr>

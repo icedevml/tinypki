@@ -17,6 +17,7 @@ from .exc import TinyPKIError, TinyPKIErrorReason
 from .key_spec import KeySpec
 from .redeem_helpers import hash_redeem_code
 from ..dbmodels.tinypki import TinyInvitation, KeygenFlow, InvitationStatus
+from ..indexer import indexer
 from ..internal.atrest_key import create_atrest_jwk
 from ..internal.issue_pkcs12 import issue_pkcs12
 from ..middleware import app_logger
@@ -111,6 +112,7 @@ async def do_redeem_code(
 
         raise TinyPKIError(status_code=500, reason=TinyPKIErrorReason.CERT_ISSUANCE_ERROR)
 
+    await indexer.index_issued(str(cert.serial_number))
     return res
 
 

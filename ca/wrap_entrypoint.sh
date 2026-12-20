@@ -30,24 +30,11 @@ DB_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${PG_HOST}:${PG_PORT}
 
 if [ -f "${STEPPATH}/db/MANIFEST" ]; then
   echo "[!] Performing Badger database migration"
-  echo "[!] Setting initial_sync_state to in_progress"
-  QUERY=$(cat <<EOF
-UPDATE tinypki_indexer_meta SET mvalue = '{"state": "in_progress"}' WHERE mkey = 'initial_sync_state';
-EOF
-)
-  psql "${DB_URL}" -c "$QUERY"
   badger-migration -v2 -dir "${STEPPATH}/db" -type=postgresql -database "${DB_URL}"
 
   echo "[!] Deleting Badger database files"
   rm -rf "${STEPPATH}/db/"
 fi
-
-echo "[!] Setting initial_sync_state to synced"
-QUERY=$(cat <<EOF
-UPDATE tinypki_indexer_meta SET mvalue = '{"state": "synced"}' WHERE mkey = 'initial_sync_state';
-EOF
-)
-psql "${DB_URL}" -c "$QUERY"
 
 echo "[!] Launching Step CA"
 exec "${@}"

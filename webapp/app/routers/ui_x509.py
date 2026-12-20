@@ -12,7 +12,7 @@ from starlette_wtf import csrf_protect
 from wtforms.validators import AnyOf, DataRequired
 
 from ..config import CERTS_PER_PAGE
-from ..dbmodels.stepca import X509Certificate
+from ..dbmodels.index import Certificate
 from ..dependencies import get_session, templates
 from ..forms.x509_revoke import X509RevokeForm
 from ..internal.exc import NoCertificateToRevoke, RevokeReqStalledError, NoDefaultProvisioner, TinyPKIError, \
@@ -60,16 +60,16 @@ async def route_x509_certificate(
 ):
     try:
         cert = session.exec(
-            select(X509Certificate)
-            .where(X509Certificate.serial_no == serial_no)
+            select(Certificate)
+            .where(Certificate.serial_no == serial_no)
         ).one()
     except NoResultFound:
         raise TinyPKIError(status_code=404, reason=TinyPKIErrorReason.OBJECT_NOT_FOUND)
 
     raw_issuance_data = None
 
-    if cert.x509_cert_data:
-        raw_issuance_data = flatten(cert.x509_cert_data.raw_issuance_data, reducer='dot')
+    if cert.issuance_data:
+        raw_issuance_data = flatten(cert.issuance_data, reducer='dot')
 
     return templates.TemplateResponse(
         "x509_certificate.html",
@@ -118,8 +118,8 @@ async def route_ui_x509_certificate_revoke(
 ):
     try:
         cert = session.exec(
-            select(X509Certificate)
-            .where(X509Certificate.serial_no == serial_no)
+            select(Certificate)
+            .where(Certificate.serial_no == serial_no)
         ).one()
     except NoResultFound:
         raise TinyPKIError(status_code=404, reason=TinyPKIErrorReason.OBJECT_NOT_FOUND)
