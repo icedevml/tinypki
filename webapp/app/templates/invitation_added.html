@@ -14,6 +14,11 @@
         Please communicate the following details to the user, so to make him able to redeem the invitation
         for the certificate.
     </p>
+    {% if grants_admin %}
+    <div class="alert alert-warning">
+        <i class="bi bi-shield-lock"></i> This invitation grants access to the TinyPKI panel.
+    </div>
+    {% endif %}
     <p>
         <strong>Subject Common Name (CN):</strong> <code>{{ subject_common_name }}</code><br>
         <strong>Subject Alternative Names (SANS):</strong> {% for san in subject_alt_names %}

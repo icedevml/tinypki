@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional, List
 
-from fastapi import APIRouter, Depends, Query, HTTPException
+from fastapi import APIRouter, Depends, Query, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select, or_
 
@@ -35,12 +35,16 @@ class InvitationCreateRequest(BaseModel):
     not_after_days: Optional[int] = Field(
         default=None, description="How many days the certificate will be valid after it's issued. "
                                   "Will use blueprint's default value if null is provided here.")
+    grants_admin: bool = Field(
+        default=False, description="Register the invitation's identity (its CN, or else the first DNS/e-mail SAN) "
+                                   "as a TinyPKI administrator.")
 
 
 class InvitationCreateResponse(BaseModel):
     id: int
     subject_common_name: Optional[str]
     subject_alt_names: list[str]
+    grants_admin: bool
     redeem_code: str
     expires_at: str
 
@@ -53,6 +57,7 @@ class InvitationOut(BaseModel):
     subject_common_name: Optional[str] = Field(...)
     subject_alt_names: List[str] = Field(...)
     not_after_days: int = Field(...)
+    grants_admin: bool = Field(...)
 
     status: InvitationStatus = Field(...)
     created_at: datetime = Field(...)
@@ -95,6 +100,7 @@ def route_api_list_invitations(
 async def api_create_invitation(
     blueprint_name: str,
     body: InvitationCreateRequest,
+    request: Request,
     session: Session = Depends(get_session),
 ) -> InvitationCreateResponse:
     try:
@@ -134,7 +140,8 @@ async def api_create_invitation(
 
     try:
         invitation, redeem_code = await create_invitation(
-            session, blueprint, not_after_days, cn, sans
+            session, blueprint, not_after_days, cn, sans,
+            grants_admin=body.grants_admin, created_by=request.state.auth_client_cert["identity"],
         )
     except TinyPKIError as e:
         raise HTTPException(status_code=e.status_code, detail=e.reason.value)
@@ -143,6 +150,7 @@ async def api_create_invitation(
         id=invitation.id,
         subject_common_name=invitation.subject_common_name,
         subject_alt_names=invitation.subject_alt_names,
+        grants_admin=invitation.grants_admin,
         redeem_code=redeem_code,
         expires_at=invitation.expires_at.isoformat(),
     )

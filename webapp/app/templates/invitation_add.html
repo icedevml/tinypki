@@ -31,6 +31,12 @@
             The certificate will be issued once the user redeems their invitation.
         </p>
 
+        {{ render_field(form.grants_admin) }}
+        <p class="text-muted">
+            The invitation's identity (its Common Name, or else the first DNS or e-mail SAN) becomes a TinyPKI
+            administrator, and the issued certificate can be used to sign in to this panel.
+        </p>
+
         <button class="btn btn-primary" type="submit">Create</button>
     </form>
 </div>

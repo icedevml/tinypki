@@ -1,0 +1,59 @@
+{% extends "_admin_layout.html" %}
+
+{% block content %}
+<div class="d-flex justify-content-between flex-wrap flex-md-nowrap align-items-center pt-3 pb-2 mb-3 border-bottom">
+    <h1 class="h2">Administrators</h1>
+</div>
+
+<div class="mb-3">
+    {% for blueprint in blueprints %}
+    <a class="btn btn-primary" href="/ui/invitations/add/{{ blueprint.name }}?admin=1">Invite administrator ({{ blueprint.name }})</a>
+    {% endfor %}
+</div>
+
+<p>
+    Administrators can use this panel and the API. A client certificate signs in when its Common Name, a DNS SAN or
+    an e-mail SAN equals an administrator's identity, and it was issued through a provisioner registered in TinyPKI,
+    is not expired and not revoked. Revoking a certificate takes effect immediately. Removing an administrator
+    disables all of their certificates for this panel, without revoking them.
+</p>
+
+<div class="table-responsive">
+    <table class="table table-striped">
+        <thead>
+        <tr>
+            <th>Identity</th>
+            <th>Added</th>
+            <th>Added by</th>
+            <th>Valid certificates</th>
+            <th>Actions</th>
+        </tr>
+        </thead>
+        <tbody>
+        {% for admin, certs in admins %}
+        <tr>
+            <td>
+                {{ admin.identity }}
+                {% if admin.identity == me %}<span class="badge text-bg-secondary">you</span>{% endif %}
+            </td>
+            <td>{{ admin.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+            <td>{{ admin.created_by or "bootstrap" }}</td>
+            <td>
+                {% for cert in certs %}
+                <a class="mono" href="/ui/x509/certificate/{{ cert.serial_no }}" style="text-decoration: none;"
+                   title="valid until {{ cert.time_not_after }}">{{ cert.serial_no[:12] }}…</a>{% if not loop.last %}, {% endif %}
+                {% else %}
+                <span class="text-muted">none</span>
+                {% endfor %}
+            </td>
+            <td>
+                {% if admins|length > 1 %}
+                <a class="btn btn-danger btn-sm" href="/ui/admins/{{ admin.identity }}/remove">Remove</a>
+                {% endif %}
+            </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endblock %}

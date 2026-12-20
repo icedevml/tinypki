@@ -89,12 +89,11 @@ CSRF_PROTECT_MIDDLEWARE_KEY = os.environ["CSRF_PROTECT_MIDDLEWARE_KEY"]
 PROXY_AUTH_TOKEN = os.environ.get("PROXY_AUTH_TOKEN")
 CERTS_PER_PAGE = int(os.environ["CERTS_PER_PAGE"])
 PUBLIC_PROXY_CACHE_INTERVAL = int(os.environ["PUBLIC_PROXY_CACHE_INTERVAL"])
-CLIENT_CERT_REVALIDATE_INTERVAL = int(os.environ["CLIENT_CERT_REVALIDATE_INTERVAL"])
-TINYPKI_ALLOW_CERTS = parse_list("TINYPKI_ALLOW_CERTS")
 # Subject of the Step CA admin that TinyPKI creates for itself during bootstrap (see app/bootstrap.py)
 TINYPKI_STEP_ADMIN_SUBJECT = "tinypki-admin"
-# never issue certificates for TinyPKI's own admin identity through invitations
-TINYPKI_DISALLOWED_NAMES = parse_list("TINYPKI_DISALLOWED_NAMES") + [TINYPKI_STEP_ADMIN_SUBJECT]
+# JWK provisioner that bootstrap creates for TinyPKI (its key is held only by TinyPKI)
+TINYPKI_MANAGED_PROVISIONER = "tinypki"
+
 TINYPKI_STEP_CA_URL = os.environ["TINYPKI_STEP_CA_URL"]
 # when empty, the fingerprint of Step CA's root is pinned on first contact and stored in the database
 TINYPKI_STEP_CA_ROOT_FINGERPRINT = parse_fingerprint("TINYPKI_STEP_CA_ROOT_FINGERPRINT")

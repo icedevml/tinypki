@@ -12,7 +12,7 @@ from cryptography.x509 import load_pem_x509_csr
 from jwt.algorithms import ECAlgorithm
 
 from .ca_fingerprint import get_step_ca_verify
-from ..config import TINYPKI_STEP_CA_URL, TINYPKI_DISALLOWED_NAMES
+from ..config import TINYPKI_STEP_CA_URL
 from ..internal.exc import InvalidCSR
 from ..internal.key_spec import KeySpec
 from ..internal.san_utils import map_san, unmap_sans
@@ -114,16 +114,14 @@ async def sign_cert(
         not_after: str,
         template_data: dict
 ) -> dict:
-    """Sign a certificate for an end user; refuses names listed in TINYPKI_DISALLOWED_NAMES."""
+    """Sign a certificate for an end user; refuses reserved names (see app/internal/reserved_names.py)."""
+    from ..internal.reserved_names import is_reserved
+
     sans_vals = [v.partition(":")[2] for v in sans]
 
-    if cn in TINYPKI_DISALLOWED_NAMES:
-        raise RuntimeError("Refusing to issue certificate. Subject Common Name is on the "
-                           "TINYPKI_DISALLOWED_NAMES list.")
-
-    if any((san_val in TINYPKI_DISALLOWED_NAMES) for san_val in sans_vals):
-        raise RuntimeError("Refusing to issue certificate. Some subject alternative names "
-                           "are on the TINYPKI_DISALLOWED_NAMES list.")
+    if await is_reserved(cn, *sans_vals):
+        raise RuntimeError("Refusing to issue certificate. The subject or a SAN is a reserved name "
+                           "(an administrator of Step CA or TinyPKI's own identity).")
 
     return await sign_csr(
         provisioner=provisioner,

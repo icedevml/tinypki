@@ -28,7 +28,7 @@ from cryptography.hazmat.primitives import hashes
 from jwcrypto import jwk
 from sqlmodel import Session, select, func
 
-from .config import (TINYPKI_STEP_CA_URL, TINYPKI_STEP_ADMIN_SUBJECT, TINYPKI_PUBLIC_URL, TINYPKI_ALLOW_CERTS,
+from .config import (TINYPKI_STEP_CA_URL, TINYPKI_STEP_ADMIN_SUBJECT, TINYPKI_PUBLIC_URL, TINYPKI_MANAGED_PROVISIONER,
                      LOG_NAME)
 from .dbmodels.tinypki import TinyBlueprint, KeygenFlow, SubjectMode
 from .dependencies import engine
@@ -41,7 +41,8 @@ from .stepapi.provisioner import get_provisioner_jwk
 
 logger = structlog.stdlib.get_logger(LOG_NAME)
 
-MANAGED_PROVISIONER = "tinypki"
+MANAGED_PROVISIONER = TINYPKI_MANAGED_PROVISIONER
+DEFAULT_FIRST_ADMIN = "tinyadmin"
 ACME_PROVISIONER = "acme"
 DEFAULT_BLUEPRINT = "default"
 
@@ -62,7 +63,7 @@ class BootstrapOptions:
     provisioner_password: Optional[str] = None
 
     max_duration: str = "17760h"
-    first_admin: Optional[str] = None
+    first_admin: str = DEFAULT_FIRST_ADMIN
     wait_seconds: float = 120
 
 
@@ -274,21 +275,31 @@ def _ensure_default_blueprint(provisioner_name: str, result: BootstrapResult) ->
     return blueprint
 
 
-async def _create_admin_invitation(first_admin: str, result: BootstrapResult) -> None:
+async def create_admin_invitation(identity: str, created_by: Optional[str] = None) -> dict:
+    """Invitation that makes `identity` a panel administrator (CN and DNS SAN = identity)."""
     with Session(engine) as session:
         blueprint = session.get(TinyBlueprint, DEFAULT_BLUEPRINT) or session.exec(select(TinyBlueprint)).first()
+
+        if not blueprint:
+            raise BootstrapError("No blueprint exists; run bootstrap first.")
+
         not_after_days = min(blueprint.not_after_days, 365)
         invitation, code = await create_invitation(
-            session, blueprint, not_after_days, first_admin, [f"dns:{first_admin}"]
+            session, blueprint, not_after_days, identity, [f"dns:{identity}"],
+            grants_admin=True, created_by=created_by,
         )
 
-    result.admin_invitation = {
-        "id": invitation.id,
-        "common_name": first_admin,
-        "code": code,
-        "url": f"{TINYPKI_PUBLIC_URL}/code" if TINYPKI_PUBLIC_URL else "/code",
-        "expires_at": invitation.expires_at.isoformat(),
-    }
+        return {
+            "id": invitation.id,
+            "common_name": identity,
+            "code": code,
+            "url": f"{TINYPKI_PUBLIC_URL}/code" if TINYPKI_PUBLIC_URL else "/code",
+            "expires_at": invitation.expires_at.isoformat(),
+        }
+
+
+async def _create_first_admin_invitation(first_admin: str, result: BootstrapResult) -> None:
+    result.admin_invitation = await create_admin_invitation(first_admin)
     result.actions.append(f"Created invitation for the first administrator (CN={first_admin})")
 
 
@@ -299,13 +310,7 @@ async def bootstrap(opts: BootstrapOptions) -> BootstrapResult:
     if managed == bool(opts.provisioner):
         raise BootstrapError("Specify either an admin provisioner (managed mode) or a provisioner (manual mode).")
 
-    first_admin = opts.first_admin or next(iter(TINYPKI_ALLOW_CERTS), None)
-
-    if not first_admin:
-        raise BootstrapError("No name for the first administrator: set TINYPKI_ALLOW_CERTS or pass --first-admin.")
-
-    if first_admin not in TINYPKI_ALLOW_CERTS:
-        raise BootstrapError(f"The first administrator '{first_admin}' must be listed in TINYPKI_ALLOW_CERTS.")
+    first_admin = opts.first_admin
 
     await wait_for_stepca(opts.wait_seconds)
 
@@ -341,7 +346,7 @@ async def bootstrap(opts: BootstrapOptions) -> BootstrapResult:
     _ensure_default_blueprint(provisioner_name, result)
 
     if not state.get("admin_invitation_created"):
-        await _create_admin_invitation(first_admin, result)
+        await _create_first_admin_invitation(first_admin, result)
 
     result.already_done = bool(state.get("completed_at"))
 

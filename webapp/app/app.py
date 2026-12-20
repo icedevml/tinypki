@@ -3,7 +3,6 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 from urllib.parse import unquote
 
-from aiocache import cached
 from asgi_correlation_id import CorrelationIdMiddleware
 from cryptography.hazmat.primitives._serialization import Encoding
 from cryptography.x509 import load_pem_x509_certificate
@@ -16,16 +15,14 @@ from starlette_wtf import CSRFProtectMiddleware
 
 from .middleware import StructLogMiddleware, app_logger
 from .custom_logger import setup_logging
-from .config import PROXY_AUTH_TOKEN, CLIENT_CERT_REVALIDATE_INTERVAL, LOG_JSON_FORMAT, LOG_LEVEL
-from .config import TINYPKI_ALLOW_CERTS, SESSION_MIDDLEWARE_KEY, CSRF_PROTECT_MIDDLEWARE_KEY, \
-    UNSAFE_OVERRIDE_CLIENT_CN
+from .config import PROXY_AUTH_TOKEN, LOG_JSON_FORMAT, LOG_LEVEL
+from .config import SESSION_MIDDLEWARE_KEY, CSRF_PROTECT_MIDDLEWARE_KEY, UNSAFE_OVERRIDE_CLIENT_CN
 from .dependencies import templates
 from .indexer import indexer
-from .internal.cached_upstream import cached_upstream_request
-from .internal.exc import TinyPKIError
+from .internal.client_auth import authenticate_client_cert
+from .internal.exc import TinyPKIError, TinyPKIErrorReason
 from .routers import public_api_proxy, public_api_redeem, api_x509, ui_invitations, ui_provisioners, ui_x509, \
-    public_ui_redeem, ui_blueprints, api_blueprints, api_invitations
-from .stepapi.client_validator import validate_client_cert
+    public_ui_redeem, ui_blueprints, api_blueprints, api_invitations, api_admins, ui_admins
 
 
 setup_logging(json_logs=LOG_JSON_FORMAT, log_level=LOG_LEVEL)
@@ -66,10 +63,7 @@ async def tinypkierror_exception_handler(request: Request, exc: TinyPKIError):
     return exc.serialize(request)
 
 
-@cached(ttl=CLIENT_CERT_REVALIDATE_INTERVAL)
-async def get_forwarded_client_cert(x_client_cert: str):
-    app_logger.info('[!] Revalidating forwarded client certificate...')
-
+def decode_forwarded_client_cert(x_client_cert: str | None) -> bytes | None:
     if not x_client_cert or not x_client_cert.strip():
         # empty or all-whitespace character
         return None
@@ -78,15 +72,15 @@ async def get_forwarded_client_cert(x_client_cert: str):
         # placeholder leftover from Caddy, indicates that there was no client certificate presented
         return None
 
-    if '%' in x_client_cert:
-        # URL Encoded PEM format (nginx)
-        cert_b = load_pem_x509_certificate(unquote(x_client_cert).encode('ascii')).public_bytes(Encoding.DER)
-    else:
-        # Base64 DER encoded (Caddy)
-        cert_b = base64.b64decode(x_client_cert)
+    try:
+        if '%' in x_client_cert:
+            # URL Encoded PEM format (nginx)
+            return load_pem_x509_certificate(unquote(x_client_cert).encode('ascii')).public_bytes(Encoding.DER)
 
-    cached_crl = await cached_upstream_request("/1.0/crl")
-    return await validate_client_cert(cert_b, cached_crl.body)
+        # Base64 DER encoded (Caddy)
+        return base64.b64decode(x_client_cert)
+    except ValueError:
+        raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_INVALID)
 
 
 @app.middleware("http")
@@ -113,59 +107,36 @@ async def check_client_cert(request: Request, call_next):
     if request.url.path.startswith("/public/") or request.url.path == "/code":
         return await call_next(request)
 
-    allowed = False
-    cert_error = None
-
-    if not UNSAFE_OVERRIDE_CLIENT_CN:
-        proxy_auth = request.headers.get("x-proxy-auth")
-        client_cert = request.headers.get("x-client-cert")
-
-        if not PROXY_AUTH_TOKEN or len(PROXY_AUTH_TOKEN) < 16:
-            raise RuntimeError("PROXY_AUTH_TOKEN must be set and must be at least 16 characters long.")
-        elif PROXY_AUTH_TOKEN != proxy_auth:
-            raise RuntimeError("Incorrect X-Proxy-Auth provided.")
-
-        request.state.is_debug = False
-        try:
-            request.state.auth_client_cert = await get_forwarded_client_cert(client_cert)
-        except TinyPKIError as e:
-            cert_error = e
-    else:
-        request.state.is_debug = True
-        request.state.auth_client_cert = dict(UNSAFE_OVERRIDE_CLIENT_CN)
-
-    app_logger.info("Client cert", client_cert=request.state.auth_client_cert)
-
-    if request.state.auth_client_cert:
-        cn = request.state.auth_client_cert.get("Common Name")
-
-        if cn and cn in TINYPKI_ALLOW_CERTS:
-            allowed = True
-
-    if not allowed:
-        if cert_error:
-            error_code = cert_error.reason.name
-            error_msg = cert_error.message
-        elif request.state.auth_client_cert and request.state.auth_client_cert.get("Common Name"):
-            error_code = "AUTH_CLIENT_CERT_NOT_ALLOWED"
-            error_msg = (f"The user CN={request.state.auth_client_cert["Common Name"]} is not allowed to use TinyPKI. "
-                         f"Check if the user is allowlisted in TINYPKI_ALLOW_CERTS environment variable.")
+    try:
+        if UNSAFE_OVERRIDE_CLIENT_CN:
+            request.state.is_debug = True
+            cn = UNSAFE_OVERRIDE_CLIENT_CN.get("Common Name")
+            request.state.auth_client_cert = {"identity": cn, "Common Name": cn, "serial_no": None}
         else:
-            error_code = "AUTH_NO_CLIENT_CERT"
-            error_msg = "Client certificate is required to use TinyPKI, although no certificate was presented."
+            if not PROXY_AUTH_TOKEN or len(PROXY_AUTH_TOKEN) < 16:
+                raise RuntimeError("PROXY_AUTH_TOKEN must be set and must be at least 16 characters long.")
+            elif PROXY_AUTH_TOKEN != request.headers.get("x-proxy-auth"):
+                raise RuntimeError("Incorrect X-Proxy-Auth provided.")
+
+            cert_der = decode_forwarded_client_cert(request.headers.get("x-client-cert"))
+
+            if not cert_der:
+                raise TinyPKIError(401, TinyPKIErrorReason.AUTH_NO_CLIENT_CERT)
+
+            request.state.auth_client_cert = (await authenticate_client_cert(cert_der)).as_state()
+    except TinyPKIError as e:
+        app_logger.info("Client certificate rejected", reason=e.reason.name)
 
         if request.url.path.startswith("/api/"):
-            return JSONResponse({"error": {"code": error_code, "message": error_msg}}, status_code=401)
-        else:
-            return templates.TemplateResponse(
-                "error.html",
-                {
-                    "request": request,
-                    "message": error_msg
-                },
-                status_code=401
-            )
+            return JSONResponse({"error": {"code": e.reason.name, "message": e.message}}, status_code=e.status_code)
 
+        return templates.TemplateResponse(
+            "error.html",
+            {"request": request, "message": e.message},
+            status_code=e.status_code
+        )
+
+    app_logger.info("Client authenticated", client=request.state.auth_client_cert)
     return await call_next(request)
 
 
@@ -231,9 +202,11 @@ app.include_router(public_ui_redeem.router)
 app.include_router(api_x509.router)
 app.include_router(api_blueprints.router)
 app.include_router(api_invitations.router)
+app.include_router(api_admins.router)
 
 # UI for authenticated users
 app.include_router(ui_blueprints.router)
 app.include_router(ui_invitations.router)
 app.include_router(ui_provisioners.router)
 app.include_router(ui_x509.router)
+app.include_router(ui_admins.router)

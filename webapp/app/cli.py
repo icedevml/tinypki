@@ -39,18 +39,37 @@ def _print_result(result) -> None:
     print()
     print(f"Step CA root fingerprint (SHA-256): {result.root_fingerprint}")
 
-    inv = result.admin_invitation
-    if inv:
-        print()
-        print("First administrator setup link:")
-        print(f"  1. Open {inv['url']}")
-        print(f"  2. Enter the code: {inv['code']}")
-        print(f"  3. Import the issued certificate (CN={inv['common_name']}) and Step CA's root into your browser,")
-        print("     then open the TinyPKI panel.")
-        print(f"  The code expires at {inv['expires_at']} UTC and works once.")
+    if result.admin_invitation:
+        _print_admin_invitation(result.admin_invitation, "First administrator setup link:")
 
     print("=" * 72)
     print()
+
+
+def _print_admin_invitation(inv: dict, title: str) -> None:
+    print()
+    print(title)
+    print(f"  1. Open {inv['url']}")
+    print(f"  2. Enter the code: {inv['code']}")
+    print(f"  3. Import the issued certificate (CN={inv['common_name']}) and Step CA's root into your browser,")
+    print("     then open the TinyPKI panel.")
+    print(f"  The code expires at {inv['expires_at']} UTC and works once.")
+
+
+def cmd_admin_link(args) -> int:
+    from .bootstrap import create_admin_invitation, BootstrapError
+    from .internal.exc import TinyPKIError
+
+    try:
+        inv = asyncio.run(create_admin_invitation(args.identity, created_by="cli"))
+    except (BootstrapError, TinyPKIError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+    print("=" * 72)
+    _print_admin_invitation(inv, f"Administrator invitation for {inv['common_name']}:")
+    print("=" * 72)
+    return 0
 
 
 def cmd_bootstrap(args) -> int:
@@ -106,10 +125,15 @@ def main(argv=None) -> int:
     p.add_argument("--provisioner-password-file", help="File with that provisioner's password")
     p.add_argument("--max-duration", default="17760h",
                    help="Max certificate duration for the managed provisioner (default: 17760h, ~2 years)")
-    p.add_argument("--first-admin", help="CN of the first panel administrator (default: first of TINYPKI_ALLOW_CERTS)")
+    p.add_argument("--first-admin", default=os.environ.get("TINYPKI_BOOTSTRAP_FIRST_ADMIN", "tinyadmin"),
+                   help="Identity (CN) of the first panel administrator (default: tinyadmin)")
     p.add_argument("--wait", type=float, default=120, help="Seconds to wait for Step CA (default: 120)")
     p.add_argument("--if-needed", action="store_true", help="Do nothing if bootstrap has completed before")
     p.set_defaults(func=cmd_bootstrap)
+
+    p = sub.add_parser("admin-link", help="Create an administrator invitation (e.g. to regain access)")
+    p.add_argument("identity", help="Identity (CN) of the administrator, e.g. tinyadmin")
+    p.set_defaults(func=cmd_admin_link)
 
     args = parser.parse_args(argv)
     return args.func(args)

@@ -52,6 +52,18 @@ class TinySetting(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
+class TinyAdmin(SQLModel, table=True):
+    """
+    Identity allowed to use the TinyPKI panel and API. A client certificate matches when its CN, a DNS SAN or
+    an e-mail SAN equals the identity (and the certificate passes the checks in app/internal/client_auth.py).
+    """
+    __tablename__ = "admin"
+
+    identity: str = Field(primary_key=True)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    created_by: Optional[str] = Field(default=None, nullable=True)
+
+
 class TinyJWKProvisioner(SQLModel, table=True):
     name: str = Field(primary_key=True)
     provisioner_jwe: str = Field()
@@ -88,6 +100,9 @@ class TinyInvitation(SQLModel, table=True):
     status: InvitationStatus = Field()
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     expires_at: datetime = Field()
+
+    # the invitation's identity (CN, or else the first SAN) becomes a panel administrator
+    grants_admin: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})
 
     serial_no: Optional[str] = Field(unique=True, nullable=True, default=None)
     keygen_flow: Optional[KeygenFlow] = Field(nullable=True)

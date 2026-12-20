@@ -17,6 +17,7 @@ from ..indexer import indexer
 from ..internal.atrest_key import create_atrest_jwk
 from ..internal.duration import days_to_go_duration
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
+from ..internal.invitation_logic import check_invitation_names
 from ..internal.key_spec import KeySpec
 from ..internal.redeem_helpers import make_pkcs12_password
 from ..internal.redeem_logic import lock_invitation, decrypt_invitation_jwk_provisioner, \
@@ -154,6 +155,9 @@ async def route_public_api_redeem_client_side(
 
     try:
         provisioner = decrypt_invitation_jwk_provisioner(invitation)
+
+        await check_invitation_names(session, invitation.subject_common_name, invitation.subject_alt_names,
+                                     invitation.grants_admin)
 
         if invitation.blueprint.keygen_flow != KeygenFlow.CLIENT_SIDE:
             raise RuntimeError("Trying to perform client-side key generation for invitation that requested "
