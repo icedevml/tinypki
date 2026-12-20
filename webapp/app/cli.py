@@ -6,6 +6,7 @@ TinyPKI command line.
     python -m app.cli bootstrap --provisioner my-jwk --provisioner-password-file ./pwd
     python -m app.cli admin-link tinyadmin
     python -m app.cli proxy-token
+    python -m app.cli doctor
 """
 import argparse
 import asyncio
@@ -84,7 +85,7 @@ def _setup_logging() -> None:
 def cmd_gen_secrets(args) -> int:
     from .secrets_util import generate_secrets
 
-    created = generate_secrets(args.directory)
+    created = generate_secrets(args.directory, attach=args.attach)
 
     if created:
         print(f"Generated secrets in {args.directory}: {', '.join(created)}")
@@ -99,6 +100,18 @@ def cmd_proxy_token(args) -> int:
     from .config import PROXY_AUTH_TOKEN
     print(PROXY_AUTH_TOKEN)
     return 0
+
+
+def cmd_doctor(args) -> int:
+    _setup_logging()
+    import logging
+    for noisy in ("httpx", "alembic"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    from .doctor import run_doctor, print_report
+
+    report = asyncio.run(run_doctor(deep=args.deep))
+    print_report(report)
+    return 1 if report.failed else 0
 
 
 def cmd_bootstrap(args) -> int:
@@ -161,7 +174,14 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("gen-secrets", help="Generate missing secrets for the docker compose setup")
     p.add_argument("directory", help="Directory to write the secrets to, e.g. /secrets")
+    p.add_argument("--attach", action="store_true",
+                   help="Only TinyPKI's own secrets (Step CA and the databases are managed elsewhere)")
     p.set_defaults(func=cmd_gen_secrets)
+
+    p = sub.add_parser("doctor", help="Check the configuration and connections, and say what to fix")
+    p.add_argument("--deep", action="store_true",
+                   help="Also authenticate to Step CA's admin API as TinyPKI (issues a short-lived certificate)")
+    p.set_defaults(func=cmd_doctor)
 
     p = sub.add_parser("proxy-token", help="Print the X-Proxy-Auth token for an external reverse proxy")
     p.set_defaults(func=cmd_proxy_token)
