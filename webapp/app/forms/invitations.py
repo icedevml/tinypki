@@ -1,5 +1,5 @@
 from starlette_wtf import StarletteForm
-from wtforms import StringField, TextAreaField, HiddenField
+from wtforms import StringField, TextAreaField, HiddenField, BooleanField
 from wtforms.fields.numeric import IntegerField
 from wtforms.validators import DataRequired, AnyOf, NumberRange
 
@@ -14,6 +14,7 @@ class BaseAddInvitationForm(StarletteForm):
                                             validators=[DataRequired(), NumberRange(min=1)])
     not_after_days = IntegerField("Cert. validity (days)",
                                   validators=[DataRequired(), NumberRange(min=1)])
+    grants_admin = BooleanField("Grants access to the TinyPKI panel")
 
     def assemble_subject_cn(self):
         raise NotImplemented("BaseAddInvitationForm is abstract.")

@@ -16,6 +16,7 @@ from .redeem_helpers import hash_redeem_code
 from ..dbmodels.tinypki import TinyInvitation, KeygenFlow, InvitationStatus
 from ..indexer import indexer
 from ..internal.atrest_key import create_atrest_jwk
+from ..internal.invitation_logic import check_invitation_names
 from ..internal.issue_pkcs12 import issue_pkcs12
 from ..internal.provisioner_store import decrypt_provisioner
 from ..stepapi.sign import sign_cert, CSR
@@ -65,6 +66,8 @@ async def do_redeem_code(
     provisioner = decrypt_invitation_jwk_provisioner(invitation)
 
     try:
+        await check_invitation_names(session, invitation.subject_common_name, invitation.subject_alt_names,
+                                     invitation.grants_admin)
         csr = CSR(cn=invitation.subject_common_name, sans=invitation.subject_alt_names)
         csr.generate(KeySpec.from_string(invitation.blueprint.key_algorithm))
 

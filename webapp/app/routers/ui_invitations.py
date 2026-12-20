@@ -72,7 +72,8 @@ async def _process_invitation_add(request, session, blueprint, form):
     sans = form.assemble_sans()
 
     invitation, redeem_code = await create_invitation(
-        session, blueprint, form.not_after_days.data, cn, sans
+        session, blueprint, form.not_after_days.data, cn, sans,
+        grants_admin=form.grants_admin.data, created_by=request.state.auth_client_cert["identity"],
     )
 
     return templates.TemplateResponse(
@@ -81,6 +82,7 @@ async def _process_invitation_add(request, session, blueprint, form):
             "request": request,
             "subject_common_name": cn,
             "subject_alt_names": sans,
+            "grants_admin": invitation.grants_admin,
             "redeem_code": redeem_code
         }
     )
@@ -96,6 +98,9 @@ async def route_ui_invitation_add(
     submit_nonce = make_submit_nonce()
     blueprint = session.get_one(TinyBlueprint, blueprint_name)
     form = await map_subject_mode_to_form(request, blueprint)
+
+    if request.method == "GET" and request.query_params.get("admin"):
+        form.grants_admin.data = True
 
     if await form.validate_on_submit():
         return await _process_invitation_add(request, session, blueprint, form)

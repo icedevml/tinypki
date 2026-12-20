@@ -7,11 +7,32 @@ from sqlalchemy.exc import IntegrityError, NoResultFound
 from sqlmodel import Session, delete, and_, or_
 
 from ..dbmodels.tinypki import TinyInvitation, TinyBlueprint, InvitationStatus
+from ..internal.admins import invitation_identities, find_admin, add_admin
+from ..internal.reserved_names import is_reserved
 from ..internal.duration import parse_go_duration
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.redeem_helpers import make_redeem_code, hash_redeem_code
 from ..internal.util import make_submit_nonce
 from ..stepapi.provisioner import get_provisioner_record
+
+
+async def check_invitation_names(session: Session, cn: Optional[str], sans: list[str], grants_admin: bool) -> list[str]:
+    """
+    Refuse reserved names, names of administrators in non-administrator invitations, and administrator
+    invitations without a usable identity. Returns the invitation's identities.
+    """
+    if await is_reserved(cn, *[v.partition(":")[2] for v in sans]):
+        raise TinyPKIError(400, TinyPKIErrorReason.NAME_RESERVED)
+
+    identities = invitation_identities(cn, sans)
+
+    if grants_admin:
+        if not identities:
+            raise TinyPKIError(400, TinyPKIErrorReason.ADMIN_INVITATION_WITHOUT_IDENTITY)
+    elif find_admin(session, identities):
+        raise TinyPKIError(400, TinyPKIErrorReason.NAME_IS_ADMIN)
+
+    return identities
 
 
 async def create_invitation(
@@ -20,10 +41,16 @@ async def create_invitation(
         not_after_days: int,
         cn: Optional[str],
         sans: list[str],
+        *,
+        grants_admin: bool = False,
+        created_by: Optional[str] = None,
 ) -> tuple[TinyInvitation, str]:
     """
-    Returns (invitation_obj, plaintext_redeem_code).
+    Returns (invitation_obj, plaintext_redeem_code). With grants_admin=True the invitation's identity (its CN,
+    or else the first DNS/e-mail SAN) is registered as a panel administrator.
     """
+    identities = await check_invitation_names(session, cn, sans, grants_admin)
+
     redeem_code = make_redeem_code()
     redeem_code_hash = hash_redeem_code(redeem_code)
 
@@ -49,6 +76,7 @@ async def create_invitation(
         expires_at=expires_at,
         status=InvitationStatus.CREATED,
         serial_no=None,
+        grants_admin=grants_admin,
     )
 
     try:
@@ -59,6 +87,9 @@ async def create_invitation(
         if isinstance(e.orig, psycopg2.errors.UniqueViolation):
             raise TinyPKIError(400, TinyPKIErrorReason.INVITATION_ALREADY_CREATED)
         raise
+
+    if grants_admin:
+        add_admin(session, identities[0], created_by)
 
     return obj, redeem_code
 

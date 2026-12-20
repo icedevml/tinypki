@@ -11,6 +11,9 @@ minimized hassle.
 * Detailed view for each X.509 Certificate with the ability to revoke it via GUI;
 * Invitations - generate a one-time code that other person/device could redeem for a certificate using a simple
   in-browser key generation and certificate collection process;
+* Administrators - sign in with client certificates issued through TinyPKI, onboarded with administrator invitations;
+  revocation takes effect immediately;
+* Bootstrap - TinyPKI sets up its own provisioner and Step CA admin and prints a setup link for the first administrator;
 
 All features are available both via Web GUI and JSON API.
 

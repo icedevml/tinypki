@@ -22,7 +22,17 @@ class TinyPKIErrorReason(Enum):
     PROVISIONER_ALREADY_EXISTS = "This provisioner is already registered."
     NO_BLUEPRINTS_DEFINED = "This feature requires at least one blueprint to be defined."
     UNABLE_TO_DELETE_RESOURCE_HAS_DEPENDENCIES = "Unable to delete. Other resources depend on that resource."
-    CLIENT_CERT_INVALID = "Failed to verify the presented client certificate. The certificate is incorrectly signed, has invalid path or was revoked."
+    CLIENT_CERT_INVALID = "The presented client certificate is malformed or doesn't allow client authentication."
+    CLIENT_CERT_UNKNOWN = "The presented client certificate was not issued by this Step CA."
+    CLIENT_CERT_REVOKED = "The presented client certificate is revoked."
+    CLIENT_CERT_EXPIRED = "The presented client certificate is expired or not yet valid."
+    CLIENT_CERT_FOREIGN_PROVISIONER = "The presented client certificate was not issued through a provisioner registered in TinyPKI."
+    AUTH_NO_CLIENT_CERT = "A client certificate is required to use TinyPKI, but none was presented."
+    AUTH_NOT_ADMIN = "The presented client certificate doesn't belong to a TinyPKI administrator."
+    LAST_ADMIN = "The last administrator can't be removed."
+    NAME_RESERVED = "The requested name is reserved (an administrator of Step CA or TinyPKI's own identity)."
+    NAME_IS_ADMIN = "The requested name belongs to a TinyPKI administrator. Create an administrator invitation instead."
+    ADMIN_INVITATION_WITHOUT_IDENTITY = "An administrator invitation needs a Common Name, DNS or e-mail SAN to use as the administrator's identity."
     UNACCEPTABLE_CERT_DURATION = "The specified certificate validity duration is unacceptable by the selected JWK provisioner's policy."
 
 

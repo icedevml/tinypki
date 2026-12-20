@@ -39,6 +39,10 @@
                             <i class="bi bi-key"></i>
                             Provisioners
                         </a></li>
+                        <li class="nav-item"><a class="nav-link d-flex gap-2" href="/ui/admins">
+                            <i class="bi bi-shield-lock"></i>
+                            Administrators
+                        </a></li>
                     </ul>
                     <ul class="nav flex-column">
                         <li class="nav-item"><a class="nav-link d-flex gap-2" href="/public/docs">
@@ -49,8 +53,8 @@
                     <hr class="my-3">
                     <ul class="nav flex-column">
                         <li class="nav-item"><span class="nav-link d-flex gap-2" style="color: white;">
-                            {% if request.state.auth_client_cert["Common Name"] %}
-                                <i class="bi bi-person-check-fill"></i> User: {{ request.state.auth_client_cert["Common Name"] }}
+                            {% if request.state.auth_client_cert and request.state.auth_client_cert["identity"] %}
+                                <i class="bi bi-person-check-fill"></i> User: {{ request.state.auth_client_cert["identity"] }}
                             {% else %}
                                 <i class="bi bi-person-x-fill"></i> Not authenticated.
                             {% endif %}

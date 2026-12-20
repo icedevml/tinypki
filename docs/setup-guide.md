@@ -16,8 +16,8 @@ The password of Step CA's first JWK provisioner (`admin`, whose super admin is `
 2. create a Step CA admin `tinypki-admin` of type `ADMIN` (not `SUPER_ADMIN`) bound to that provisioner, so that
    TinyPKI can manage provisioners later using short-lived certificates it issues to itself;
 3. make sure the ACME provisioner `acme` exists (Caddy uses it to obtain the dashboard's certificate);
-4. create the default blueprint and an invitation for the first administrator (the first name in
-   `TINYPKI_ALLOW_CERTS`, `tinyadmin` by default).
+4. create the default blueprint and an administrator invitation for the first administrator (`tinyadmin` by
+   default, see `TINYPKI_BOOTSTRAP_FIRST_ADMIN`).
 
 The `webapp` logs then show the setup link and code for the first administrator, as well as the SHA-256 fingerprint
 of Step CA's root certificate. Unless `TINYPKI_STEP_CA_ROOT_FINGERPRINT` is set, TinyPKI pins this root on first
@@ -52,8 +52,30 @@ doesn't match.
 > [!TIP]
 > Your may need to restart the browser before your new certificates are correctly recognized.
 
-Further administrators are onboarded with invitations: add their Common Name to `TINYPKI_ALLOW_CERTS` and
-create an invitation for it in the dashboard.
+## Administrators
+
+Administrators are managed on the "Administrators" page (and `/api/admins`). A client certificate signs in to the
+dashboard and the API when:
+
+* its Common Name, a DNS SAN or an e-mail SAN equals an administrator's identity,
+* it was issued through a provisioner registered in TinyPKI (the same name from any other provisioner of the CA
+  isn't enough),
+* it is in TinyPKI's index of Step CA's database, not expired and not revoked.
+
+Revoking a certificate takes effect immediately; removing an administrator disables all of their certificates
+for TinyPKI without revoking them. The last administrator can't be removed.
+
+New administrators are added with administrator invitations: check "Grants access to the TinyPKI panel" when
+creating an invitation (`"grants_admin": true` in the API). Its identity (the Common Name, or else the first DNS or
+e-mail SAN) becomes an administrator. Regular invitations can't use an administrator's identity.
+
+TinyPKI never issues certificates for reserved names: its own Step CA admin (`tinypki-admin`) and the subjects of
+all Step CA admins (read from Step CA's admin API; `step` when TinyPKI doesn't manage a provisioner).
+
+To regain access, create an administrator invitation from the command line:
+```
+docker compose exec webapp python -m app.cli admin-link tinyadmin
+```
 
 ## Using an existing JWK provisioner instead
 

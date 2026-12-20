@@ -50,6 +50,9 @@
                 {% else %}
                     <span>—</span>
                 {% endif %}
+                {% if o.grants_admin %}
+                <span class="badge text-bg-warning" title="Grants access to the TinyPKI panel">Admin</span>
+                {% endif %}
             </td>
             <td>
                 {% if o.subject_alt_names %}
