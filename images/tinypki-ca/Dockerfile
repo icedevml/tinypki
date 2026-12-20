@@ -1,4 +1,7 @@
-FROM golang:1.26.0-alpine3.23 AS tool-build
+# cross-compiled on the build platform: no emulation needed for multi-arch images
+FROM --platform=$BUILDPLATFORM golang:1.26.0-alpine3.23 AS tool-build
+ARG TARGETOS
+ARG TARGETARCH
 
 RUN apk add --no-cache git && \
     mkdir /app && \
@@ -6,7 +9,7 @@ RUN apk add --no-cache git && \
     git clone --depth 1 --revision 95e687879ea65e351f02b7644aeec340cf730e4b https://github.com/smallstep/certificates.git
 
 RUN cd /app/certificates && \
-    go build -o badger-migration ./scripts/badger-migration/
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -o badger-migration ./scripts/badger-migration/
 
 FROM smallstep/step-ca:0.29.0
 
