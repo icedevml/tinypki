@@ -1,0 +1,11 @@
+# Build the images from this repository instead of pulling them:
+#   docker compose -f compose.yml -f compose.build.yml up -d --build
+services:
+  secrets:
+    build: webapp
+  bootstrap:
+    build: webapp
+  webapp:
+    build: webapp
+  ca:
+    build: images/tinypki-ca

@@ -28,7 +28,7 @@ from cryptography.hazmat.primitives import hashes
 from jwcrypto import jwk
 from sqlmodel import Session, select, func
 
-from .config import (STEPCA_URL, TINYPKI_STEP_ADMIN_SUBJECT, TINYPKI_PUBLIC_URL, TINYPKI_MANAGED_PROVISIONER,
+from .config import (STEPCA_URL, TINYPKI_STEP_ADMIN_SUBJECT, TINYPKI_PUBLIC_URL, TINYPKI_MANAGED_PROVISIONER, TINYPKI_CRL_URL,
                      LOG_NAME)
 from .dbmodels.tinypki import TinyBlueprint, KeygenFlow, SubjectMode
 from .dependencies import engine
@@ -107,14 +107,14 @@ def _claims(max_duration: str) -> dict:
 
 async def crl_distribution_point(result: BootstrapResult) -> Optional[str]:
     """
-    URL to put into certificates as the CRL distribution point: TINYPKI_PUBLIC_URL + /public/api/crl, but only
-    if Step CA's CRL names the same URL as its Issuing Distribution Point. Relying parties (TinyPKI included)
+    URL to put into certificates as the CRL distribution point: TINYPKI_CRL_URL, but only if Step CA's CRL names
+    the same URL as its Issuing Distribution Point. Relying parties (TinyPKI included)
     reject a CRL whose IDP doesn't match the certificate's distribution point.
     """
-    if not TINYPKI_PUBLIC_URL:
+    if not TINYPKI_CRL_URL:
         return None
 
-    url = TINYPKI_PUBLIC_URL + "/public/api/crl"
+    url = TINYPKI_CRL_URL
 
     async with httpx.AsyncClient(verify=await get_step_ca_verify(), timeout=10) as client:
         res = await client.get(STEPCA_URL + "/1.0/crl")
@@ -135,7 +135,7 @@ async def crl_distribution_point(result: BootstrapResult) -> Optional[str]:
         result.warnings.append(
             f"Certificates won't include a CRL distribution point: Step CA's CRL names {', '.join(idp_urls)} as its "
             f"Issuing Distribution Point, expected {url}. Set crl.idpURL in Step CA's ca.json "
-            f"(DOCKER_TINYPKI_CRL_IDP_URL in the bundle) to {url} and run bootstrap again.")
+            f"(STEPCA_CRL_IDP_URL in the bundle) to {url} and run bootstrap again.")
         return None
 
     return url

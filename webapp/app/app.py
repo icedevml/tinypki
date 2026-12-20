@@ -16,10 +16,11 @@ from starlette_wtf import CSRFProtectMiddleware
 from .middleware import StructLogMiddleware, app_logger
 from .custom_logger import setup_logging
 from .config import PROXY_AUTH_TOKEN, LOG_JSON_FORMAT, LOG_LEVEL
-from .config import SESSION_MIDDLEWARE_KEY, CSRF_PROTECT_MIDDLEWARE_KEY, UNSAFE_OVERRIDE_CLIENT_CN
+from .config import SESSION_MIDDLEWARE_KEY, CSRF_PROTECT_MIDDLEWARE_KEY, UNSAFE_OVERRIDE_CLIENT_CN, TINYPKI_CA_BUNDLE_DIR
 from .dependencies import templates
 from .indexer import indexer
 from .internal.client_auth import authenticate_client_cert
+from .stepapi.ca_fingerprint import write_ca_bundle
 from .internal.exc import TinyPKIError, TinyPKIErrorReason
 from .routers import public_api_proxy, public_api_redeem, api_x509, ui_invitations, ui_provisioners, ui_x509, \
     public_ui_redeem, ui_blueprints, api_blueprints, api_invitations, api_admins, ui_admins
@@ -30,6 +31,16 @@ setup_logging(json_logs=LOG_JSON_FORMAT, log_level=LOG_LEVEL)
 
 @asynccontextmanager
 async def app_lifespan(_app: FastAPI):
+    if TINYPKI_CA_BUNDLE_DIR:
+        for attempt in range(10):
+            try:
+                await write_ca_bundle(TINYPKI_CA_BUNDLE_DIR)
+                app_logger.info("Wrote Step CA certificates for the reverse proxy", directory=TINYPKI_CA_BUNDLE_DIR)
+                break
+            except Exception as e:  # noqa
+                app_logger.warning("Unable to write Step CA certificates, retrying", error=f"{e.__class__.__name__}: {e}")
+                await asyncio.sleep(3)
+
     indexer_task = asyncio.create_task(indexer.run_forever())
 
     yield

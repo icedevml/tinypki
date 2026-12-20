@@ -16,7 +16,9 @@ nor getting a broader understanding of the TinyPKI ecosystem.
 
 2. Launch TinyPKI:
    ```
-   docker compose up --build
+   docker compose -f compose.yml -f compose.build.yml up --build
+   ```
+   (once the images are published, `docker compose up` with just `compose.yml` is enough)
    ```
 
 All secrets are generated on the first start (the `secrets` service) and kept in the `secrets` volume. Then
