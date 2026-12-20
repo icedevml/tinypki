@@ -67,7 +67,7 @@ services:
     image: ghcr.io/icedevml/tinypki-ca:${TINYPKI_VERSION:-latest}
     restart: unless-stopped
     ports:
-      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:${STEPCA_PORT:-9000}:9000"
     environment:
       STEPCA_PASSWORD_FILE: /run/secrets/ca/password
       STEPCA_DB_PASSWORD_FILE: /run/secrets/ca/db_password
@@ -162,7 +162,7 @@ services:
     volumes:
       - secrets:/data/secrets:ro
       - step:/data/step:ro
-      - ./backups:/backups
+      - ${TINYPKI_BACKUP_DIR:-./backups}:/backups
     depends_on:
       db:
         condition: service_healthy
@@ -184,7 +184,7 @@ services:
       - secrets:/data/secrets
       - step:/data/step
       - pgdata:/var/lib/postgresql
-      - ./backups:/backups:ro
+      - ${TINYPKI_BACKUP_DIR:-./backups}:/backups:ro
 
 configs:
   db-init:

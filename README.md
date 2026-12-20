@@ -17,6 +17,19 @@ minimized hassle.
 
 All features are available both via Web GUI and JSON API.
 
+## Quick start
+
+```
+curl -O https://raw.githubusercontent.com/icedevml/tinypki/master/compose.yml
+echo "TINYPKI_HOSTNAME=pki.example.lan" > .env
+docker compose up -d
+docker compose logs bootstrap
+```
+
+The last command prints the setup link and code for the first administrator. See the [Demo Guide](docs/demo-guide.md)
+for the details. Images are published to `ghcr.io/icedevml/tinypki` and `ghcr.io/icedevml/tinypki-ca`: `latest` is the
+newest release, `edge` follows `master` (`TINYPKI_VERSION=edge` in `.env`).
+
 ### Compatibility
 Tested with:
 * Step CA v0.29.0 (25-12-03); Step CLI v0.29.0 (25-12-03)
