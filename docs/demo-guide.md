@@ -6,7 +6,6 @@ nor getting a broader understanding of the TinyPKI ecosystem.
 ## Prerequisites
 
 1. Install [Docker Engine](https://docs.docker.com/engine/install/)
-2. Install [Step CLI](https://github.com/smallstep/cli/releases)
 
 ## Installation
 
@@ -25,19 +24,25 @@ nor getting a broader understanding of the TinyPKI ecosystem.
    docker compose up --build
    ```
 
+On the first start TinyPKI bootstraps itself: it creates its own JWK provisioner and Step CA admin, a default
+blueprint, and an invitation for the first administrator. Look for the box in the `webapp` logs:
+
+```
+First administrator setup link:
+  1. Open https://tinypki.home:9443/code
+  2. Enter the code: XXXX-XXXX-XXXX-XXXX-XXXX
+```
+
 ## Configuration
 
-1. In the project's root directory, run:
-   ```
-   ./onboard.sh
-   ```
-2. Install `ca_roots.pem` in your browser/system as a trusted CA.
-3. Install `step.p12` (password: `admin`) in your browser/system as a client certificate/key.
-4. Execute the following to bind `tinypki.home` to localhost:
+1. Execute the following to bind `tinypki.home` to localhost:
    ```
    sudo sh -c 'echo "127.0.0.1 tinypki.home" >> /etc/hosts'
    ```
+2. Open https://tinypki.home:9443/code (accept the certificate warning for now), enter the code from the logs and
+   follow the steps to obtain your administrator certificate (`CN=tinyadmin`).
+3. Download the root certificate from https://tinypki.home:9443/public/api/roots.pem and compare its SHA-256
+   fingerprint with the one printed in the bootstrap box.
+4. Install the root certificate as a trusted CA and the administrator certificate as a client certificate
+   in your browser/system.
 5. Visit https://tinypki.home:9443/ for the TinyPKI web dashboard.
-6. Go to "Provisioners" -> "Add provisioner" and enter the details displayed by the script from the step 2.
-7. Go to "Blueprints" -> "Create blueprint" and choose your desired configuration (you can just leave the defaults).
-8. Now your TinyPKI instance is fully functional.

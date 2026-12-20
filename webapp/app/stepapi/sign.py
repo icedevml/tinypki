@@ -114,6 +114,7 @@ async def sign_cert(
         not_after: str,
         template_data: dict
 ) -> dict:
+    """Sign a certificate for an end user; refuses names listed in TINYPKI_DISALLOWED_NAMES."""
     sans_vals = [v.partition(":")[2] for v in sans]
 
     if cn in TINYPKI_DISALLOWED_NAMES:
@@ -124,6 +125,31 @@ async def sign_cert(
         raise RuntimeError("Refusing to issue certificate. Some subject alternative names "
                            "are on the TINYPKI_DISALLOWED_NAMES list.")
 
+    return await sign_csr(
+        provisioner=provisioner,
+        csr_pem=csr_pem,
+        subject=cn if cn else sans_vals[0],
+        sans=sans_vals,
+        not_before=not_before,
+        not_after=not_after,
+        template_data=template_data,
+    )
+
+
+async def sign_csr(
+        *,
+        provisioner: dict,
+        csr_pem: str,
+        subject: str,
+        sans: list[str],
+        not_before: str,
+        not_after: str,
+        template_data: dict
+) -> dict:
+    """
+    Sign a CSR through a JWK provisioner, without any checks of the requested names.
+    `sans` are plain values (example.com, 127.0.0.1, ...), Step CA infers their types.
+    """
     jwt_body = {
         "aud": TINYPKI_STEP_CA_URL + "/1.0/sign",
         "exp": datetime.now(tz=timezone.utc) + timedelta(minutes=5),
@@ -131,8 +157,8 @@ async def sign_cert(
         "nbf": datetime.now(tz=timezone.utc),
         "jti": str(uuid.uuid4()),
         "iss": provisioner["name"],
-        "sans": sans_vals,
-        "sub": cn if cn else sans_vals[0],
+        "sans": sans,
+        "sub": subject,
     }
 
     key = ECAlgorithm(ECAlgorithm.SHA256).from_jwk(provisioner["jwk"])
@@ -154,9 +180,8 @@ async def sign_cert(
                                 })
         await res.aread()
 
-        if res.status_code == 403 and res.headers['Content-Type'] == 'application/json':
-            obj = res.json()
-            raise StepSignError(obj['message'])
+        if res.status_code in (400, 401, 403) and res.headers.get('Content-Type', '').startswith('application/json'):
+            raise StepSignError(res.json().get('message', res.text))
         else:
             res.raise_for_status()
 
