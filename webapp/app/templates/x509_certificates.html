@@ -55,7 +55,7 @@
                 {{ cert.time_not_after.strftime('%Y-%m-%d %H:%M') }}
             </td>
             <td>
-                {% if cert.x509_cert_revocation %}
+                {% if cert.revocation %}
                 <span class="badge rounded-pill text-bg-danger">Revoked</span>
 
                 {% if now > cert.time_not_after %}
@@ -94,7 +94,7 @@
                 {% endif %}
             </td>
             <td>
-                {{ cert.x509_cert_data.provisioner_name }}
+                {{ cert.provisioner_name }}
             </td>
             <td class="truncate" title="{{ cert.issuer_name }}">
                 {{ cert.issuer_name }}

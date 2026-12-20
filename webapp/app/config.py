@@ -61,7 +61,6 @@ LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")
 LOG_JSON_FORMAT = strtobool(os.environ.get("LOG_JSON_FORMAT", "false"))
 LOG_NAME = "tinypki.app_logs"
 LOG_NAME_INDEXER = "tinypki.indexer_logs"
-LOG_NAME_REINDEX = "tinypki.reindex_logs"
 LOG_ACCESS_NAME = "tinypki.access_logs"
 LOG_INCLUDE_STACK = True
 
@@ -73,6 +72,15 @@ PG_PORT = int(os.environ["PG_PORT"])
 SQLALCHEMY_DATABASE_URL = (
     f"postgresql://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{PG_HOST}:{PG_PORT}/tinypki"
 )
+# Step CA's own database, read by the indexer (only SELECT on x509_certs, x509_certs_data and
+# revoked_x509_certs is required); defaults to the "stepca" database on the same server
+STEPCA_DATABASE_URL = get_env_var("STEPCA_DATABASE_URL", "") or None
+
+# How often (in seconds) the indexer checks Step CA's database for new rows
+TINYPKI_INDEX_INTERVAL = float(get_env_var("TINYPKI_INDEX_INTERVAL", "2"))
+# How often (in seconds) the indexer compares all keys, regardless of row counts
+TINYPKI_INDEX_RECONCILE_INTERVAL = float(get_env_var("TINYPKI_INDEX_RECONCILE_INTERVAL", "600"))
+
 SQLALCHEMY_ECHO = get_env_var("SQLALCHEMY_ECHO", "") == "true"
 
 ATREST_ENCRYPTION_KEY = os.environ["ATREST_ENCRYPTION_KEY"]

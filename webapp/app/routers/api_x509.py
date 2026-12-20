@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from ..config import CERTS_PER_PAGE
-from ..dbmodels.stepca import X509CertificateRevocation, X509Certificate
+from ..dbmodels.index import Revocation, Certificate
 from ..dependencies import get_session, SessionDep
 from ..internal.exc import NoCertificateToRevoke, RevokeReqStalledError, TinyPKIError, TinyPKIErrorReason
 from ..internal.exc import NoDefaultProvisioner
@@ -27,7 +27,7 @@ class PaginationInfo(BaseModel):
 
 class CertificateListResult(BaseModel):
     count: int = Field(examples=[1])
-    data: List[X509Certificate]
+    data: List[Certificate]
 
 
 class CertificateListResponse(BaseModel):
@@ -52,16 +52,14 @@ def route_api_list_x509_certificates(
         page_no: Optional[int] = Query(1, description="Page number (indexed from 1)"),
         cursor: Optional[str] = Query(
             None,
-            description="ISO date string; only certificates issued on or after this date are returned. "
+            description="ISO date string; only certificates with \"not before\" date on or before this date are returned. "
                         "Pass the value from a previous response to keep pagination stable across requests."),
         session: Session = Depends(get_session)
 ):
     """
     Return a paginated list of X.509 certificates.
 
-    For the initially migrated data, results will be sorted by the certificate's "not before date".
-    Newly issued certificates will be sorted by the actual date and time they were indexed at (usually right
-    before issuance).
+    Results are sorted by the certificate's "not before" date, newest first.
 
     Use `cursor` to anchor pagination — pass back the `cursor` value from the
     first response on subsequent page requests so new certificates issued in the
@@ -165,4 +163,4 @@ def route_api_x509_revoked(session: SessionDep):
     """
     List all revoked certificates.
     """
-    return session.exec(select(X509CertificateRevocation)).all()
+    return session.exec(select(Revocation)).all()

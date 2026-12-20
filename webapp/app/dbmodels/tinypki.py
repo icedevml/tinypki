@@ -6,7 +6,7 @@ from sqlalchemy.orm import RelationshipProperty
 from sqlmodel import Field, SQLModel, Column, JSON, ARRAY, String
 from sqlmodel import Integer, Relationship
 
-from .stepca import X509Certificate
+from .index import Certificate
 
 
 class EnumWithCoerce(Enum):
@@ -41,11 +41,6 @@ class InvitationStatus(EnumWithCoerce):
     EXCEPTION = "EXCEPTION"
     ISSUED = "ISSUED"
     DELETED = "DELETED"
-
-
-class TinySystemMetadata(SQLModel, table=True):
-    key: str = Field(primary_key=True)
-    value: dict = Field(default_factory=dict, sa_column=Column(JSON))
 
 
 class TinyJWKProvisioner(SQLModel, table=True):
@@ -90,11 +85,11 @@ class TinyInvitation(SQLModel, table=True):
     error_message: Optional[str] = Field(nullable=True, default=None)
 
     blueprint: Optional["TinyBlueprint"] = Relationship()
-    x509_cert: Optional["X509Certificate"] = Relationship(
+    certificate: Optional["Certificate"] = Relationship(
         sa_relationship=RelationshipProperty(
-            "X509Certificate",
+            "Certificate",
             back_populates="tiny_invitation",
-            primaryjoin="TinyInvitation.serial_no == X509Certificate.serial_no",
+            primaryjoin="TinyInvitation.serial_no == Certificate.serial_no",
             foreign_keys="[TinyInvitation.serial_no]",
             uselist=False)
     )

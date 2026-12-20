@@ -10,7 +10,7 @@ services:
       - step_data:/home/step
       - "./env/stepca_password:/run/secrets/password:ro"
   db:
-    image: ghcr.io/pgmq/pg18-pgmq:v1.10.1
+    image: postgres:18.1-alpine
     restart: always
     shm_size: 128mb
     env_file:

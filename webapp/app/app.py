@@ -1,7 +1,6 @@
 import base64
-from contextlib import asynccontextmanager
-from datetime import datetime
-from datetime import timezone, timedelta
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from urllib.parse import unquote
 
 from aiocache import cached
@@ -11,7 +10,6 @@ from cryptography.x509 import load_pem_x509_certificate
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from sqlmodel import Session
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import JSONResponse, RedirectResponse
 from starlette_wtf import CSRFProtectMiddleware
@@ -21,10 +19,10 @@ from .custom_logger import setup_logging
 from .config import PROXY_AUTH_TOKEN, CLIENT_CERT_REVALIDATE_INTERVAL, LOG_JSON_FORMAT, LOG_LEVEL
 from .config import TINYPKI_ALLOW_CERTS, SESSION_MIDDLEWARE_KEY, CSRF_PROTECT_MIDDLEWARE_KEY, \
     UNSAFE_OVERRIDE_CLIENT_CN
-from .dbmodels.tinypki import TinySystemMetadata
-from .dependencies import templates, engine
+from .dependencies import templates
+from .indexer import indexer
 from .internal.cached_upstream import cached_upstream_request
-from .internal.exc import TinyPKIError, TinyPKIErrorReason
+from .internal.exc import TinyPKIError
 from .routers import public_api_proxy, public_api_redeem, api_x509, ui_invitations, ui_provisioners, ui_x509, \
     public_ui_redeem, ui_blueprints, api_blueprints, api_invitations
 from .stepapi.client_validator import validate_client_cert
@@ -35,7 +33,13 @@ setup_logging(json_logs=LOG_JSON_FORMAT, log_level=LOG_LEVEL)
 
 @asynccontextmanager
 async def app_lifespan(_app: FastAPI):
+    indexer_task = asyncio.create_task(indexer.run_forever())
+
     yield
+
+    indexer_task.cancel()
+    with suppress(asyncio.CancelledError):
+        await indexer_task
 
     # after app
     def close_psycopg():
@@ -83,22 +87,6 @@ async def get_forwarded_client_cert(x_client_cert: str):
 
     cached_crl = await cached_upstream_request("/1.0/crl")
     return await validate_client_cert(cert_b, cached_crl.body)
-
-
-@app.middleware("http")
-async def check_indexer_healthy(request: Request, call_next):
-    if request.url.path.startswith("/public/"):
-        return await call_next(request)
-
-    with Session(engine) as session:
-        sync_state_record = session.get(TinySystemMetadata, "sync_state")
-        val = sync_state_record.value
-
-        if not val or val.get("state") != "healthy" or datetime.now(timezone.utc) - datetime.fromisoformat(
-                val["ts"]) > timedelta(seconds=60):
-            return TinyPKIError(503, TinyPKIErrorReason.INDEXER_UNHEALTHY).serialize(request)
-
-    return await call_next(request)
 
 
 @app.middleware("http")
@@ -189,6 +177,8 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 
+templates.env.globals["index_status"] = indexer.status_view
+
 app.mount("/public/static", StaticFiles(directory="app/static"), name="static")
 
 
@@ -200,6 +190,20 @@ async def route_main():
 @app.get("/ui", response_class=HTMLResponse, include_in_schema=False)
 def route_ui():
     return RedirectResponse("/ui/x509/certificates")
+
+
+@app.get("/public/healthz", summary="Health check")
+def route_healthz():
+    """
+    Liveness of the TinyPKI web application and the state of the certificate index.
+    Returns 503 when the index has not been successfully updated recently.
+    """
+    st = indexer.status_view()
+    healthy = st["state"] in ("healthy", "indexing") and not st["stale"]
+    return JSONResponse(
+        {"status": "ok" if healthy else "degraded", "index": {"state": st["state"], "stale": st["stale"]}},
+        status_code=200 if healthy else 503
+    )
 
 
 # shorthand for /public/ui/redeem

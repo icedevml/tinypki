@@ -6,7 +6,7 @@ from sqlalchemy import func
 from sqlmodel import Session, select, or_, and_
 
 from ..config import CERTS_PER_PAGE
-from ..dbmodels.stepca import X509Certificate
+from ..dbmodels.index import Certificate as X509Certificate
 
 
 def common_list_x509_certificates(
@@ -36,7 +36,7 @@ def common_list_x509_certificates(
 
     if page_no == 1:
         if len(certificates) > 0:
-            cutoff = certificates[0].indexed_at.isoformat()
+            cutoff = certificates[0].time_not_before.isoformat()
         else:
             cutoff = None
 
@@ -51,7 +51,7 @@ def build_list_certificates_query(*, page_no: Optional[int], search: Optional[st
         query = select(X509Certificate)
 
     if cutoff:
-        cond_start_id = X509Certificate.indexed_at <= datetime.fromisoformat(cutoff)
+        cond_start_id = X509Certificate.time_not_before <= datetime.fromisoformat(cutoff)
     else:
         cond_start_id = True
 
@@ -86,7 +86,7 @@ def build_list_certificates_query(*, page_no: Optional[int], search: Optional[st
         if not page_no:
             page_no = 1
 
-        query = query.order_by(X509Certificate.indexed_at.desc())
+        query = query.order_by(X509Certificate.time_not_before.desc(), X509Certificate.serial_no.desc())
         query = query.offset((page_no - 1) * CERTS_PER_PAGE).limit(CERTS_PER_PAGE)
 
     return query

@@ -13,6 +13,7 @@ from sqlmodel import Session
 
 from ..dbmodels.tinypki import TinyInvitation, KeygenFlow, InvitationStatus
 from ..dependencies import get_session
+from ..indexer import indexer
 from ..internal.atrest_key import create_atrest_jwk
 from ..internal.duration import days_to_go_duration
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
@@ -198,6 +199,7 @@ async def route_public_api_redeem_client_side(
         .values(status=InvitationStatus.ISSUED, serial_no=str(cert.serial_number), keygen_flow=KeygenFlow.CLIENT_SIDE)
     )
     session.commit()
+    await indexer.index_issued(str(cert.serial_number))
 
     return {
         "certChain": "\n".join(cert.public_bytes(Encoding.PEM).strip().decode("ascii") for cert in cert_chain)
