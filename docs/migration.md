@@ -2,10 +2,10 @@
 
 ## Prerequisites
 
-Before migrating your existing Step CA instance, make sure that you have at least one JWK provisioner configured,
-and that you know the password for it.
-
-If you are not sure, please [Add a JWK provisioner](https://smallstep.com/docs/step-ca/provisioners/#example) first.
+Before migrating your existing Step CA instance, make sure that you have a JWK provisioner whose admin is a
+super admin (with remote provisioner management) and that you know its password. TinyPKI's bootstrap uses it once
+to create its own provisioner and admin. Without remote provisioner management, prepare any JWK provisioner
+and register it with `python -m app.cli bootstrap --provisioner NAME --provisioner-password-file FILE` instead.
 
 ## Preparing migration
 
@@ -22,3 +22,7 @@ If you are not sure, please [Add a JWK provisioner](https://smallstep.com/docs/s
 ## Migrating
 
 Run `docker compose up --build`. The Badger database will automatically be migrated upon first launch.
+
+If the first JWK provisioner isn't called `admin` or its super admin isn't `step`, set
+`TINYPKI_BOOTSTRAP_ADMIN_PROVISIONER` and `TINYPKI_BOOTSTRAP_ADMIN_SUBJECT` in `env/tinypki.env`, and point
+`TINYPKI_BOOTSTRAP_PASSWORD_FILE` to a file with that provisioner's password.

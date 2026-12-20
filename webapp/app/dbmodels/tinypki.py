@@ -43,6 +43,15 @@ class InvitationStatus(EnumWithCoerce):
     DELETED = "DELETED"
 
 
+class TinySetting(SQLModel, table=True):
+    """Small pieces of state TinyPKI keeps for itself (pinned root fingerprint, bootstrap state)."""
+    __tablename__ = "setting"
+
+    key: str = Field(primary_key=True)
+    value: dict = Field(sa_column=Column(JSON, nullable=False))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
 class TinyJWKProvisioner(SQLModel, table=True):
     name: str = Field(primary_key=True)
     provisioner_jwe: str = Field()

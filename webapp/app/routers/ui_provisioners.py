@@ -1,8 +1,5 @@
-import time
-
 import psycopg2
 from fastapi import APIRouter, Request, Depends
-from jwcrypto import jwt
 from jwcrypto.jwe import InvalidJWEData
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
@@ -14,7 +11,7 @@ from wtforms.validators import DataRequired, AnyOf
 from ..dbmodels.tinypki import TinyJWKProvisioner
 from ..dependencies import get_session, templates
 from ..forms.provisioners import AddProvisionerForm, DeleteProvisionerForm
-from ..internal.atrest_key import create_atrest_jwk
+from ..internal.provisioner_store import save_provisioner
 from ..internal.exc import ProvisionerNotFound, TinyPKIError, TinyPKIErrorReason
 from ..stepapi.provisioner import get_provisioner_jwk
 
@@ -47,38 +44,8 @@ async def _process_provisioner_add(session: Session, form: AddProvisionerForm):
     except (ProvisionerNotFound, InvalidJWEData):
         raise TinyPKIError(403, TinyPKIErrorReason.PROVISIONER_FAILED_LOGIN)
 
-    key = create_atrest_jwk()
-
-    plaintext_to_enc = {
-        "provisioner": provisioner,
-        "iat": int(time.time()),
-        "aud": "stored-jwk-provisioner"
-    }
-    protected_hdr = {
-        "alg": "A256GCMKW",
-        "enc": "A256GCM",
-        "kid": key["kid"],
-    }
-
-    token_obj = jwt.JWT(header=protected_hdr, claims=plaintext_to_enc)
-    token_obj.make_encrypted_token(key=key)
-    token = token_obj.serialize()
-
-    # check if there is any provisioner in the DB already
-    is_default = form.make_default.data
-    count = session.exec(select(func.count()).select_from(TinyJWKProvisioner)).one()
-
-    if count == 0:
-        is_default = True
-
     try:
-        session.add(TinyJWKProvisioner(
-            name=form.name.data,
-            provisioner_jwe=token,
-            provisioner_jwe_kid=key["kid"],
-            is_default=is_default,
-        ))
-        session.commit()
+        save_provisioner(session, provisioner, make_default=form.make_default.data)
     except IntegrityError:
         raise TinyPKIError(403, TinyPKIErrorReason.PROVISIONER_ALREADY_EXISTS)
 

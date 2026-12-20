@@ -114,6 +114,7 @@ async def check_client_cert(request: Request, call_next):
         return await call_next(request)
 
     allowed = False
+    cert_error = None
 
     if not UNSAFE_OVERRIDE_CLIENT_CN:
         proxy_auth = request.headers.get("x-proxy-auth")
@@ -125,7 +126,10 @@ async def check_client_cert(request: Request, call_next):
             raise RuntimeError("Incorrect X-Proxy-Auth provided.")
 
         request.state.is_debug = False
-        request.state.auth_client_cert = await get_forwarded_client_cert(client_cert)
+        try:
+            request.state.auth_client_cert = await get_forwarded_client_cert(client_cert)
+        except TinyPKIError as e:
+            cert_error = e
     else:
         request.state.is_debug = True
         request.state.auth_client_cert = dict(UNSAFE_OVERRIDE_CLIENT_CN)
@@ -133,13 +137,16 @@ async def check_client_cert(request: Request, call_next):
     app_logger.info("Client cert", client_cert=request.state.auth_client_cert)
 
     if request.state.auth_client_cert:
-        cn = request.state.auth_client_cert["Common Name"]
+        cn = request.state.auth_client_cert.get("Common Name")
 
-        if cn in TINYPKI_ALLOW_CERTS:
+        if cn and cn in TINYPKI_ALLOW_CERTS:
             allowed = True
 
     if not allowed:
-        if request.state.auth_client_cert and request.state.auth_client_cert.get("Common Name"):
+        if cert_error:
+            error_code = cert_error.reason.name
+            error_msg = cert_error.message
+        elif request.state.auth_client_cert and request.state.auth_client_cert.get("Common Name"):
             error_code = "AUTH_CLIENT_CERT_NOT_ALLOWED"
             error_msg = (f"The user CN={request.state.auth_client_cert["Common Name"]} is not allowed to use TinyPKI. "
                          f"Check if the user is allowlisted in TINYPKI_ALLOW_CERTS environment variable.")

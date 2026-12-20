@@ -1,13 +1,10 @@
 import datetime
-import json
 import time
 import traceback
 from typing import Optional
 
 from cryptography import x509
-from fastapi import HTTPException
 from jwcrypto import jwt
-from jwcrypto.common import JWException
 from sqlalchemy import update
 from sqlalchemy.exc import NoResultFound
 from sqlmodel import Session, select, and_, or_
@@ -20,7 +17,7 @@ from ..dbmodels.tinypki import TinyInvitation, KeygenFlow, InvitationStatus
 from ..indexer import indexer
 from ..internal.atrest_key import create_atrest_jwk
 from ..internal.issue_pkcs12 import issue_pkcs12
-from ..middleware import app_logger
+from ..internal.provisioner_store import decrypt_provisioner
 from ..stepapi.sign import sign_cert, CSR
 
 
@@ -51,15 +48,7 @@ def decrypt_invitation_jwk_provisioner(invitation: TinyInvitation):
     if not invitation.blueprint.jwk_provisioner:
         raise TinyPKIError(status_code=500, reason=TinyPKIErrorReason.NO_SUCH_JWK_PROVISIONER)
 
-    token = jwt.JWT(algs=["A256GCMKW", "A256GCM"], check_claims={"aud": "stored-jwk-provisioner"})
-
-    try:
-        token.deserialize(invitation.blueprint.jwk_provisioner.provisioner_jwe, key=create_atrest_jwk())
-    except JWException:
-        app_logger.exception("Failed to decode JWT.")
-        raise HTTPException(401, "Invalid token.")
-
-    return json.loads(token.claims)["provisioner"]
+    return decrypt_provisioner(invitation.blueprint.jwk_provisioner.provisioner_jwe)
 
 
 async def do_redeem_code(

@@ -45,7 +45,7 @@ def parse_list(var_name):
 
 
 def parse_fingerprint(var_name):
-    data = os.environ[var_name]
+    data = os.environ.get(var_name, "")
 
     if not data or not data.strip():
         return ""
@@ -91,9 +91,17 @@ CERTS_PER_PAGE = int(os.environ["CERTS_PER_PAGE"])
 PUBLIC_PROXY_CACHE_INTERVAL = int(os.environ["PUBLIC_PROXY_CACHE_INTERVAL"])
 CLIENT_CERT_REVALIDATE_INTERVAL = int(os.environ["CLIENT_CERT_REVALIDATE_INTERVAL"])
 TINYPKI_ALLOW_CERTS = parse_list("TINYPKI_ALLOW_CERTS")
-TINYPKI_DISALLOWED_NAMES = parse_list("TINYPKI_DISALLOWED_NAMES")
+# Subject of the Step CA admin that TinyPKI creates for itself during bootstrap (see app/bootstrap.py)
+TINYPKI_STEP_ADMIN_SUBJECT = "tinypki-admin"
+# never issue certificates for TinyPKI's own admin identity through invitations
+TINYPKI_DISALLOWED_NAMES = parse_list("TINYPKI_DISALLOWED_NAMES") + [TINYPKI_STEP_ADMIN_SUBJECT]
 TINYPKI_STEP_CA_URL = os.environ["TINYPKI_STEP_CA_URL"]
+# when empty, the fingerprint of Step CA's root is pinned on first contact and stored in the database
 TINYPKI_STEP_CA_ROOT_FINGERPRINT = parse_fingerprint("TINYPKI_STEP_CA_ROOT_FINGERPRINT")
+
+# Public URL of TinyPKI, e.g. https://pki.example.lan; used in printed invitation links and as the
+# CRL distribution point in certificates issued through TinyPKI's managed provisioner
+TINYPKI_PUBLIC_URL = get_env_var("TINYPKI_PUBLIC_URL", "").rstrip("/") or None
 PBKDF2_SALT = binascii.unhexlify(os.environ["PBKDF2_SALT"])
 PBKDF2_ITERATIONS = int(os.environ["PBKDF2_ITERATIONS"])
 UNSAFE_OVERRIDE_CLIENT_CN = None

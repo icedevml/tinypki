@@ -1,0 +1,119 @@
+"""
+TinyPKI command line.
+
+    python -m app.cli bootstrap --admin-provisioner admin --admin-password-file /run/secrets/password
+    python -m app.cli bootstrap --provisioner my-jwk --provisioner-password-file ./pwd
+"""
+import argparse
+import asyncio
+import os
+import sys
+
+from .config import LOG_JSON_FORMAT, LOG_LEVEL
+from .custom_logger import setup_logging
+
+
+def _read_secret(path: str | None) -> str | None:
+    if not path:
+        return None
+
+    with open(path, "r") as f:
+        return f.read().strip()
+
+
+def _print_result(result) -> None:
+    print()
+    print("=" * 72)
+
+    if result.actions:
+        print("TinyPKI bootstrap finished:")
+        for action in result.actions:
+            print(f"  - {action}")
+    else:
+        print("TinyPKI bootstrap: everything was already in place.")
+
+    for warning in result.warnings:
+        print()
+        print(f"WARNING: {warning}")
+
+    print()
+    print(f"Step CA root fingerprint (SHA-256): {result.root_fingerprint}")
+
+    inv = result.admin_invitation
+    if inv:
+        print()
+        print("First administrator setup link:")
+        print(f"  1. Open {inv['url']}")
+        print(f"  2. Enter the code: {inv['code']}")
+        print(f"  3. Import the issued certificate (CN={inv['common_name']}) and Step CA's root into your browser,")
+        print("     then open the TinyPKI panel.")
+        print(f"  The code expires at {inv['expires_at']} UTC and works once.")
+
+    print("=" * 72)
+    print()
+
+
+def cmd_bootstrap(args) -> int:
+    from .bootstrap import bootstrap, BootstrapOptions, BootstrapError, is_bootstrapped
+
+    if args.if_needed and is_bootstrapped():
+        print("TinyPKI is already bootstrapped, nothing to do.")
+        return 0
+
+    opts = BootstrapOptions(
+        admin_provisioner=args.admin_provisioner if not args.provisioner else None,
+        admin_subject=args.admin_subject,
+        admin_password=_read_secret(args.admin_password_file),
+        provisioner=args.provisioner,
+        provisioner_password=_read_secret(args.provisioner_password_file),
+        max_duration=args.max_duration,
+        first_admin=args.first_admin,
+        wait_seconds=args.wait,
+    )
+
+    if opts.admin_provisioner and not opts.admin_password:
+        print("error: --admin-password-file is required in managed mode", file=sys.stderr)
+        return 2
+
+    if opts.provisioner and not opts.provisioner_password:
+        print("error: --provisioner-password-file is required with --provisioner", file=sys.stderr)
+        return 2
+
+    try:
+        result = asyncio.run(bootstrap(opts))
+    except BootstrapError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+    _print_result(result)
+    return 0
+
+
+def main(argv=None) -> int:
+    setup_logging(json_logs=LOG_JSON_FORMAT, log_level=LOG_LEVEL)
+
+    parser = argparse.ArgumentParser(prog="tinypki")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("bootstrap", help="Set up Step CA and TinyPKI (idempotent)")
+    p.add_argument("--admin-provisioner", default=os.environ.get("TINYPKI_BOOTSTRAP_ADMIN_PROVISIONER", "admin"),
+                   help="JWK provisioner of a Step CA super admin (managed mode, default: admin)")
+    p.add_argument("--admin-subject", default=os.environ.get("TINYPKI_BOOTSTRAP_ADMIN_SUBJECT", "step"),
+                   help="Subject of that super admin (default: step)")
+    p.add_argument("--admin-password-file", default=os.environ.get("TINYPKI_BOOTSTRAP_PASSWORD_FILE"),
+                   help="File with the super admin provisioner's password; used once, never stored")
+    p.add_argument("--provisioner", help="Use this existing JWK provisioner instead (manual mode)")
+    p.add_argument("--provisioner-password-file", help="File with that provisioner's password")
+    p.add_argument("--max-duration", default="17760h",
+                   help="Max certificate duration for the managed provisioner (default: 17760h, ~2 years)")
+    p.add_argument("--first-admin", help="CN of the first panel administrator (default: first of TINYPKI_ALLOW_CERTS)")
+    p.add_argument("--wait", type=float, default=120, help="Seconds to wait for Step CA (default: 120)")
+    p.add_argument("--if-needed", action="store_true", help="Do nothing if bootstrap has completed before")
+    p.set_defaults(func=cmd_bootstrap)
+
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
