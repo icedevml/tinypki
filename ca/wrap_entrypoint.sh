@@ -5,8 +5,8 @@ set -e
 export STEPPATH=$(step path)
 
 echo "[!] Before original entrypoint"
-export PGPASSWORD=$POSTGRES_PASSWORD
-until pg_isready -h "$PG_HOST" -p "$PG_PORT" -U "$POSTGRES_USER" -d "stepca"; do
+DB_URL=$(cd /extra && python3 -c "from common_cfg import db_url; print(db_url())")
+until pg_isready -d "${DB_URL}"; do
   echo "[!] Waiting for postgres to come up..."
   sleep 1
 done
@@ -25,8 +25,6 @@ fi
 
 echo "[!] Patch config on run"
 python -u /extra/patch_cfg_run.py
-
-DB_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${PG_HOST}:${PG_PORT}/stepca"
 
 if [ -f "${STEPPATH}/db/MANIFEST" ]; then
   echo "[!] Performing Badger database migration"

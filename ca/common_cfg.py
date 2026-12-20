@@ -1,17 +1,25 @@
 import os
+from urllib.parse import quote
+
+
+def db_url() -> str:
+    host = os.environ.get("STEPCA_DB_HOST", "db")
+    port = os.environ.get("STEPCA_DB_PORT", "5432")
+    user = os.environ.get("STEPCA_DB_USER", "stepca")
+    name = os.environ.get("STEPCA_DB_NAME", "stepca")
+
+    with open(os.environ["STEPCA_DB_PASSWORD_FILE"], "r") as f:
+        password = f.read().strip()
+
+    return f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{name}"
 
 
 def cfg_patch_db(config: dict):
     # force to use PostgreSQL instead of the default badgerv2
-    PG_HOST = os.environ["PG_HOST"]
-    PG_PORT = os.environ["PG_PORT"]
-    POSTGRES_USER = os.environ["POSTGRES_USER"]
-    POSTGRES_PASSWORD = os.environ["POSTGRES_PASSWORD"]
-
     config["db"] = {
         "type": "postgresql",
-        "dataSource": f"postgresql://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{PG_HOST}:{PG_PORT}/stepca",
-        "database": "stepca",
+        "dataSource": db_url(),
+        "database": os.environ.get("STEPCA_DB_NAME", "stepca"),
         "badgerFileLoadingMode": ""
     }
 

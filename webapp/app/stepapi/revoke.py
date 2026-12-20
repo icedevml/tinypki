@@ -7,7 +7,7 @@ import jwt
 from jwt.algorithms import ECAlgorithm
 
 from .ca_fingerprint import get_step_ca_verify
-from ..config import TINYPKI_STEP_CA_URL
+from ..config import STEPCA_URL
 
 
 class CertAlreadyRevokedError(RuntimeError):
@@ -28,7 +28,7 @@ class RevocationReason(Enum):
 
 async def revoke_cert(provisioner: dict, serial_no: str, reason: RevocationReason):
     jwt_body = {
-        "aud": TINYPKI_STEP_CA_URL + "/1.0/revoke",
+        "aud": STEPCA_URL + "/1.0/revoke",
         "exp": datetime.now(tz=timezone.utc) + timedelta(minutes=5),
         "iat": datetime.now(tz=timezone.utc),
         "nbf": datetime.now(tz=timezone.utc),
@@ -46,7 +46,7 @@ async def revoke_cert(provisioner: dict, serial_no: str, reason: RevocationReaso
     )
 
     async with httpx.AsyncClient(verify=await get_step_ca_verify()) as client:
-        res = await client.post(TINYPKI_STEP_CA_URL + "/1.0/revoke", json={
+        res = await client.post(STEPCA_URL + "/1.0/revoke", json={
             "serial": serial_no,
             "reason": reason.name,
             "reasonCode": reason.value,

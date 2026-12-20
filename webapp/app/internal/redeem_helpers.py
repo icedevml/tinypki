@@ -1,8 +1,11 @@
 import base64
 import hashlib
+import hmac
 import random
 
-from ..config import PBKDF2_SALT, PBKDF2_ITERATIONS
+from ..config import derive_key
+
+_REDEEM_CODE_KEY = derive_key("redeem-code/v1")
 
 # the charset is stripped off potentially ambiguous characters
 # to increase success rate for users with dyslexia and where their native charset is non-latin
@@ -24,13 +27,9 @@ def make_redeem_code() -> str:
 
 
 def hash_redeem_code(redeem_code: str) -> str:
+    # codes carry ~97 bits of entropy, so a keyed hash is enough (no need for a slow password hash)
     return base64.urlsafe_b64encode(
-        hashlib.pbkdf2_hmac(
-            hash_name="sha256",
-            password=redeem_code.encode("ascii"),
-            salt=PBKDF2_SALT,
-            iterations=PBKDF2_ITERATIONS
-        )
+        hmac.new(_REDEEM_CODE_KEY, redeem_code.encode("ascii"), hashlib.sha256).digest()
     ).decode("ascii")
 
 

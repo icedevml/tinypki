@@ -30,6 +30,10 @@ tmpl = """
 TINYPKI_HOSTNAME = os.environ["TINYPKI_HOSTNAME"]
 PROXY_AUTH_TOKEN = os.environ.get("PROXY_AUTH_TOKEN")
 
+if not PROXY_AUTH_TOKEN and os.environ.get("PROXY_AUTH_TOKEN_FILE"):
+    with open(os.environ["PROXY_AUTH_TOKEN_FILE"], "r") as f:
+        PROXY_AUTH_TOKEN = f.read().strip()
+
 if not PROXY_AUTH_TOKEN or len(PROXY_AUTH_TOKEN) < 16:
     raise RuntimeError("PROXY_AUTH_TOKEN must be at least 16 characters long - use a secure random.")
 

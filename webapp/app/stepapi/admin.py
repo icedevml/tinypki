@@ -20,7 +20,7 @@ from cryptography.x509.oid import NameOID
 
 from .ca_fingerprint import get_step_ca_verify
 from .sign import sign_csr
-from ..config import TINYPKI_STEP_CA_URL
+from ..config import STEPCA_URL
 
 ADMIN_ISSUER = "step-admin-client/1.0"
 
@@ -91,7 +91,7 @@ class StepAdminClient:
     async def _request(self, method: str, path: str, *, params: Optional[dict] = None,
                        json: Optional[dict] = None, allow_404: bool = False):
         async with httpx.AsyncClient(verify=await get_step_ca_verify(), timeout=15) as client:
-            res = await client.request(method, TINYPKI_STEP_CA_URL + path, params=params, json=json,
+            res = await client.request(method, STEPCA_URL + path, params=params, json=json,
                                        headers={"Authorization": self._token(path)})
             await res.aread()
 

@@ -28,7 +28,7 @@ from cryptography.hazmat.primitives import hashes
 from jwcrypto import jwk
 from sqlmodel import Session, select, func
 
-from .config import (TINYPKI_STEP_CA_URL, TINYPKI_STEP_ADMIN_SUBJECT, TINYPKI_PUBLIC_URL, TINYPKI_MANAGED_PROVISIONER,
+from .config import (STEPCA_URL, TINYPKI_STEP_ADMIN_SUBJECT, TINYPKI_PUBLIC_URL, TINYPKI_MANAGED_PROVISIONER,
                      LOG_NAME)
 from .dbmodels.tinypki import TinyBlueprint, KeygenFlow, SubjectMode
 from .dependencies import engine
@@ -117,7 +117,7 @@ async def crl_distribution_point(result: BootstrapResult) -> Optional[str]:
     url = TINYPKI_PUBLIC_URL + "/public/api/crl"
 
     async with httpx.AsyncClient(verify=await get_step_ca_verify(), timeout=10) as client:
-        res = await client.get(TINYPKI_STEP_CA_URL + "/1.0/crl")
+        res = await client.get(STEPCA_URL + "/1.0/crl")
 
     if res.status_code != 200:
         result.warnings.append("Step CA doesn't serve a CRL; certificates won't include a CRL distribution point.")
@@ -148,7 +148,7 @@ async def wait_for_stepca(wait_seconds: float) -> None:
     while True:
         try:
             async with httpx.AsyncClient(verify=False, timeout=5) as client:
-                res = await client.get(TINYPKI_STEP_CA_URL + "/health")
+                res = await client.get(STEPCA_URL + "/health")
 
             if res.status_code == 200 and res.json().get("status") == "ok":
                 return
@@ -158,7 +158,7 @@ async def wait_for_stepca(wait_seconds: float) -> None:
             last_error = f"{e.__class__.__name__}: {e}"
 
         if asyncio.get_running_loop().time() >= deadline:
-            raise BootstrapError(f"Step CA at {TINYPKI_STEP_CA_URL} is not healthy: {last_error}")
+            raise BootstrapError(f"Step CA at {STEPCA_URL} is not healthy: {last_error}")
 
         logger.info("Waiting for Step CA...", error=last_error)
         await asyncio.sleep(2)
@@ -314,7 +314,7 @@ async def bootstrap(opts: BootstrapOptions) -> BootstrapResult:
 
     await wait_for_stepca(opts.wait_seconds)
 
-    # pins Step CA's root on first use, unless TINYPKI_STEP_CA_ROOT_FINGERPRINT is set
+    # pins Step CA's root on first use, unless STEPCA_FINGERPRINT is set
     root = x509.load_pem_x509_certificate((await get_step_ca_root_pem()).encode("ascii"))
     result.root_fingerprint = root.fingerprint(hashes.SHA256()).hex()
 

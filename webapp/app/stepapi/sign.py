@@ -12,7 +12,7 @@ from cryptography.x509 import load_pem_x509_csr
 from jwt.algorithms import ECAlgorithm
 
 from .ca_fingerprint import get_step_ca_verify
-from ..config import TINYPKI_STEP_CA_URL
+from ..config import STEPCA_URL
 from ..internal.exc import InvalidCSR
 from ..internal.key_spec import KeySpec
 from ..internal.san_utils import map_san, unmap_sans
@@ -149,7 +149,7 @@ async def sign_csr(
     `sans` are plain values (example.com, 127.0.0.1, ...), Step CA infers their types.
     """
     jwt_body = {
-        "aud": TINYPKI_STEP_CA_URL + "/1.0/sign",
+        "aud": STEPCA_URL + "/1.0/sign",
         "exp": datetime.now(tz=timezone.utc) + timedelta(minutes=5),
         "iat": datetime.now(tz=timezone.utc),
         "nbf": datetime.now(tz=timezone.utc),
@@ -168,7 +168,7 @@ async def sign_csr(
     )
 
     async with httpx.AsyncClient(verify=await get_step_ca_verify()) as client:
-        res = await client.post(TINYPKI_STEP_CA_URL + '/1.0/sign',
+        res = await client.post(STEPCA_URL + '/1.0/sign',
                                 json={
                                     'csr': csr_pem,
                                     'ott': ott,

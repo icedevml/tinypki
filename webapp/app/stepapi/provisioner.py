@@ -9,7 +9,7 @@ from jwcrypto.common import JWException
 from jwcrypto.jwk import JWK
 
 from .ca_fingerprint import get_step_ca_verify
-from ..config import TINYPKI_STEP_CA_URL, PUBLIC_PROXY_CACHE_INTERVAL
+from ..config import STEPCA_URL, PUBLIC_PROXY_CACHE_INTERVAL
 from ..internal.duration import parse_go_duration
 from ..internal.exc import ProvisionerNotFound
 from ..middleware import app_logger
@@ -35,7 +35,7 @@ async def get_provisioner_record(provisioner_name: str) -> dict | None:
 
     async with httpx.AsyncClient(verify=await get_step_ca_verify()) as client:
         while True:
-            res = await client.get(TINYPKI_STEP_CA_URL + "/provisioners", params={"cursor": cursor})
+            res = await client.get(STEPCA_URL + "/provisioners", params={"cursor": cursor})
             await res.aread()
             res.raise_for_status()
 
