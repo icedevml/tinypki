@@ -54,7 +54,7 @@ def _read(path: str) -> str:
         return f.read().strip()
 
 
-def generate_secrets(root: str) -> list[str]:
+def generate_secrets(root: str, *, attach: bool = False) -> list[str]:
     """
     Create the secrets of the bundled docker compose setup under `root`, one directory per service, each
     file readable only by the user that service runs as. Existing values are never replaced; copies shared
@@ -69,6 +69,8 @@ def generate_secrets(root: str) -> list[str]:
         db/stepca_password        password of the "stepca" database role
         db/tinypki_password       password of the "tinypki" database role
         caddy/proxy_auth_token    X-Proxy-Auth token, derived from the master secret
+
+    With attach=True only webapp/tinypki_secret and caddy/proxy_auth_token are created.
     """
     created = []
 
@@ -89,6 +91,16 @@ def generate_secrets(root: str) -> list[str]:
             created.append(rel)
 
     master = canonical("webapp/tinypki_secret", UID_ROOT)
+
+    if attach:
+        # attach mode (compose.attach.yml): Step CA and the databases are managed elsewhere
+        copy("caddy/proxy_auth_token", derive_token(master, PROXY_AUTH_PURPOSE), UID_ROOT)
+
+        for directory in ("webapp", "caddy"):
+            os.chmod(os.path.join(root, directory), 0o755)
+
+        return created
+
     ca_password = canonical("ca/password", UID_STEP)
     canonical("db/postgres_password", UID_POSTGRES)
     stepca_db = canonical("db/stepca_password", UID_POSTGRES)

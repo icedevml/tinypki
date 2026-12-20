@@ -1,8 +1,7 @@
 # Migrate existing Step CA into TinyPKI setup
 
 This moves an existing Step CA into the bundle (`compose.yml`): its files go into the `step` volume and its database
-into the bundled PostgreSQL. To keep Step CA where it is and only connect TinyPKI to it, see the "attach" mode
-(TinyPKI 2.0, stage 6).
+into the bundled PostgreSQL. To keep Step CA where it is and only connect TinyPKI to it, see [attach mode](attach.md).
 
 ## Prerequisites
 

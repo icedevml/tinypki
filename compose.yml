@@ -151,6 +151,41 @@ services:
       webapp:
         condition: service_healthy
 
+  # docker compose run --rm backup: dumps both databases and archives the secrets and step volumes into ./backups
+  backup:
+    image: postgres:18.1-alpine
+    profiles: ["tools"]
+    entrypoint: ["sh", "/usr/local/bin/tinypki-backup"]
+    configs:
+      - source: backup-script
+        target: /usr/local/bin/tinypki-backup
+    volumes:
+      - secrets:/data/secrets:ro
+      - step:/data/step:ro
+      - ./backups:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # docker compose run --rm restore <file in ./backups>: restores a backup into empty volumes (a new installation,
+  # or after `docker compose down -v`); then `docker compose up -d`
+  restore:
+    image: postgres:18.1-alpine
+    profiles: ["tools"]
+    entrypoint: ["sh", "/usr/local/bin/tinypki-restore"]
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/db/postgres_password
+    configs:
+      - source: restore-script
+        target: /usr/local/bin/tinypki-restore
+      - source: db-init
+        target: /docker-entrypoint-initdb.d/0001-roles-and-databases.sql
+    volumes:
+      - secrets:/data/secrets
+      - step:/data/step
+      - pgdata:/var/lib/postgresql
+      - ./backups:/backups:ro
+
 configs:
   db-init:
     # stepca owns Step CA's database; CREATEDB because Step CA always issues CREATE DATABASE on start and only
@@ -206,6 +241,48 @@ configs:
       		}
       	}
       }
+
+  backup-script:
+    content: |
+      set -eu
+      stamp=$$(date -u +%Y%m%dT%H%M%SZ)
+      work=$$(mktemp -d)
+      export PGHOST=db PGUSER=postgres PGPASSWORD="$$(cat /data/secrets/db/postgres_password)"
+      pg_dump -Fc -d stepca -f "$$work/stepca.dump"
+      pg_dump -Fc -d tinypki -f "$$work/tinypki.dump"
+      tar -C /data -cf "$$work/volumes.tar" secrets step
+      out="/backups/tinypki-$$stamp.tar"
+      tar -C "$$work" -cf "$$out" stepca.dump tinypki.dump volumes.tar
+      chmod 600 "$$out"
+      chown "$$(stat -c %u:%g /backups)" "$$out"
+      echo "Backup written to ./backups/tinypki-$$stamp.tar. It contains all secrets: store it safely."
+
+  restore-script:
+    content: |
+      set -eu
+      name="$${1:?usage: docker compose run --rm restore <backup file in ./backups>}"
+      file="/backups/$$(basename "$$name")"
+      [ -f "$$file" ] || { echo "Backup $$file not found"; exit 1; }
+      if [ -e /data/secrets/webapp ] || [ -e /data/step/config ] || [ -n "$$(find /var/lib/postgresql -name PG_VERSION)" ]; then
+        echo "The secrets, step and pgdata volumes must be empty. Restoring replaces an installation; to discard the"
+        echo "current one (irreversibly): docker compose down -v"
+        exit 1
+      fi
+      work=$$(mktemp -d)
+      tar -C "$$work" -xf "$$file"
+      tar -C /data -xpf "$$work/volumes.tar"
+      echo "Restored the secrets and step volumes"
+      mkdir -p /run/secrets
+      ln -s /data/secrets/db /run/secrets/db
+      docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1 &
+      until pg_isready -q -h 127.0.0.1 -U postgres; do sleep 1; done
+      export PGHOST=127.0.0.1 PGUSER=postgres PGPASSWORD="$$(cat /data/secrets/db/postgres_password)"
+      pg_restore --clean --if-exists --single-transaction -d stepca "$$work/stepca.dump"
+      pg_restore --clean --if-exists --single-transaction -d tinypki "$$work/tinypki.dump"
+      echo "Restored the stepca and tinypki databases"
+      gosu postgres pg_ctl -D "$$PGDATA" -m fast -w stop
+      wait
+      echo "Done. Start TinyPKI with: docker compose up -d"
 
 volumes:
   secrets:

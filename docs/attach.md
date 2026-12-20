@@ -1,0 +1,115 @@
+# Attach TinyPKI to an existing Step CA
+
+In attach mode Step CA and its database stay where they are. TinyPKI only needs:
+
+* HTTPS access to Step CA (`STEPCA_URL`, whose hostname must be in Step CA's `dnsNames`),
+* read access to three tables of Step CA's PostgreSQL database,
+* a database of its own (it can live on the same PostgreSQL server),
+* once, for the bootstrap: the password of a JWK provisioner whose admin is a Step CA super admin.
+
+Nothing in `ca.json` changes, except `crl.idpURL` if you want TinyPKI to put a CRL distribution point into
+certificates (see below).
+
+## 1. Step CA must use PostgreSQL
+
+TinyPKI indexes Step CA's database directly. A CA on Badger (the default) has to be migrated first, with the
+`tinypki-ca` image (nothing is deleted: `ca.json` is backed up and the Badger directory renamed):
+
+```
+docker run --rm -v /path/to/steppath:/home/step \
+  -e STEPCA_DB_HOST=db.example.lan -e STEPCA_DB_USER=stepca -e STEPCA_DB_NAME=stepca \
+  -e STEPCA_DB_PASSWORD_FILE=/run/pw -v /path/to/stepca-db-password:/run/pw:ro \
+  ghcr.io/icedevml/tinypki-ca migrate-badger
+```
+
+The `stepca` role needs `CREATEDB`, because Step CA issues `CREATE DATABASE` on every start.
+
+Remote provisioner management (`"enableAdmin": true` in `ca.json`) is needed for the managed bootstrap. Without
+it, see "Without remote provisioner management" below.
+
+## 2. Database access for TinyPKI
+
+Once Step CA has started on PostgreSQL (it creates its tables then), as a superuser:
+
+```sql
+CREATE ROLE tinypki LOGIN PASSWORD '<long random password>';
+CREATE DATABASE tinypki OWNER tinypki;
+
+\connect stepca
+GRANT CONNECT ON DATABASE stepca TO tinypki;
+GRANT USAGE ON SCHEMA public TO tinypki;
+GRANT SELECT ON x509_certs, x509_certs_data, revoked_x509_certs TO tinypki;
+```
+
+## 3. Configure and start
+
+Next to `compose.attach.yml`, create `.env`:
+
+```
+TINYPKI_HOSTNAME=pki.example.lan
+STEPCA_URL=https://ca.example.lan:9000
+STEPCA_FINGERPRINT=<SHA-256 fingerprint of Step CA's root, e.g. from `step certificate fingerprint root_ca.crt`>
+STEPCA_DATABASE_URL=postgresql://tinypki:<password>@db.example.lan:5432/stepca
+TINYPKI_DATABASE_URL=postgresql://tinypki:<password>@db.example.lan:5432/tinypki
+```
+
+Then:
+
+```
+docker compose -f compose.attach.yml up -d
+```
+
+TinyPKI starts indexing all existing certificates right away.
+
+## 4. Bootstrap (once)
+
+Put the password of the super admin's JWK provisioner (`admin`, super admin `step` by default; override with
+`TINYPKI_BOOTSTRAP_ADMIN_PROVISIONER` and `TINYPKI_BOOTSTRAP_ADMIN_SUBJECT` in `.env`) into
+`./stepca-admin-password`, and run:
+
+```
+docker compose -f compose.attach.yml run --rm bootstrap
+```
+
+It creates TinyPKI's provisioner `tinypki` and Step CA admin `tinypki-admin` (type `ADMIN`), makes sure the ACME
+provisioner `acme` exists, and prints the setup link for the first administrator. The password isn't stored
+anywhere by TinyPKI; delete the file afterwards.
+
+### Without remote provisioner management
+
+Create a JWK provisioner for TinyPKI yourself and register it instead (put its password into
+`./stepca-admin-password`):
+
+```
+docker compose -f compose.attach.yml run --rm bootstrap \
+  sh -c "alembic upgrade head && python3 -m app.cli bootstrap --provisioner tinypki \
+         --provisioner-password-file /run/secrets/bootstrap/stepca_password"
+```
+
+## CRL distribution point
+
+Certificates issued through TinyPKI carry `http://TINYPKI_HOSTNAME:TINYPKI_HTTP_PORT/public/api/crl` as the CRL
+distribution point only if Step CA's CRL names the same URL as its Issuing Distribution Point. Set it in `ca.json`,
+restart Step CA, and run the bootstrap again:
+
+```json
+"crl": {"enabled": true, "generateOnRevoke": true, "idpURL": "http://pki.example.lan/public/api/crl"}
+```
+
+## Reverse proxy
+
+The bundled Caddy obtains its certificate from Step CA's ACME provisioner `acme`, so Step CA must be able to reach
+`TINYPKI_HOSTNAME` on port 80. To use your own reverse proxy instead, start only the webapp
+(`docker compose -f compose.attach.yml up -d webapp`, published on `127.0.0.1:8080`) and follow "Using TinyPKI with
+an external reverse proxy" in the setup guide.
+
+## Checking the setup
+
+```
+docker compose -f compose.attach.yml exec webapp python -m app.cli doctor
+```
+
+## Backups
+
+Back up the `secrets` volume (TinyPKI's master secret) and the `tinypki` database together with your existing
+Step CA backups. Without the master secret the provisioner key stored in TinyPKI can't be decrypted.

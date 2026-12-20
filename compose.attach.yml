@@ -1,0 +1,147 @@
+# TinyPKI attached to an existing Step CA (and its PostgreSQL), which stay where they are.
+# See docs/attach.md. Settings in .env next to this file:
+#
+#   TINYPKI_HOSTNAME=pki.example.lan
+#   STEPCA_URL=https://ca.example.lan:9000                      # its hostname must be in Step CA's dnsNames
+#   STEPCA_FINGERPRINT=<SHA-256 of Step CA's root>              # recommended; pinned on first use otherwise
+#   STEPCA_DATABASE_URL=postgresql://tinypki:<password>@db.example.lan:5432/stepca
+#   TINYPKI_DATABASE_URL=postgresql://tinypki:<password>@db.example.lan:5432/tinypki
+#
+#   docker compose -f compose.attach.yml up -d
+#   docker compose -f compose.attach.yml run --rm bootstrap     # once; see docs/attach.md
+#
+# To build the image locally instead of pulling it, add -f compose.attach.build.yml.
+
+name: tinypki
+
+x-tinypki-image: &tinypki-image ghcr.io/icedevml/tinypki:${TINYPKI_VERSION:-latest}
+
+x-tinypki-env: &tinypki-env
+  TINYPKI_SECRET_FILE: /run/secrets/webapp/tinypki_secret
+  TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME:?set TINYPKI_HOSTNAME in .env}:${TINYPKI_HTTPS_PORT:-443}"
+  # must equal crl.idpURL in Step CA's ca.json
+  TINYPKI_CRL_URL: "http://${TINYPKI_HOSTNAME}:${TINYPKI_HTTP_PORT:-80}/public/api/crl"
+  TINYPKI_DATABASE_URL: "${TINYPKI_DATABASE_URL:?set TINYPKI_DATABASE_URL in .env}"
+  STEPCA_URL: "${STEPCA_URL:?set STEPCA_URL in .env}"
+  STEPCA_DATABASE_URL: "${STEPCA_DATABASE_URL:?set STEPCA_DATABASE_URL in .env}"
+  STEPCA_FINGERPRINT: "${STEPCA_FINGERPRINT:-}"
+
+x-webapp-secrets: &webapp-secrets
+  type: volume
+  source: secrets
+  target: /run/secrets/webapp
+  read_only: true
+  volume:
+    subpath: webapp
+
+services:
+  secrets:
+    image: *tinypki-image
+    command: ["python3", "-m", "app.cli", "gen-secrets", "--attach", "/secrets"]
+    volumes:
+      - secrets:/secrets
+
+  # run once by hand: reads the password of a Step CA super admin's JWK provisioner from the file given by
+  # TINYPKI_BOOTSTRAP_PASSWORD_PATH (default ./stepca-admin-password), which you can delete afterwards
+  bootstrap:
+    image: *tinypki-image
+    profiles: ["bootstrap"]
+    command: ["sh", "-c", "alembic upgrade head && python3 -m app.cli bootstrap"]
+    environment:
+      <<: *tinypki-env
+      TINYPKI_BOOTSTRAP_PASSWORD_FILE: /run/secrets/bootstrap/stepca_password
+      TINYPKI_BOOTSTRAP_ADMIN_PROVISIONER: "${TINYPKI_BOOTSTRAP_ADMIN_PROVISIONER:-admin}"
+      TINYPKI_BOOTSTRAP_ADMIN_SUBJECT: "${TINYPKI_BOOTSTRAP_ADMIN_SUBJECT:-step}"
+    volumes:
+      - *webapp-secrets
+      - "${TINYPKI_BOOTSTRAP_PASSWORD_PATH:-./stepca-admin-password}:/run/secrets/bootstrap/stepca_password:ro"
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
+
+  webapp:
+    image: *tinypki-image
+    restart: unless-stopped
+    environment:
+      <<: *tinypki-env
+      TINYPKI_CA_BUNDLE_DIR: /run/tinypki/ca
+    ports:
+      # for an external reverse proxy instead of Caddy (see "Using TinyPKI with an external reverse proxy")
+      - "127.0.0.1:${TINYPKI_WEBAPP_PORT:-8080}:8080"
+    volumes:
+      - *webapp-secrets
+      - cabundle:/run/tinypki/ca
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/public/healthz')"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
+
+  # obtains its certificate from Step CA's ACME provisioner "acme": Step CA must reach TINYPKI_HOSTNAME on port 80
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    entrypoint: ["sh", "-c", "PROXY_AUTH_TOKEN=$$(cat /run/secrets/caddy/proxy_auth_token) exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile"]
+    environment:
+      TINYPKI_HOSTNAME: ${TINYPKI_HOSTNAME}
+      TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME}:${TINYPKI_HTTPS_PORT:-443}"
+      STEPCA_ACME_DIRECTORY: "${STEPCA_URL}/acme/acme/directory"
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    ports:
+      - "${TINYPKI_HTTP_PORT:-80}:80"
+      - "${TINYPKI_HTTPS_PORT:-443}:443"
+      - "${TINYPKI_HTTPS_PORT:-443}:443/udp"
+    volumes:
+      - caddy:/data
+      - cabundle:/run/tinypki/ca:ro
+      - type: volume
+        source: secrets
+        target: /run/secrets/caddy
+        read_only: true
+        volume:
+          subpath: caddy
+    depends_on:
+      webapp:
+        condition: service_healthy
+
+configs:
+  caddyfile:
+    content: |
+      {
+      	acme_ca {$$STEPCA_ACME_DIRECTORY}
+      	acme_ca_root /run/tinypki/ca/root.pem
+      }
+
+      http://{$$TINYPKI_HOSTNAME} {
+      	handle /public/api/crl {
+      		reverse_proxy webapp:8080
+      	}
+      	handle {
+      		redir {$$TINYPKI_PUBLIC_URL}{uri}
+      	}
+      }
+
+      {$$TINYPKI_HOSTNAME} {
+      	reverse_proxy webapp:8080 {
+      		header_up X-Proxy-Auth {$$PROXY_AUTH_TOKEN}
+      		header_up X-Client-Cert {tls_client_certificate_der_base64}
+      	}
+      	tls {
+      		client_auth {
+      			mode verify_if_given
+      			trust_pool file {
+      				pem_file /run/tinypki/ca/roots.pem /run/tinypki/ca/intermediates.pem
+      			}
+      		}
+      	}
+      }
+
+volumes:
+  secrets:
+  cabundle:
+  caddy:

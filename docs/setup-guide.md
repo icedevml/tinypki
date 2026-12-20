@@ -122,6 +122,35 @@ docker compose run --rm bootstrap python3 -m app.cli bootstrap --provisioner my-
 ```
 TinyPKI then uses that provisioner as-is: configure its template and maximum duration in Step CA yourself.
 
+## Checking the setup
+
+`doctor` checks TinyPKI's database and schema, the connection to Step CA and the pinned root, the access to Step
+CA's database (and whether the role has more rights than needed), the bootstrap state and stored provisioners
+(including whether they can be decrypted with the current master secret), the CRL's Issuing Distribution Point, the
+index and the administrators, and says what to fix:
+```
+docker compose exec webapp python -m app.cli doctor
+```
+With `--deep` it also authenticates to Step CA's admin API as TinyPKI (issuing a short-lived certificate).
+
+## Backup and restore
+
+```
+mkdir -p backups
+docker compose run --rm backup
+```
+writes `backups/tinypki-<time>.tar` with dumps of both databases and the `secrets` and `step` volumes. It contains
+every secret of the installation (including Step CA's keys and password): store it accordingly. Create the
+`backups` directory yourself, so that the files belong to your user.
+
+To restore, on a new host or after discarding the current installation (`docker compose down -v`, irreversible):
+```
+docker compose run --rm restore tinypki-<time>.tar
+docker compose up -d
+```
+`restore` refuses to run unless the `secrets`, `step` and `pgdata` volumes are empty. Caddy's certificate isn't part
+of the backup; it obtains a new one on start.
+
 ## Further Step CA configuration
 
 With this project, Step CA ships with the remote provisioner management feature enabled by default.
