@@ -1,16 +1,17 @@
 """
 TinyPKI command line.
 
+    python -m app.cli gen-secrets /secrets
     python -m app.cli bootstrap --admin-provisioner admin --admin-password-file /run/secrets/password
     python -m app.cli bootstrap --provisioner my-jwk --provisioner-password-file ./pwd
+    python -m app.cli admin-link tinyadmin
+    python -m app.cli proxy-token
 """
 import argparse
 import asyncio
 import os
 import sys
 
-from .config import LOG_JSON_FORMAT, LOG_LEVEL
-from .custom_logger import setup_logging
 
 
 def _read_secret(path: str | None) -> str | None:
@@ -57,6 +58,7 @@ def _print_admin_invitation(inv: dict, title: str) -> None:
 
 
 def cmd_admin_link(args) -> int:
+    _setup_logging()
     from .bootstrap import create_admin_invitation, BootstrapError
     from .internal.exc import TinyPKIError
 
@@ -72,7 +74,35 @@ def cmd_admin_link(args) -> int:
     return 0
 
 
+def _setup_logging() -> None:
+    # importing the configuration requires TinyPKI's environment, so only commands that need it do so
+    from .config import LOG_JSON_FORMAT, LOG_LEVEL
+    from .custom_logger import setup_logging
+    setup_logging(json_logs=LOG_JSON_FORMAT, log_level=LOG_LEVEL)
+
+
+def cmd_gen_secrets(args) -> int:
+    from .secrets_util import generate_secrets
+
+    created = generate_secrets(args.directory)
+
+    if created:
+        print(f"Generated secrets in {args.directory}: {', '.join(created)}")
+    else:
+        print(f"All secrets in {args.directory} already exist, nothing generated.")
+
+    return 0
+
+
+def cmd_proxy_token(args) -> int:
+    _setup_logging()
+    from .config import PROXY_AUTH_TOKEN
+    print(PROXY_AUTH_TOKEN)
+    return 0
+
+
 def cmd_bootstrap(args) -> int:
+    _setup_logging()
     from .bootstrap import bootstrap, BootstrapOptions, BootstrapError, is_bootstrapped
 
     if args.if_needed and is_bootstrapped():
@@ -109,8 +139,6 @@ def cmd_bootstrap(args) -> int:
 
 
 def main(argv=None) -> int:
-    setup_logging(json_logs=LOG_JSON_FORMAT, log_level=LOG_LEVEL)
-
     parser = argparse.ArgumentParser(prog="tinypki")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -130,6 +158,13 @@ def main(argv=None) -> int:
     p.add_argument("--wait", type=float, default=120, help="Seconds to wait for Step CA (default: 120)")
     p.add_argument("--if-needed", action="store_true", help="Do nothing if bootstrap has completed before")
     p.set_defaults(func=cmd_bootstrap)
+
+    p = sub.add_parser("gen-secrets", help="Generate missing secrets for the docker compose setup")
+    p.add_argument("directory", help="Directory to write the secrets to, e.g. /secrets")
+    p.set_defaults(func=cmd_gen_secrets)
+
+    p = sub.add_parser("proxy-token", help="Print the X-Proxy-Auth token for an external reverse proxy")
+    p.set_defaults(func=cmd_proxy_token)
 
     p = sub.add_parser("admin-link", help="Create an administrator invitation (e.g. to regain access)")
     p.add_argument("identity", help="Identity (CN) of the administrator, e.g. tinyadmin")

@@ -1,18 +1,29 @@
 services:
   caddy:
     build: caddy
-    hostname: ${TINYPKI_HOSTNAME}
+    # lets Step CA's ACME provisioner reach Caddy for the HTTP challenge
+    hostname: ${TINYPKI_HOSTNAME:-tinypki.home}
     restart: unless-stopped
-    env_file:
-      - path: ./.env
-      - path: ./env/caddy.env
+    environment:
+      TINYPKI_HOSTNAME: ${TINYPKI_HOSTNAME:-tinypki.home}
+      PROXY_AUTH_TOKEN_FILE: /run/secrets/caddy/proxy_auth_token
     cap_add:
       - NET_ADMIN
     ports:
       - "9080:80"
-      - "9443:443"
-      - "9443:443/udp"
+      - "${TINYPKI_HTTPS_PORT:-9443}:443"
+      - "${TINYPKI_HTTPS_PORT:-9443}:443/udp"
     volumes:
       - caddy_data:/data
+      - type: volume
+        source: secrets
+        target: /run/secrets/caddy
+        read_only: true
+        volume:
+          subpath: caddy
+    depends_on:
+      ca:
+        condition: service_healthy
+
 volumes:
   caddy_data:

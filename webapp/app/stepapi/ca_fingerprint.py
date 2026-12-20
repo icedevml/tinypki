@@ -1,7 +1,7 @@
 """
 Trust in Step CA's TLS endpoint, pinned to the SHA-256 fingerprint of its root certificate.
 
-The fingerprint comes from TINYPKI_STEP_CA_ROOT_FINGERPRINT when set. Otherwise it is pinned on
+The fingerprint comes from STEPCA_FINGERPRINT when set. Otherwise it is pinned on
 first contact (trust on first use) and stored in the database, so every later connection is
 verified against the same root.
 """
@@ -15,7 +15,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.serialization import Encoding
 
-from ..config import TINYPKI_STEP_CA_URL, TINYPKI_STEP_CA_ROOT_FINGERPRINT, LOG_NAME
+from ..config import STEPCA_URL, STEPCA_FINGERPRINT, LOG_NAME
 
 logger = structlog.stdlib.get_logger(LOG_NAME)
 
@@ -47,7 +47,7 @@ def _fingerprint(cert: x509.Certificate) -> str:
 
 async def _pin_on_first_use() -> str:
     async with httpx.AsyncClient(verify=False) as client:
-        res = await client.get(TINYPKI_STEP_CA_URL + "/roots.pem")
+        res = await client.get(STEPCA_URL + "/roots.pem")
         res.raise_for_status()
 
     roots = x509.load_pem_x509_certificates(res.content)
@@ -57,7 +57,7 @@ async def _pin_on_first_use() -> str:
 
     fingerprint = await asyncio.to_thread(_store_fingerprint, _fingerprint(roots[0]))
     logger.warning("Pinned Step CA root certificate on first use. Compare this fingerprint with the one "
-                   "printed by Step CA, or set TINYPKI_STEP_CA_ROOT_FINGERPRINT explicitly.",
+                   "printed by Step CA, or set STEPCA_FINGERPRINT explicitly.",
                    fingerprint=fingerprint, subject=roots[0].subject.rfc4514_string())
     return fingerprint
 
@@ -65,7 +65,7 @@ async def _pin_on_first_use() -> str:
 async def _fetch_root(fingerprint: str) -> str:
     # the response is verified against the fingerprint itself, so TLS verification isn't needed here
     async with httpx.AsyncClient(verify=False) as client:
-        res = await client.get(f"{TINYPKI_STEP_CA_URL}/root/{fingerprint}")
+        res = await client.get(f"{STEPCA_URL}/root/{fingerprint}")
         res.raise_for_status()
 
     cert = x509.load_pem_x509_certificate(res.json()["ca"].encode("ascii"))
@@ -84,7 +84,7 @@ async def get_step_ca_verify() -> ssl.SSLContext:
     if _context is not None:
         return _context
 
-    fingerprint = TINYPKI_STEP_CA_ROOT_FINGERPRINT or await asyncio.to_thread(_stored_fingerprint)
+    fingerprint = STEPCA_FINGERPRINT or await asyncio.to_thread(_stored_fingerprint)
 
     if not fingerprint:
         fingerprint = await _pin_on_first_use()

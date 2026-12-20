@@ -5,9 +5,37 @@
 1. Install [Docker Engine](https://docs.docker.com/engine/install/)
 2. Optionally, install [Step CLI](https://github.com/smallstep/cli/releases) for advanced Step CA configuration
 
+## Configuration
+
+The only setting of the bundled setup is the hostname (and optionally the HTTPS port) in `.env` next to
+`docker-compose.yml`:
+```
+TINYPKI_HOSTNAME=pki.example.lan
+TINYPKI_HTTPS_PORT=443
+```
+Everything else follows from it: TinyPKI's public URL, the CRL distribution point and Step CA's CRL Issuing
+Distribution Point, and the name Caddy obtains its certificate for. Defaults: `tinypki.home` and `9443`.
+
+### Secrets
+
+On every start the one-off `secrets` service generates the secrets that don't exist yet into the `secrets` volume,
+one directory per service, each readable only by the user that service runs as; existing secrets are never
+replaced. TinyPKI itself needs a single master secret, from which it derives its session, CSRF, at-rest
+encryption and proxy keys. The PostgreSQL roles are separate: `stepca` owns Step CA's database, `tinypki` owns
+TinyPKI's database and may only read the three Step CA tables it indexes.
+
+> [!CAUTION]
+> Back up the `secrets` volume together with the `pgdata` and `step_data` volumes. Losing the master secret makes
+> the provisioner keys stored in TinyPKI unreadable.
+
+To run TinyPKI outside of the bundle, see the variables documented in `webapp/app/config.py`
+(`TINYPKI_SECRET`, `TINYPKI_DATABASE_URL`, `STEPCA_URL`, `STEPCA_DATABASE_URL`, ...); every variable may also be
+read from a file with the `_FILE` suffix.
+
 ## Bootstrap
 
-TinyPKI prepares Step CA and itself on the first start (`TINYPKI_BOOTSTRAP_PASSWORD_FILE` in `env/tinypki.env`).
+TinyPKI prepares Step CA and itself on the first start, in the one-off `bootstrap` service, which is the only
+service that can read Step CA's admin password.
 The password of Step CA's first JWK provisioner (`admin`, whose super admin is `step`) is used once to:
 
 1. create the JWK provisioner `tinypki`, with a certificate template and a maximum certificate duration of
@@ -19,13 +47,13 @@ The password of Step CA's first JWK provisioner (`admin`, whose super admin is `
 4. create the default blueprint and an administrator invitation for the first administrator (`tinyadmin` by
    default, see `TINYPKI_BOOTSTRAP_FIRST_ADMIN`).
 
-The `webapp` logs then show the setup link and code for the first administrator, as well as the SHA-256 fingerprint
-of Step CA's root certificate. Unless `TINYPKI_STEP_CA_ROOT_FINGERPRINT` is set, TinyPKI pins this root on first
+The `bootstrap` logs (`docker compose logs bootstrap`) then show the setup link and code for the first administrator, as well as the SHA-256 fingerprint
+of Step CA's root certificate. Unless `STEPCA_FINGERPRINT` is set, TinyPKI pins this root on first
 contact and verifies every later connection to Step CA against it.
 
 Bootstrap is idempotent. To run it again by hand (e.g. after changing `TINYPKI_PUBLIC_URL`):
 ```
-docker compose exec webapp python -m app.cli bootstrap
+docker compose run --rm bootstrap python3 -m app.cli bootstrap
 ```
 
 ### Certificate template
@@ -33,7 +61,8 @@ docker compose exec webapp python -m app.cli bootstrap
 Certificates issued through the `tinypki` provisioner take their subject from the CSR (it may be empty, e.g. for
 invitations in "simple DNS" mode) and their SANs from the invitation. When `TINYPKI_PUBLIC_URL` is set, they also
 carry `TINYPKI_PUBLIC_URL/public/api/crl` as the CRL distribution point, but only if Step CA's CRL names the same URL
-as its Issuing Distribution Point (`DOCKER_TINYPKI_CRL_IDP_URL` in `env/stepca.env`). Otherwise bootstrap prints a
+as its Issuing Distribution Point (`DOCKER_TINYPKI_CRL_IDP_URL`, set from the same hostname in the bundle).
+Otherwise bootstrap prints a
 warning and leaves the distribution point out, because relying parties reject a CRL whose distribution point
 doesn't match.
 
@@ -96,9 +125,10 @@ to modify the configuration of existing provisioners such as certificate templat
 **Read more:** [Configuring step-ca Provisioners: Remote Provisioner Management](https://smallstep.com/docs/step-ca/provisioners/#use-remote-provisioner-management).
 
 To act as the super admin with Step CLI, obtain a certificate for `step` from the `admin` provisioner
-(its password is in `env/stepca_password`) and keep it out of the browser:
+and keep it out of the browser. Its password is in the `secrets` volume:
 ```
-step ca certificate step step.crt step.key --provisioner admin --not-after 1h
+docker compose run --rm --no-deps bootstrap cat /run/secrets/bootstrap/stepca_password > stepca_password
+step ca certificate step step.crt step.key --provisioner admin --password-file stepca_password --not-after 1h
 ```
 
 ## Using TinyPKI with an external reverse proxy
@@ -134,5 +164,6 @@ This is an example how external nginx configuration would look like:
         }
     }
 ```
-Note that `<<PROXY_AUTH_TOKEN>>` must be replaced with the value of the `PROXY_AUTH_TOKEN` environment variable
-that is passed to the `tinypki` container. The `X-Proxy-Auth` is an additional security precaution.
+Note that `<<PROXY_AUTH_TOKEN>>` must be replaced with TinyPKI's proxy token. It is derived from the master secret;
+print it with `docker compose exec webapp python -m app.cli proxy-token`, or set `PROXY_AUTH_TOKEN` explicitly.
+The `X-Proxy-Auth` is an additional security precaution.

@@ -1,14 +1,12 @@
 import base64
-import hashlib
 
 from jwcrypto import jwk
 
-from ..config import PBKDF2_ITERATIONS, PBKDF2_SALT, ATREST_ENCRYPTION_KEY
+from ..config import derive_key
 
 
 def create_atrest_jwk() -> jwk.JWK:
-    key = jwk.JWK.from_password(ATREST_ENCRYPTION_KEY)
-    digest = hashlib.pbkdf2_hmac("sha256", key["k"].encode("ascii"), PBKDF2_SALT, PBKDF2_ITERATIONS)[0:16]
-    kid = base64.urlsafe_b64encode(digest).replace(b"=", b"").decode("ascii")
-    key["kid"] = kid
+    """Symmetric key (A256GCMKW) for data TinyPKI encrypts at rest, derived from the master secret."""
+    key = jwk.JWK(kty="oct", k=base64.urlsafe_b64encode(derive_key("atrest/v1")).decode("ascii").rstrip("="))
+    key["kid"] = base64.urlsafe_b64encode(derive_key("atrest-kid/v1", 16)).decode("ascii").rstrip("=")
     return key

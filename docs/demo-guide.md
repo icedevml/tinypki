@@ -14,18 +14,15 @@ nor getting a broader understanding of the TinyPKI ecosystem.
    git clone git@github.com:icedevml/tinypki.git
    ```
 
-2. Prepare the `env/` directory and pre-seed all secrets:
-   ```
-   python3 makeenv.py
-   ```
-
-3. Launch TinyPKI:
+2. Launch TinyPKI:
    ```
    docker compose up --build
    ```
 
-On the first start TinyPKI bootstraps itself: it creates its own JWK provisioner and Step CA admin, a default
-blueprint, and an invitation for the first administrator. Look for the box in the `webapp` logs:
+All secrets are generated on the first start (the `secrets` service) and kept in the `secrets` volume. Then
+TinyPKI bootstraps itself (the `bootstrap` service): it creates its own JWK provisioner and Step CA admin, a default
+blueprint, and an invitation for the first administrator. Look for the box in the `bootstrap` logs
+(`docker compose logs bootstrap`):
 
 ```
 First administrator setup link:

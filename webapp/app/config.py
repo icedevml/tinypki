@@ -1,109 +1,162 @@
-import binascii
+"""
+TinyPKI configuration, read from environment variables.
+
+Every variable can instead be read from a file by setting <NAME>_FILE (e.g. TINYPKI_SECRET_FILE), which is how
+secrets are passed in the bundled docker compose setup. For local development, variables may also be placed in
+webapp/.env.
+
+Required:
+    TINYPKI_SECRET           master secret (>= 32 characters); every other key TinyPKI uses is derived from it
+    TINYPKI_DATABASE_URL     TinyPKI's own PostgreSQL database, e.g. postgresql://tinypki@db:5432/tinypki
+    STEPCA_URL               Step CA, e.g. https://ca:9000
+    STEPCA_DATABASE_URL      Step CA's PostgreSQL database; SELECT on x509_certs, x509_certs_data and
+                             revoked_x509_certs is enough
+
+Optional: see the definitions below.
+"""
 import json
 import os
 import re
+from typing import Optional
 
 from dotenv import load_dotenv
 from pydantic import TypeAdapter
+from sqlalchemy.engine import URL, make_url
 
-base = os.path.dirname(os.path.abspath(__file__))
+from . import secrets_util
 
-load_dotenv(dotenv_path=os.path.join(base, "../../env/db.env"))
-load_dotenv(dotenv_path=os.path.join(base, "../../env/tinypki.env"))
-load_dotenv(dotenv_path=os.path.join(base, "../../env/caddy.env"))
-
-
-class _NoArg:
-    """A sentinel value to indicate that a parameter was not given"""
+load_dotenv(dotenv_path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".env"))
 
 
-NO_ARG = _NoArg()
+class ConfigError(RuntimeError):
+    pass
 
 
-def get_env_var(key: str, default: str | _NoArg = NO_ARG) -> str:
-    """Get an environment variable, raise an error if it is missing and no default is given."""
-    try:
+def get_env_var(key: str, default: Optional[str] = None, *, required: bool = False) -> Optional[str]:
+    """Value of KEY, or the contents of the file named by KEY_FILE."""
+    if key in os.environ:
         return os.environ[key]
-    except KeyError:
-        if isinstance(default, _NoArg):
-            raise ValueError(f"Environment variable {key} is missing")
 
-        return default
+    path = os.environ.get(key + "_FILE")
+
+    if path:
+        try:
+            with open(path, "r") as f:
+                return f.read().strip()
+        except OSError as e:
+            raise ConfigError(f"Unable to read {key}_FILE ({path}): {e}")
+
+    if required:
+        raise ConfigError(f"Environment variable {key} (or {key}_FILE) is required")
+
+    return default
 
 
 def strtobool(val: str) -> bool:
     return TypeAdapter(bool).validate_python(val)
 
 
-def parse_list(var_name):
-    data = os.environ[var_name]
+def parse_fingerprint(key: str) -> str:
+    data = (get_env_var(key) or "").strip().replace(":", "")
 
-    out = map(lambda v: v.strip(), data.split(","))
-    out = filter(lambda v: len(v) > 0, out)
-
-    return list(out)
-
-
-def parse_fingerprint(var_name):
-    data = os.environ.get(var_name, "")
-
-    if not data or not data.strip():
+    if not data:
         return ""
 
     if re.match(r"^[0-9a-fA-F]{64}$", data):
-        return data
+        return data.lower()
 
-    raise ValueError(f"Incorrect value in {var_name}. The fingerprint should either be left empty or"
-                     f"should be a 64 character hexadecimal string.")
+    raise ConfigError(f"Incorrect value in {key}: expected empty or a SHA-256 fingerprint (64 hex characters).")
 
 
-LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")
-LOG_JSON_FORMAT = strtobool(os.environ.get("LOG_JSON_FORMAT", "false"))
+def database_url(key: str) -> URL:
+    """
+    A database URL from KEY; the password may come separately from KEY_PASSWORD (or KEY_PASSWORD_FILE),
+    so that it doesn't have to be part of an environment variable.
+    """
+    url = make_url(get_env_var(key, required=True))
+
+    if url.drivername == "postgres":
+        url = url.set(drivername="postgresql")
+
+    password = get_env_var(key + "_PASSWORD")
+
+    if password:
+        url = url.set(password=password)
+
+    return url
+
+
+# --- logging ---
+
+LOG_LEVEL = get_env_var("LOG_LEVEL", "INFO")
+LOG_JSON_FORMAT = strtobool(get_env_var("LOG_JSON_FORMAT", "false"))
 LOG_NAME = "tinypki.app_logs"
 LOG_NAME_INDEXER = "tinypki.indexer_logs"
 LOG_ACCESS_NAME = "tinypki.access_logs"
 LOG_INCLUDE_STACK = True
 
-POSTGRES_USER = os.environ["POSTGRES_USER"]
-POSTGRES_PASSWORD = os.environ["POSTGRES_PASSWORD"]
-PG_HOST = os.environ["PG_HOST"]
-PG_PORT = int(os.environ["PG_PORT"])
+# --- secrets ---
 
-SQLALCHEMY_DATABASE_URL = (
-    f"postgresql://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{PG_HOST}:{PG_PORT}/tinypki"
-)
-# Step CA's own database, read by the indexer (only SELECT on x509_certs, x509_certs_data and
-# revoked_x509_certs is required); defaults to the "stepca" database on the same server
-STEPCA_DATABASE_URL = get_env_var("STEPCA_DATABASE_URL", "") or None
+TINYPKI_SECRET = get_env_var("TINYPKI_SECRET", required=True)
+
+if len(TINYPKI_SECRET) < 32:
+    raise ConfigError("TINYPKI_SECRET must be at least 32 characters long; generate it with "
+                      "`python -m app.cli gen-secrets`.")
+
+
+def derive_key(purpose: str, length: int = 32) -> bytes:
+    """Key for one purpose, derived from the master secret (HKDF-SHA256)."""
+    return secrets_util.derive_key(TINYPKI_SECRET, purpose, length)
+
+
+def derive_token(purpose: str) -> str:
+    return secrets_util.derive_token(TINYPKI_SECRET, purpose)
+
+
+SESSION_MIDDLEWARE_KEY = derive_token("session-middleware/v1")
+CSRF_PROTECT_MIDDLEWARE_KEY = derive_token("csrf/v1")
+
+# Shared secret the reverse proxy sends in X-Proxy-Auth; derived from the master secret unless set explicitly
+# (print the derived value with `python -m app.cli proxy-token`)
+PROXY_AUTH_TOKEN = get_env_var("PROXY_AUTH_TOKEN") or derive_token(secrets_util.PROXY_AUTH_PURPOSE)
+
+# --- databases ---
+
+TINYPKI_DATABASE_URL = database_url("TINYPKI_DATABASE_URL")
+STEPCA_DATABASE_URL = database_url("STEPCA_DATABASE_URL")
+SQLALCHEMY_ECHO = strtobool(get_env_var("SQLALCHEMY_ECHO", "false"))
+
+# --- Step CA ---
+
+STEPCA_URL = get_env_var("STEPCA_URL", required=True).rstrip("/")
+# when empty, the fingerprint of Step CA's root is pinned on first contact and stored in the database
+STEPCA_FINGERPRINT = parse_fingerprint("STEPCA_FINGERPRINT")
+
+# Subject of the Step CA admin that TinyPKI creates for itself during bootstrap (see app/bootstrap.py)
+TINYPKI_STEP_ADMIN_SUBJECT = "tinypki-admin"
+# JWK provisioner that bootstrap creates for TinyPKI (its key is held only by TinyPKI)
+TINYPKI_MANAGED_PROVISIONER = "tinypki"
+
+# --- TinyPKI ---
+
+# Public URL of TinyPKI, e.g. https://pki.example.lan; used in printed invitation links and as the
+# CRL distribution point in certificates issued through TinyPKI's managed provisioner
+TINYPKI_PUBLIC_URL = (get_env_var("TINYPKI_PUBLIC_URL") or "").rstrip("/") or None
+
+# How many certificates per page to display in the "Certificates" view (and API)
+CERTS_PER_PAGE = int(get_env_var("CERTS_PER_PAGE", "100"))
+
+# How long (in seconds) responses of Step CA's public endpoints (CRL, roots, provisioners) are cached
+PUBLIC_PROXY_CACHE_INTERVAL = int(get_env_var("PUBLIC_PROXY_CACHE_INTERVAL", "10"))
 
 # How often (in seconds) the indexer checks Step CA's database for new rows
 TINYPKI_INDEX_INTERVAL = float(get_env_var("TINYPKI_INDEX_INTERVAL", "2"))
 # How often (in seconds) the indexer compares all keys, regardless of row counts
 TINYPKI_INDEX_RECONCILE_INTERVAL = float(get_env_var("TINYPKI_INDEX_RECONCILE_INTERVAL", "600"))
 
-SQLALCHEMY_ECHO = get_env_var("SQLALCHEMY_ECHO", "") == "true"
-
-ATREST_ENCRYPTION_KEY = os.environ["ATREST_ENCRYPTION_KEY"]
-SESSION_MIDDLEWARE_KEY = os.environ["SESSION_MIDDLEWARE_KEY"]
-CSRF_PROTECT_MIDDLEWARE_KEY = os.environ["CSRF_PROTECT_MIDDLEWARE_KEY"]
-PROXY_AUTH_TOKEN = os.environ.get("PROXY_AUTH_TOKEN")
-CERTS_PER_PAGE = int(os.environ["CERTS_PER_PAGE"])
-PUBLIC_PROXY_CACHE_INTERVAL = int(os.environ["PUBLIC_PROXY_CACHE_INTERVAL"])
-# Subject of the Step CA admin that TinyPKI creates for itself during bootstrap (see app/bootstrap.py)
-TINYPKI_STEP_ADMIN_SUBJECT = "tinypki-admin"
-# JWK provisioner that bootstrap creates for TinyPKI (its key is held only by TinyPKI)
-TINYPKI_MANAGED_PROVISIONER = "tinypki"
-
-TINYPKI_STEP_CA_URL = os.environ["TINYPKI_STEP_CA_URL"]
-# when empty, the fingerprint of Step CA's root is pinned on first contact and stored in the database
-TINYPKI_STEP_CA_ROOT_FINGERPRINT = parse_fingerprint("TINYPKI_STEP_CA_ROOT_FINGERPRINT")
-
-# Public URL of TinyPKI, e.g. https://pki.example.lan; used in printed invitation links and as the
-# CRL distribution point in certificates issued through TinyPKI's managed provisioner
-TINYPKI_PUBLIC_URL = get_env_var("TINYPKI_PUBLIC_URL", "").rstrip("/") or None
-PBKDF2_SALT = binascii.unhexlify(os.environ["PBKDF2_SALT"])
-PBKDF2_ITERATIONS = int(os.environ["PBKDF2_ITERATIONS"])
+# Only for development, DON'T ENABLE ON PRODUCTION: assume every request is authenticated as this subject,
+# e.g. {"Common Name": "tinyadmin"}
 UNSAFE_OVERRIDE_CLIENT_CN = None
 
-if os.environ.get("UNSAFE_OVERRIDE_CLIENT_CN"):
-    UNSAFE_OVERRIDE_CLIENT_CN = json.loads(os.environ.get("UNSAFE_OVERRIDE_CLIENT_CN"))
+if get_env_var("UNSAFE_OVERRIDE_CLIENT_CN"):
+    UNSAFE_OVERRIDE_CLIENT_CN = json.loads(get_env_var("UNSAFE_OVERRIDE_CLIENT_CN"))
