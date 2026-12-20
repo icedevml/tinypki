@@ -10,14 +10,10 @@ RUN cd /app/certificates && \
 
 FROM smallstep/step-ca:0.29.0
 
-USER root
-
-RUN apk add --no-cache python3 py3-httpx postgresql-client
 COPY --from=tool-build /app/certificates/badger-migration /usr/local/bin/badger-migration
-RUN chmod +x /usr/local/bin/badger-migration
+COPY common.sh /usr/local/lib/tinypki-ca/common.sh
+COPY --chmod=755 init.sh /usr/local/bin/tinypki-ca-init
+COPY --chmod=755 migrate-badger.sh /usr/local/bin/migrate-badger
 
-USER step
-COPY wrap_entrypoint.sh patch_cfg_init.py patch_cfg_run.py common_boolutil.py common_cfg.py /extra/
-
-ENTRYPOINT ["/bin/bash", "/extra/wrap_entrypoint.sh"]
-CMD ["/usr/local/bin/step-ca", "--password-file", "/home/step/secrets/password", "/home/step/config/ca.json"]
+ENTRYPOINT ["/usr/local/bin/tinypki-ca-init"]
+CMD []

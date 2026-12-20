@@ -143,6 +143,14 @@ TINYPKI_MANAGED_PROVISIONER = "tinypki"
 # CRL distribution point in certificates issued through TinyPKI's managed provisioner
 TINYPKI_PUBLIC_URL = (get_env_var("TINYPKI_PUBLIC_URL") or "").rstrip("/") or None
 
+# CRL distribution point for certificates issued through TinyPKI's managed provisioner; must equal the Issuing
+# Distribution Point in Step CA's CRL (crl.idpURL). Defaults to TINYPKI_PUBLIC_URL + /public/api/crl
+TINYPKI_CRL_URL = get_env_var("TINYPKI_CRL_URL") or (TINYPKI_PUBLIC_URL + "/public/api/crl" if TINYPKI_PUBLIC_URL else None)
+
+# Directory where TinyPKI writes Step CA's root.pem, roots.pem and intermediates.pem on start (verified against
+# the pinned root), for the reverse proxy's client certificate verification and ACME
+TINYPKI_CA_BUNDLE_DIR = get_env_var("TINYPKI_CA_BUNDLE_DIR")
+
 # How many certificates per page to display in the "Certificates" view (and API)
 CERTS_PER_PAGE = int(get_env_var("CERTS_PER_PAGE", "100"))
 

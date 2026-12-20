@@ -7,14 +7,23 @@
 
 ## Configuration
 
-The only setting of the bundled setup is the hostname (and optionally the HTTPS port) in `.env` next to
-`docker-compose.yml`:
+The whole bundle is a single `compose.yml`. Its only setting is the hostname (and optionally the ports) in `.env`
+next to it:
 ```
 TINYPKI_HOSTNAME=pki.example.lan
 TINYPKI_HTTPS_PORT=443
+TINYPKI_HTTP_PORT=80
 ```
 Everything else follows from it: TinyPKI's public URL, the CRL distribution point and Step CA's CRL Issuing
-Distribution Point, and the name Caddy obtains its certificate for. Defaults: `tinypki.home` and `9443`.
+Distribution Point, and the name Caddy obtains its certificate for. Defaults: `tinypki.home`, `9443` and `9080`.
+
+The CRL is served over plain HTTP at `http://TINYPKI_HOSTNAME:TINYPKI_HTTP_PORT/public/api/crl`; every other HTTP
+request is redirected to HTTPS.
+
+To build the images from this repository instead of pulling them:
+```
+docker compose -f compose.yml -f compose.build.yml up -d --build
+```
 
 ### Secrets
 
@@ -25,7 +34,7 @@ encryption and proxy keys. The PostgreSQL roles are separate: `stepca` owns Step
 TinyPKI's database and may only read the three Step CA tables it indexes.
 
 > [!CAUTION]
-> Back up the `secrets` volume together with the `pgdata` and `step_data` volumes. Losing the master secret makes
+> Back up the `secrets` volume together with the `pgdata` and `step` volumes. Losing the master secret makes
 > the provisioner keys stored in TinyPKI unreadable.
 
 To run TinyPKI outside of the bundle, see the variables documented in `webapp/app/config.py`
@@ -59,10 +68,9 @@ docker compose run --rm bootstrap python3 -m app.cli bootstrap
 ### Certificate template
 
 Certificates issued through the `tinypki` provisioner take their subject from the CSR (it may be empty, e.g. for
-invitations in "simple DNS" mode) and their SANs from the invitation. When `TINYPKI_PUBLIC_URL` is set, they also
-carry `TINYPKI_PUBLIC_URL/public/api/crl` as the CRL distribution point, but only if Step CA's CRL names the same URL
-as its Issuing Distribution Point (`DOCKER_TINYPKI_CRL_IDP_URL`, set from the same hostname in the bundle).
-Otherwise bootstrap prints a
+invitations in "simple DNS" mode) and their SANs from the invitation. They also carry `TINYPKI_CRL_URL` as the
+CRL distribution point, but only if Step CA's CRL names the same URL as its Issuing Distribution Point
+(`STEPCA_CRL_IDP_URL`; both are set from the same hostname in the bundle). Otherwise bootstrap prints a
 warning and leaves the distribution point out, because relying parties reject a CRL whose distribution point
 doesn't match.
 
@@ -110,7 +118,7 @@ docker compose exec webapp python -m app.cli admin-link tinyadmin
 
 If Step CA doesn't have remote provisioner management enabled, register an existing JWK provisioner instead:
 ```
-docker compose exec webapp python -m app.cli bootstrap --provisioner my-provisioner --provisioner-password-file /path/to/password
+docker compose run --rm bootstrap python3 -m app.cli bootstrap --provisioner my-provisioner --provisioner-password-file /path/to/password
 ```
 TinyPKI then uses that provisioner as-is: configure its template and maximum duration in Step CA yourself.
 

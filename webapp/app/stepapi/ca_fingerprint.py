@@ -100,3 +100,31 @@ async def get_step_ca_verify() -> ssl.SSLContext:
 async def get_step_ca_root_pem() -> str:
     await get_step_ca_verify()
     return _root_pem
+
+
+async def write_ca_bundle(directory: str) -> None:
+    """
+    Write Step CA's certificates for the reverse proxy, fetched over the pinned connection:
+    root.pem (the pinned root), roots.pem (all roots) and intermediates.pem.
+    """
+    import os
+
+    context = await get_step_ca_verify()
+    files = {"root.pem": _root_pem}
+
+    async with httpx.AsyncClient(verify=context, timeout=10) as client:
+        for name, path in (("roots.pem", "/roots.pem"), ("intermediates.pem", "/intermediates.pem")):
+            res = await client.get(STEPCA_URL + path)
+            res.raise_for_status()
+            files[name] = res.text
+
+    os.makedirs(directory, exist_ok=True)
+
+    for name, content in files.items():
+        tmp = os.path.join(directory, f".{name}.tmp")
+
+        with open(tmp, "w") as f:
+            f.write(content)
+
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, os.path.join(directory, name))
