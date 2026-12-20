@@ -86,7 +86,13 @@ def build_list_certificates_query(*, page_no: Optional[int], search: Optional[st
         if not page_no:
             page_no = 1
 
-        query = query.order_by(X509Certificate.time_not_before.desc(), X509Certificate.serial_no.desc())
+        # serial numbers are stored as decimal strings without leading zeros: comparing the length first
+        # gives numeric order
+        query = query.order_by(
+            X509Certificate.time_not_before.desc(),
+            func.length(X509Certificate.serial_no).desc(),
+            X509Certificate.serial_no.desc(),
+        )
         query = query.offset((page_no - 1) * CERTS_PER_PAGE).limit(CERTS_PER_PAGE)
 
     return query
