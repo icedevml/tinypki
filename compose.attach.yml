@@ -82,7 +82,7 @@ services:
 
   # obtains its certificate from Step CA's ACME provisioner "acme": Step CA must reach TINYPKI_HOSTNAME on port 80
   caddy:
-    image: caddy:2.10.2-alpine
+    image: caddy:2.11.9-alpine
     restart: unless-stopped
     entrypoint: ["sh", "-c", "PROXY_AUTH_TOKEN=$$(cat /run/secrets/caddy/proxy_auth_token) exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile"]
     environment:

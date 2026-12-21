@@ -350,7 +350,7 @@ networks:
         with step("attach: an existing Step CA with PostgreSQL"):
             run(["docker", "network", "create", ATTACH_NETWORK])
             run(["docker", "run", "-d", "--name", EXT_DB, "--network", ATTACH_NETWORK, "-e", "POSTGRES_PASSWORD=pg",
-                 "--tmpfs", "/var/lib/postgresql", "postgres:18.1-alpine"])
+                 "--tmpfs", "/var/lib/postgresql", "postgres:19.0-alpine"])
             wait_until(lambda: run(["docker", "exec", EXT_DB, "pg_isready", "-q", "-U", "postgres"],
                                    check_rc=False).returncode == 0, "external PostgreSQL")
             wait_until(lambda: run(["docker", "exec", EXT_DB, "psql", "-q", "-U", "postgres", "-c",

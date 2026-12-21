@@ -32,7 +32,7 @@ newest release, `edge` follows `master` (`TINYPKI_VERSION=edge` in `.env`).
 
 ### Compatibility
 Tested with:
-* Step CA v0.29.0 (25-12-03); Step CLI v0.29.0 (25-12-03)
+* Step CA v0.31.0 (26-12-15); Step CLI v0.31.1 (26-12-16)
 
 More recent versions will most likely also work fine.
 
