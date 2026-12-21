@@ -1,4 +1,4 @@
-FROM python:3.14.3-alpine3.23
+FROM python:3.15.3-alpine3.25
 RUN apk add build-base libpq libpq-dev
 ENV PYTHONUNBUFFERED=1
 

@@ -38,7 +38,7 @@ services:
       - secrets:/secrets
 
   db:
-    image: postgres:18.1-alpine
+    image: postgres:19.0-alpine
     restart: unless-stopped
     shm_size: 128mb
     environment:
@@ -123,7 +123,7 @@ services:
         condition: service_completed_successfully
 
   caddy:
-    image: caddy:2.10.2-alpine
+    image: caddy:2.11.9-alpine
     restart: unless-stopped
     # the name Step CA's ACME provisioner connects to for the HTTP challenge
     hostname: ${TINYPKI_HOSTNAME:-tinypki.home}
@@ -153,7 +153,7 @@ services:
 
   # docker compose run --rm backup: dumps both databases and archives the secrets and step volumes into ./backups
   backup:
-    image: postgres:18.1-alpine
+    image: postgres:19.0-alpine
     profiles: ["tools"]
     entrypoint: ["sh", "/usr/local/bin/tinypki-backup"]
     configs:
@@ -170,7 +170,7 @@ services:
   # docker compose run --rm restore <file in ./backups>: restores a backup into empty volumes (a new installation,
   # or after `docker compose down -v`); then `docker compose up -d`
   restore:
-    image: postgres:18.1-alpine
+    image: postgres:19.0-alpine
     profiles: ["tools"]
     entrypoint: ["sh", "/usr/local/bin/tinypki-restore"]
     environment:
