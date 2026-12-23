@@ -1,17 +1,18 @@
 import {Alert, App, Button, Card, Checkbox, Collapse, Flex, Form, Input, Select, Switch} from "antd";
+import {useEffect, useRef, useState} from "react";
 import {useNavigate} from "react-router";
 
 import {useStepCA, useUpdateStepProvisioner} from "../api/queries";
-import type {ACMESettings, Claims, ProvisionerSettings as Settings, StepProvisionerDetails, Template} from "../api/types";
+import type {ACMESettings, Claims, ProvisionerUpdate, StepProvisionerDetails, Template} from "../api/types";
 import {
-    ATTESTATION_FORMATS, CHALLENGES, cleanACME, cleanClaims, cleanTemplate, NEW_CLAIMS, provisionerUrl, withDefaults,
+    ATTESTATION_FORMATS, CHALLENGES, cleanACME, cleanClaims, cleanSimple, cleanTemplate, NEW_CLAIMS, provisionerUrl, withDefaults,
 } from "../lib/stepca";
+import {TemplateFields, X509TemplateCard, type X509Values} from "./TemplateFields";
 
-interface Values {
+interface Values extends X509Values {
     name: string;
     own_claims: boolean;
     claims: Claims;
-    x509_template?: Partial<Template>;
     ssh_template?: Partial<Template>;
     acme?: ACMESettings;
 }
@@ -20,14 +21,17 @@ const toForm = (p: StepProvisionerDetails): Values => ({
     name: p.name,
     own_claims: p.claims !== null,
     claims: p.claims ?? NEW_CLAIMS,
-    x509_template: p.x509_template ?? {template: "", data: ""},
-    ssh_template: p.ssh_template ?? {template: "", data: ""},
+    x509_mode: p.x509_simple ? "simple" : "advanced",
+    x509_simple: p.x509_simple ?? undefined,
+    x509_template: p.x509_template ?? {template: p.x509_base_template, data: ""},
+    ssh_template: p.ssh_template ?? {template: p.ssh_base_template, data: ""},
     acme: p.acme ? withDefaults(p.acme) : undefined,
 });
 
 /** The settings as they are now, for requests that change something else. */
-export const currentSettings = ({name, claims, x509_template, ssh_template, acme}: StepProvisionerDetails): Settings =>
-    ({name, claims, x509_template, ssh_template, acme});
+export const currentSettings = (
+    {name, claims, x509_template, ssh_template, acme, revision}: StepProvisionerDetails,
+): ProvisionerUpdate => ({name, claims, x509_template, ssh_template, acme, revision});
 
 const DurationFields = ({name}: { name: "x509" | "ssh_user" | "ssh_host" }) => (
     <div className="form-row">
@@ -37,18 +41,6 @@ const DurationFields = ({name}: { name: "x509" | "ssh_user" | "ssh_host" }) => (
             </Form.Item>
         ))}
     </div>
-);
-
-const TemplateFields = ({name, label}: { name: "x509_template" | "ssh_template"; label: string }) => (
-    <>
-        <Form.Item name={[name, "template"]} label={label} extra="Go template that produces JSON. Empty: Step CA's default template.">
-            <Input.TextArea className="mono" autoSize={{minRows: 5, maxRows: 24}} spellCheck={false}/>
-        </Form.Item>
-        <Form.Item name={[name, "data"]} label="Template data" extra="JSON object with values the template can use. Optional.">
-            <Input.TextArea className="mono" autoSize={{minRows: 2, maxRows: 12}} spellCheck={false}
-                            placeholder={'{"organization": "Example"}'}/>
-        </Form.Item>
-    </>
 );
 
 function ACMEFields() {
@@ -102,7 +94,35 @@ function ACMEFields() {
     );
 }
 
+/** The form, which starts anew when the provisioner is changed by someone else, unless there's anything to lose. */
 export function ProvisionerSettings({provisioner}: { provisioner: StepProvisionerDetails }) {
+    const [edited, setEdited] = useState(provisioner);
+    const dirty = useRef(false);
+    const latest = useRef(provisioner);
+    latest.current = provisioner;
+
+    const load = (p: StepProvisionerDetails) => {
+        dirty.current = false;
+        setEdited(p);
+    };
+
+    useEffect(() => {
+        if (!dirty.current) {
+            setEdited(latest.current);
+        }
+    }, [provisioner.revision]);
+
+    return (
+        <SettingsForm key={edited.revision} provisioner={edited} onEdit={() => {
+            dirty.current = true;
+        }} onSaved={load} outdated={provisioner.revision !== edited.revision} onReload={() => load(provisioner)}/>
+    );
+}
+
+function SettingsForm({provisioner, outdated, onEdit, onSaved, onReload}: {
+    provisioner: StepProvisionerDetails; outdated: boolean; onEdit: () => void;
+    onSaved: (saved: StepProvisionerDetails) => void; onReload: () => void;
+}) {
     const {message} = App.useApp();
     const navigate = useNavigate();
     const {data: stepCA} = useStepCA();
@@ -120,13 +140,15 @@ export function ProvisionerSettings({provisioner}: { provisioner: StepProvisione
                 body: {
                     name: values.name.trim(),
                     claims: values.own_claims ? cleanClaims(values.claims) : null,
-                    x509_template: cleanTemplate(values.x509_template),
+                    x509_simple: values.x509_mode === "simple" ? cleanSimple(values.x509_simple) : null,
+                    x509_template: values.x509_mode === "simple" ? null : cleanTemplate(values.x509_template),
+                    revision: provisioner.revision,
                     ssh_template: isJwk ? cleanTemplate(values.ssh_template) : null,
                     acme: values.acme ? cleanACME(values.acme) : null,
                 },
             });
             message.success("Settings saved");
-            form.setFieldsValue(toForm(saved));
+            onSaved(saved);
 
             if (saved.name !== provisioner.name) {
                 void navigate(provisionerUrl(saved.name), {replace: true});
@@ -138,7 +160,8 @@ export function ProvisionerSettings({provisioner}: { provisioner: StepProvisione
 
     return (
         // fields that aren't displayed keep their values
-        <Form form={form} layout="vertical" initialValues={toForm(provisioner)} onFinish={() => submit(form.getFieldsValue(true))}>
+        <Form form={form} layout="vertical" initialValues={toForm(provisioner)} onValuesChange={onEdit}
+              onFinish={() => submit(form.getFieldsValue(true))}>
             <Flex vertical gap={20}>
                 <Card title="General">
                     <div className="form-narrow">
@@ -189,16 +212,18 @@ export function ProvisionerSettings({provisioner}: { provisioner: StepProvisione
                     </div>
                 </Card>
                 {!isJwk && <ACMEFields/>}
-                <Collapse items={[
-                    {
-                        key: "x509", label: "X.509 certificate template", forceRender: true,
-                        children: <TemplateFields name="x509_template" label="Template"/>,
-                    },
-                    ...(isJwk ? [{
+                <X509TemplateCard provisioner={provisioner} onEdit={onEdit}/>
+                {isJwk && (
+                    <Collapse items={[{
                         key: "ssh", label: "SSH certificate template", forceRender: true,
-                        children: <TemplateFields name="ssh_template" label="Template"/>,
-                    }] : []),
-                ]} defaultActiveKey={provisioner.x509_template ? ["x509"] : []}/>
+                        children: <TemplateFields name="ssh_template"/>,
+                    }]} defaultActiveKey={provisioner.ssh_template ? ["ssh"] : []}/>
+                )}
+                {outdated && !update.isPending && (
+                    <Alert type="warning" showIcon title="The provisioner has been changed outside this form"
+                           description="Your changes can't be saved over it. Load the current settings and make them again."
+                           action={<Button size="small" onClick={onReload}>Load current settings</Button>}/>
+                )}
                 {update.error && <Alert type="error" showIcon title={update.error.message}/>}
                 <div>
                     <Button type="primary" htmlType="submit" loading={update.isPending}>Save settings</Button>

@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 import httpx
-from cryptography import x509
 from sqlalchemy import text, func
 from sqlmodel import Session, select
 
@@ -205,6 +204,7 @@ async def run_doctor(*, deep: bool = False) -> Report:
 
     # --- CRL ---
     async def crl():
+        from .internal.x509_template import crl_idp_urls
         from .stepapi.ca_fingerprint import get_step_ca_verify
         async with httpx.AsyncClient(verify=await get_step_ca_verify(), timeout=5) as client:
             res = await client.get(STEPCA_URL + "/1.0/crl")
@@ -213,12 +213,7 @@ async def run_doctor(*, deep: bool = False) -> Report:
             r.add("CRL", WARN, f"Step CA doesn't serve a CRL (HTTP {res.status_code})", "Enable crl in ca.json.")
             return True
 
-        try:
-            idp = x509.load_der_x509_crl(res.content).extensions \
-                .get_extension_for_class(x509.IssuingDistributionPoint).value
-            idp_urls = [n.value for n in (idp.full_name or []) if isinstance(n, x509.UniformResourceIdentifier)]
-        except x509.ExtensionNotFound:
-            idp_urls = []
+        idp_urls = crl_idp_urls(res.content)
 
         if TINYPKI_CRL_URL and idp_urls and TINYPKI_CRL_URL not in idp_urls:
             r.add("CRL", WARN, f"IDP {', '.join(idp_urls)} differs from TINYPKI_CRL_URL {TINYPKI_CRL_URL}",

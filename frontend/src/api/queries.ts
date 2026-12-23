@@ -2,8 +2,8 @@ import {keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClien
 
 import {request} from "./client";
 import type {
-    Admin, Blueprint, BlueprintSettings, Certificate, CertificateList, CreatedInvitation, IndexStatus, Invitation,
-    InvitationCreate, Me, NamePolicy, NamePolicyResponse, Provisioner, ProvisionerCreate, ProvisionerKey, ProvisionerSettings,
+    Admin, Blueprint, BlueprintSettings, Certificate, CertificateList, CreatedInvitation, CRLStatus, IndexStatus, Invitation,
+    InvitationCreate, Me, NamePolicy, NamePolicyResponse, Provisioner, ProvisionerCreate, ProvisionerUpdate,
     StepAdmin, StepAdminType, StepCAStatus, StepProvisioner, StepProvisionerDetails, SuperAdminLogin, WebhookSettings,
 } from "./types";
 
@@ -148,6 +148,11 @@ export const useStepCA = () => useQuery({
     queryFn: () => request<StepCAStatus>("GET", STEP_CA),
 });
 
+export const useCRL = () => useQuery({
+    queryKey: ["step-ca", "crl"],
+    queryFn: () => request<CRLStatus>("GET", `${STEP_CA}/crl`),
+});
+
 /** All provisioners of Step CA, not only those registered in TinyPKI. */
 export const useStepProvisioners = () => useQuery({
     queryKey: ["provisioners", "step-ca"],
@@ -158,6 +163,8 @@ export const useStepProvisioners = () => useQuery({
 export const useStepProvisioner = (name: string) => useQuery({
     queryKey: ["provisioners", "step-ca", name],
     queryFn: () => request<StepProvisionerDetails>("GET", provisionerPath(name)),
+    // it may be changed with Step CLI too
+    refetchInterval: REFRESH_INTERVAL_MS,
 });
 
 export const useCreateStepProvisioner = () => useApiMutation(
@@ -166,7 +173,7 @@ export const useCreateStepProvisioner = () => useApiMutation(
 );
 
 export const useUpdateStepProvisioner = () => useApiMutation(
-    ({name, body}: { name: string; body: ProvisionerSettings & { key?: ProvisionerKey } }) =>
+    ({name, body}: { name: string; body: ProvisionerUpdate }) =>
         request<StepProvisionerDetails>("PUT", provisionerPath(name), body),
     ["provisioners"],
 );

@@ -35,6 +35,7 @@ from .dependencies import engine
 from .internal.invitation_logic import create_invitation
 from .internal.provisioner_store import save_provisioner, load_provisioner
 from .internal.settings import get_setting, set_setting, SETTING_BOOTSTRAP
+from .internal.x509_template import CSR_SUBJECT, crl_idp_urls, render
 from .stepapi.admin import StepAdminClient, issue_admin_identity, ADMIN_TYPE_ADMIN
 from .stepapi.ca_fingerprint import get_step_ca_root_pem, get_step_ca_verify
 from .stepapi.provisioner import get_provisioner_jwk
@@ -76,24 +77,6 @@ class BootstrapResult:
     root_fingerprint: Optional[str] = None
 
 
-def x509_template(crl_url: Optional[str]) -> str:
-    """Template for the managed provisioner: subject from the CSR (may be empty), SANs from the token."""
-    crl = f',\n\t"crlDistributionPoints": [{json.dumps(crl_url)}]' if crl_url else ""
-
-    return (
-        '{\n'
-        '\t"subject": {{ toJson .Insecure.CR.Subject }},\n'
-        '\t"sans": {{ toJson .SANs }},\n'
-        '{{- if typeIs "*rsa.PublicKey" .Insecure.CR.PublicKey }}\n'
-        '\t"keyUsage": ["keyEncipherment", "digitalSignature"],\n'
-        '{{- else }}\n'
-        '\t"keyUsage": ["digitalSignature"],\n'
-        '{{- end }}\n'
-        f'\t"extKeyUsage": ["serverAuth", "clientAuth"]{crl}\n'
-        '}'
-    )
-
-
 def _b64(data: str) -> str:
     return base64.b64encode(data.encode("utf-8")).decode("ascii")
 
@@ -123,13 +106,7 @@ async def crl_distribution_point(result: BootstrapResult) -> Optional[str]:
         result.warnings.append("Step CA doesn't serve a CRL; certificates won't include a CRL distribution point.")
         return None
 
-    crl = x509.load_der_x509_crl(res.content)
-
-    try:
-        idp = crl.extensions.get_extension_for_class(x509.IssuingDistributionPoint).value
-        idp_urls = [n.value for n in (idp.full_name or []) if isinstance(n, x509.UniformResourceIdentifier)]
-    except x509.ExtensionNotFound:
-        idp_urls = []
+    idp_urls = crl_idp_urls(res.content)
 
     if idp_urls and url not in idp_urls:
         result.warnings.append(
@@ -169,7 +146,7 @@ async def _ensure_managed_provisioner(sa: StepAdminClient, opts: BootstrapOption
         stored = load_provisioner(session, MANAGED_PROVISIONER)
 
     remote = await sa.get_provisioner(MANAGED_PROVISIONER)
-    template = {"template": _b64(x509_template(await crl_distribution_point(result)))}
+    template = {"template": _b64(render(CSR_SUBJECT, crl_url=await crl_distribution_point(result)))}
 
     if remote and stored and remote.get("details", {}).get("JWK", {}).get("publicKey"):
         remote_key = json.loads(base64.b64decode(remote["details"]["JWK"]["publicKey"]))

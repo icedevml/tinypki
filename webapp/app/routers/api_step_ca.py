@@ -11,7 +11,7 @@ from jwcrypto.jwk import JWK
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
-from ..config import (STEPCA_URL, TINYPKI_CA_BUNDLE_DIR, TINYPKI_MANAGED_PROVISIONER, TINYPKI_PUBLIC_URL,
+from ..config import (STEPCA_URL, TINYPKI_CA_BUNDLE_DIR, TINYPKI_CRL_URL, TINYPKI_MANAGED_PROVISIONER, TINYPKI_PUBLIC_URL,
                       TINYPKI_STEP_ADMIN_SUBJECT)
 from ..dbmodels.tinypki import TinyJWKProvisioner
 from ..dependencies import get_session
@@ -21,13 +21,15 @@ from ..internal.reserved_names import forget_reserved_names
 from ..internal.server_cert import local_hostname
 from ..internal.step_admin import tinypki_admin_client, verify_own_access
 from ..internal.step_ca_config import (
-    NO_POLICY, ACMESettings, Claims, GenerateKey, ImportKey, JWKInfo, NamePolicy, ProvisionerName, Template, UnpublishKey, WebhookAuth,
-    WebhookName, WebhookOut, WebhookSettings, acme_from_step, acme_to_step, claims_from_step, claims_to_step,
-    encode_base64, generate_key, jwk_from_step, parse_encrypted_key, parse_public_key, policy_from_step, policy_to_step,
-    template_from_step, template_to_step,
-    webhook_from_step, webhook_to_step,
+    DEFAULT_SSH_TEMPLATE, NO_POLICY, ACMESettings, CertificateUsage, Claims, GenerateKey, ImportKey, JWKInfo, NamePolicy,
+    ProvisionerName, SimpleX509Template, Template, UnpublishKey, WebhookAuth, WebhookName, WebhookOut, WebhookSettings,
+    acme_from_step, acme_to_step, base_template, claims_from_step, claims_to_step, encode_base64, generate_key, jwk_from_step,
+    parse_encrypted_key, parse_public_key, policy_from_step, policy_to_step, settings_revision,
+    simple_template_from_step, simple_template_to_step, ssh_template_to_step, template_from_step, webhook_from_step,
+    webhook_to_step, x509_template_to_step,
 )
 from ..internal.validators import NonEmptyStr
+from ..internal.x509_template import crl_idp_urls
 from ..middleware import app_logger
 from ..stepapi.admin import ADMIN_TYPE_ADMIN, ADMIN_TYPE_SUPER_ADMIN, StepAdminClient, StepAdminError, issue_admin_identity
 from ..stepapi.ca_fingerprint import get_step_ca_verify
@@ -116,6 +118,23 @@ async def route_status() -> StepCAStatus:
         )
 
 
+class CRLStatus(BaseModel):
+    available: bool = Field(description="Step CA serves a CRL")
+    url: Optional[str] = Field(description="Where this TinyPKI publishes the CRL")
+    idp_urls: list[str] = Field(description="Issuing Distribution Points named by the CRL. If there are any, clients "
+                                            "refuse the CRL for certificates that point to another address")
+
+
+@router.get("/crl", summary="Addresses of Step CA's CRL")
+async def route_crl() -> CRLStatus:
+    async with _step_errors():
+        async with httpx.AsyncClient(verify=await get_step_ca_verify(), timeout=10) as http:
+            res = await http.get(STEPCA_URL + "/1.0/crl")
+
+    available = res.status_code == 200
+    return CRLStatus(available=available, url=TINYPKI_CRL_URL, idp_urls=crl_idp_urls(res.content) if available else [])
+
+
 # --- provisioners ---
 
 class ProvisionerSummary(BaseModel):
@@ -135,8 +154,14 @@ class ListProvisionersResponse(BaseModel):
 
 class ProvisionerDetails(ProvisionerSummary):
     claims: Optional[Claims] = Field(description="null: everything is inherited from the CA's configuration")
-    x509_template: Optional[Template]
+    x509_template: Optional[Template] = Field(description="null: Step CA's default template")
+    x509_simple: Optional[SimpleX509Template] = Field(
+        description="null: the template was written by hand (here or with any other tool)")
+    required_usages: list[CertificateUsage] = Field(description="Can't be removed from x509_simple.usages")
+    x509_base_template: str = Field(description="The template without any simple settings, to start writing from")
     ssh_template: Optional[Template]
+    ssh_base_template: str
+    revision: str = Field(description="For updates; changes with the settings")
     jwk: Optional[JWKInfo]
     acme: Optional[ACMESettings]
     webhooks: list[WebhookOut]
@@ -147,7 +172,9 @@ class ProvisionerDetails(ProvisionerSummary):
 class ProvisionerSettings(BaseModel):
     name: ProvisionerName
     claims: Optional[Claims] = None
-    x509_template: Optional[Template] = None
+    x509_template: Optional[Template] = Field(default=None, description="null: Step CA's default template")
+    x509_simple: Optional[SimpleX509Template] = Field(
+        default=None, description="Instead of x509_template; refused if the provisioner has a template written by hand")
     ssh_template: Optional[Template] = Field(default=None, description="JWK only")
     acme: Optional[ACMESettings] = Field(default=None, description="Required for ACME")
 
@@ -161,6 +188,9 @@ class ProvisionerCreate(ProvisionerSettings):
 
 
 class ProvisionerUpdate(ProvisionerSettings):
+    revision: Optional[str] = Field(
+        default=None, description="The revision these settings are based on. The update is refused if the provisioner "
+                                  "has been changed since; null: overwrite")
     key: Optional[Annotated[GenerateKey | ImportKey | UnpublishKey, Field(discriminator="mode")]] = Field(
         default=None, description="Replace a JWK provisioner's key; null keeps it")
 
@@ -220,6 +250,26 @@ def _key_obstacle(is_own: bool, admins: list[dict]) -> Optional[str]:
     return None
 
 
+def _used_by_proxy(record: dict) -> bool:
+    return (record["type"] == "ACME" and record["name"] == PROXY_ACME_PROVISIONER
+            and bool(TINYPKI_CA_BUNDLE_DIR) and not local_hostname())
+
+
+def _required_usages(record: dict, is_own: bool, admins: list[dict]) -> list[CertificateUsage]:
+    """What TinyPKI and Step CA need the provisioner's certificates for."""
+    usages = []
+
+    # the panel's certificate
+    if _used_by_proxy(record) or (is_own and TINYPKI_CA_BUNDLE_DIR and local_hostname()):
+        usages.append("server")
+
+    # signing in to the panel and to Step CA's admin API
+    if is_own or admins:
+        usages.append("client")
+
+    return usages
+
+
 async def _details(client: StepAdminClient, session: Session, record: dict) -> ProvisionerDetails:
     claims = claims_from_step(record.get("claims"))
     data = record.get("details") or {}
@@ -233,12 +283,16 @@ async def _details(client: StepAdminClient, session: Session, record: dict) -> P
         key_locked=not is_jwk or _key_obstacle(summary["is_own"], admins) is not None,
         claims=claims,
         x509_template=template_from_step(record.get("x509Template")),
+        x509_simple=simple_template_from_step(record.get("x509Template")),
+        required_usages=_required_usages(record, summary["is_own"], admins),
+        x509_base_template=base_template(record.get("x509Template")),
+        ssh_base_template=DEFAULT_SSH_TEMPLATE,
+        revision=settings_revision(record),
         ssh_template=template_from_step(record.get("sshTemplate")),
         jwk=jwk_from_step(data.get("JWK") or {}) if is_jwk else None,
         acme=None if is_jwk else acme_from_step(data.get("ACME") or {}),
         webhooks=[webhook_from_step(w) for w in record.get("webhooks") or []],
-        used_by_proxy=not is_jwk and record["name"] == PROXY_ACME_PROVISIONER
-                      and bool(TINYPKI_CA_BUNDLE_DIR) and not local_hostname(),
+        used_by_proxy=_used_by_proxy(record),
     )
 
 
@@ -253,10 +307,22 @@ def _apply_settings(record: dict, body: ProvisionerSettings) -> dict:
         raise _error(400, TinyPKIErrorReason.STEPCA_ERROR,
                      "An ACME provisioner needs its ACME settings and can't issue SSH certificates.")
 
+    if body.x509_simple:
+        if body.x509_template:
+            raise _error(400, TinyPKIErrorReason.STEPCA_ERROR, "Set either x509_simple or x509_template.")
+
+        if not simple_template_from_step(record.get("x509Template")):
+            raise _error(409, TinyPKIErrorReason.PROVISIONER_CHANGED,
+                         "The certificate template was written by hand, so simple settings can't be applied to it.")
+
+        x509_template = simple_template_to_step(body.x509_simple, record.get("x509Template"))
+    else:
+        x509_template = x509_template_to_step(body.x509_template)
+
     new = {**record, "name": body.name}
 
-    for key, value in (("claims", claims_to_step(body.claims)), ("x509Template", template_to_step(body.x509_template)),
-                       ("sshTemplate", template_to_step(body.ssh_template))):
+    for key, value in (("claims", claims_to_step(body.claims)), ("x509Template", x509_template),
+                       ("sshTemplate", ssh_template_to_step(body.ssh_template))):
         new.pop(key, None)
 
         if value is not None:
@@ -374,11 +440,20 @@ async def route_update_provisioner(name: str, body: ProvisionerUpdate, request: 
     """
     async with _write_lock:
         old = await _load(client, name)
+
+        if body.revision and body.revision != settings_revision(old):
+            raise _error(409, TinyPKIErrorReason.PROVISIONER_CHANGED)
+
         new = _apply_settings(old, body)
         stored = _registered(session).get(name) if old["type"] == "JWK" else None
         is_own = stored is not None and name == TINYPKI_MANAGED_PROVISIONER
         admins = await _admins_of(client, old)
         private = None
+
+        if body.x509_simple and (missing := set(_required_usages(old, is_own, admins)) - set(body.x509_simple.usages)):
+            raise _error(409, TinyPKIErrorReason.PROVISIONER_IN_USE,
+                         f"TinyPKI or a Step CA administrator needs certificates of this provisioner for "
+                         f"{' and '.join(sorted(missing))} authentication.")
 
         if body.name != name and (stored or admins):
             # Step CA finds administrators by the provisioner's old name until it's restarted
