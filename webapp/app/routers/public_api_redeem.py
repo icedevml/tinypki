@@ -1,5 +1,4 @@
 import json
-import traceback
 from typing import List, Optional
 
 from cryptography import x509
@@ -17,13 +16,13 @@ from ..dependencies import get_session
 from ..indexer import indexer
 from ..internal.atrest_key import create_atrest_jwk
 from ..internal.duration import days_to_go_duration
-from ..internal.exc import TinyPKIError, TinyPKIErrorReason
+from ..internal.exc import RedeemRequestError
 from ..internal.invitation_logic import check_invitation_names
 from ..internal.key_spec import KeySpec
 from ..internal.rate_limit import RateLimit
 from ..internal.redeem_helpers import make_pkcs12_password
 from ..internal.redeem_logic import lock_invitation, decrypt_invitation_jwk_provisioner, \
-    create_api_redeem_token, find_invitation, do_redeem_code
+    create_api_redeem_token, find_invitation, do_redeem_code, redeeming
 from ..middleware import app_logger
 from ..stepapi.sign import sign_cert, CSR
 
@@ -33,6 +32,8 @@ router = APIRouter(dependencies=[Depends(RateLimit(TINYPKI_REDEEM_RATE_LIMIT))])
 
 class RedeemInitRequestData(BaseModel):
     redeem_code: str = Field(
+        # anything else can't be a code: refused before it's looked up
+        pattern=r"^[A-Z0-9]{4}(-[A-Z0-9]{4}){4}$",
         examples=["WXFB-ADTM-E8LE-F3EE-Z73R"],
         description="Invitation code as received from the system operator."
     )
@@ -158,16 +159,17 @@ async def route_public_api_redeem_client_side(
 
     invitation = lock_invitation(session, redeem_code_hash=their_redeem_code_hash)
 
-    try:
+    with redeeming(session, invitation):
+        if invitation.blueprint.keygen_flow != KeygenFlow.CLIENT_SIDE:
+            raise RedeemRequestError("This invitation's key is generated on the server. Enter the code again to "
+                                     "start over.")
+
         provisioner = decrypt_invitation_jwk_provisioner(invitation)
 
         await check_invitation_names(session, invitation.subject_common_name, invitation.subject_alt_names,
                                      invitation.grants_admin)
 
-        if invitation.blueprint.keygen_flow != KeygenFlow.CLIENT_SIDE:
-            raise RuntimeError("Trying to perform client-side key generation for invitation that requested "
-                               "server-side key generation.")
-
+        # a CSR that doesn't fit is refused (400) and the invitation can be redeemed again
         csr = CSR.from_pem(
             data.csr,
             required_cn=invitation.subject_common_name,
@@ -189,18 +191,6 @@ async def route_public_api_redeem_client_side(
         if cert.serial_number != cert_chain[0].serial_number:
             raise RuntimeError("Sanity check failed: the certificate chain returned by the CA does not contain "
                                "the leaf certificate on the first position.")
-    except Exception:  # noqa
-        tb = traceback.format_exc()
-        traceback.print_exc()
-
-        session.exec(
-            update(TinyInvitation)
-            .where(TinyInvitation.redeem_code_hash == invitation.redeem_code_hash)
-            .values(status=InvitationStatus.EXCEPTION, error_message=tb)
-        )
-        session.commit()
-
-        raise TinyPKIError(status_code=500, reason=TinyPKIErrorReason.CERT_ISSUANCE_ERROR)
 
     session.exec(
         update(TinyInvitation)

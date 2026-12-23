@@ -107,7 +107,8 @@ export const useCreateInvitation = () => useApiMutation(
 
 export const useDeleteInvitation = () => useApiMutation(
     (id: number) => request<void>("DELETE", `/api/invitations/${id}`),
-    ["invitations"],
+    // deleting an administrator invitation may remove its identity
+    ["invitations", "admins"],
 );
 
 export const useSaveBlueprint = () => useApiMutation(

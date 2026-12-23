@@ -18,7 +18,9 @@ export default function Admins() {
     const removeAdmin = useRemoveAdmin();
     const [inviting, setInviting] = useState(false);
     const [removing, setRemoving] = useState<Admin | null>(null);
-    const isLast = data?.length === 1;
+    // the last one who can still sign in: identities without a valid certificate don't count
+    const isLast = (admin: Admin) => data?.length === 1 || (admin.valid_certificates.length > 0
+        && !data?.some((other) => other.identity !== admin.identity && other.valid_certificates.length > 0));
 
     const columns: TableColumnsType<Admin> = [
         {
@@ -40,9 +42,9 @@ export default function Admins() {
         {
             key: "actions", width: 60,
             render: (_, o) => (
-                <Tooltip title={isLast ? "The last administrator can't be removed" : "Remove"}>
+                <Tooltip title={isLast(o) ? "The last administrator with a valid certificate can't be removed" : "Remove"}>
                     <Button type="text" danger icon={<DeleteOutlined/>} aria-label={`Remove ${o.identity}`}
-                            disabled={isLast} onClick={() => setRemoving(o)}/>
+                            disabled={isLast(o)} onClick={() => setRemoving(o)}/>
                 </Tooltip>
             ),
         },

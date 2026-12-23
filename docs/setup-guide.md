@@ -128,7 +128,8 @@ dashboard and the API when:
 
 Revoking a certificate takes effect immediately. Removing an administrator revokes all of their valid certificates
 (reason "privilege withdrawn"), so they stop working everywhere and don't come back if the same name is invited
-again. The last administrator can't be removed.
+again. The last administrator with a valid certificate can't be removed. Deleting an administrator invitation that
+wasn't redeemed also removes its identity, unless a valid certificate or another pending invitation stands for it.
 
 New administrators are added with administrator invitations: check "Grants access to the TinyPKI panel" when
 creating an invitation (`"grants_admin": true` in the API). Its identity (the Common Name, or else the first DNS or

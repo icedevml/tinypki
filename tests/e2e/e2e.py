@@ -317,6 +317,13 @@ def test_bundle(args, workdir: str) -> None:
             https.json("POST", "/api/provisioners", cert=adm, expect=201, body=admin_jwk)
             https.json("POST", "/api/provisioners", cert=adm, expect=409, body=admin_jwk)
             https.json("DELETE", "/api/provisioners/admin", cert=adm, expect=204)
+            # without the default provisioner, another one becomes the default: revoking needs one
+            https.json("POST", "/api/provisioners", cert=adm, expect=201, body={**admin_jwk, "make_default": True})
+            defaults = {p["name"]: p["is_default"] for p in https.json("GET", "/api/provisioners", cert=adm)["provisioners"]}
+            check(defaults == {"admin": True, "tinypki": False}, f"new default: {defaults}")
+            https.json("DELETE", "/api/provisioners/admin", cert=adm, expect=204)
+            defaults = {p["name"]: p["is_default"] for p in https.json("GET", "/api/provisioners", cert=adm)["provisioners"]}
+            check(defaults == {"tinypki": True}, f"default after removing the default one: {defaults}")
             https.json("DELETE", "/api/provisioners/tinypki", cert=adm, expect=400)  # used by a blueprint
 
             algorithms = https.json("GET", "/api/key-algorithms", cert=adm)["key_algorithms"]
@@ -344,6 +351,11 @@ def test_bundle(args, workdir: str) -> None:
             https.json("POST", "/api/invitations/default", cert=adm, expect=422, body={
                 "subject_mode": "DEFAULT",
                 "req_default": {"subject_common_name": "x", "subject_alt_names": ["dns:not a name"]}})
+            for wrong in ("not a name", "user@example.com", "10.0.0.1/8 "):
+                https.json("POST", "/api/invitations/web%20%2F%20test", cert=adm, expect=422, body={
+                    "subject_mode": "SIMPLE_DNS", "req_simple_dns": {"name": wrong}})
+            for wrong in ("zażółć-aaaa-aaaa-aaaa-aaaa", "AAAA-AAAA-AAAA-AAAA"):
+                https.json("POST", "/public/api/redeem/init", expect=422, body={"redeem_code": wrong})
 
             https.json("POST", "/api/blueprints", cert=adm, expect=201, body={"name": "unused", **settings})
             https.json("DELETE", "/api/blueprints/unused", cert=adm, expect=204)
@@ -361,6 +373,7 @@ def test_bundle(args, workdir: str) -> None:
             ca("POST", "/provisioners", 201, name="My ACME @1", type="ACME", acme=acme)
             ca("POST", "/provisioners", 400, name="My ACME @1", type="ACME", acme=acme)
             ca("PUT", path, 422, name="My ACME @1", acme=acme, claims={"x509": {"min": "2h", "max": "1h"}})
+            ca("PUT", path, 422, name="My ACME @1", acme=acme, claims={"x509": {"min": "-5m"}})
             ca("PUT", path, 400, name="My ACME @1", acme=acme, x509_template={"template": "{{ wrong"})
             renamed = ca("PUT", path, name="acme2", acme={**acme, "force_cn": True}, claims={"x509": {"max": "48h"}})
             check(renamed["acme"]["force_cn"] and renamed["acme"]["challenges"] == ["DNS_01"]
@@ -431,12 +444,11 @@ def test_bundle(args, workdir: str) -> None:
             # whoever redeems an invitation doesn't choose anything in the subject: such a CSR is refused
             _, csr = new_csr(workdir, "greedy", "/CN=fixed-name/O=Mine/L=Here", "DNS:fixed.e2e.lan")
             init = https.json("POST", "/public/api/redeem/init", body={"redeem_code": code})
-            https.json("POST", "/public/api/redeem/client-side", expect=500,
+            https.json("POST", "/public/api/redeem/client-side", expect=400,
                        body={"token": init["token"], "csr": open(csr).read()})
-            code = https.json("POST", "/api/invitations/default", cert=adm, body={
-                "subject_mode": "DEFAULT", "invitation_validity_days": 1,
-                "req_default": {"subject_common_name": "fixed-name", "subject_alt_names": ["dns:fixed.e2e.lan"]},
-            })["redeem_code"]
+            https.json("POST", "/public/api/redeem/client-side", expect=400,
+                       body={"token": init["token"], "csr": "not a CSR"})
+            # ...and the invitation can still be redeemed with a proper one
             fixed = redeem_client_side(https, workdir, code, "fixed", "/CN=fixed-name", "DNS:fixed.e2e.lan")
             subject = openssl("x509", "-in", fixed[0], "-noout", "-subject", "-nameopt", "RFC2253").strip()
             check(subject == "subject=CN=fixed-name,O=Fixed", f"fixed subject: {subject}")
@@ -577,9 +589,21 @@ def test_bundle(args, workdir: str) -> None:
             status, content, _ = https.request("GET", "/api/admins", cert=bob)
             check(status == 401 and b"CLIENT_CERT_REVOKED" in content, f"removed admin: {status} {content[:200]!r}")
             # inviting the name again doesn't bring the old certificate back
-            https.json("POST", "/api/invitations/default", cert=adm, body=bob_invitation)
+            pending = https.json("POST", "/api/invitations/default", cert=adm, body=bob_invitation)
             check(https.request("GET", "/api/admins", cert=bob)[0] == 401, "bob's old certificate must stay revoked")
-            https.json("DELETE", "/api/admins/bob", cert=adm, expect=204)
+
+            def identities() -> list[str]:
+                return sorted(a["identity"] for a in https.json("GET", "/api/admins", cert=adm)["admins"])
+
+            # an identity without a valid certificate doesn't make the only working administrator removable
+            check(identities() == ["bob", "tinyadmin"], f"administrators: {identities()}")
+            status, content, _ = https.request("DELETE", "/api/admins/tinyadmin", cert=adm)
+            check(status == 400 and b"LAST_ADMIN" in content, f"last working admin: {status} {content[:200]!r}")
+            check(https.request("GET", "/api/admins", cert=adm)[0] == 200, "tinyadmin must still work")
+            # deleting the invitation that nobody redeemed takes its identity with it
+            https.json("DELETE", f"/api/invitations/{pending['id']}", cert=adm, expect=204)
+            check(identities() == ["tinyadmin"], f"administrators after deleting the invitation: {identities()}")
+            https.json("DELETE", "/api/admins/tinyadmin", cert=adm, expect=400)
 
         with step("bundle: CRL over plain HTTP, verified with openssl"):
             status, crl_der, headers = http.request("GET", "/public/api/crl")
@@ -597,6 +621,23 @@ def test_bundle(args, workdir: str) -> None:
                             "-CRLfile", crl, cert], check_rc=False)
 
             check(verify(adm[0]).returncode == 0, f"valid cert: {verify(adm[0]).stdout}")
+
+            # reasons are CRLReason codes: privilegeWithdrawn (bob was removed) is 9 and aACompromise 10, not 8,
+            # which would be removeFromCRL and leave the certificate valid
+            https.json("POST", "/api/x509/revoke", cert=adm,
+                       body={"serial_no": serial_of(alice[0]), "reason": "aACompromise"})
+
+            def crl_text() -> str:
+                open(der, "wb").write(http.request("GET", "/public/api/crl")[1])
+                openssl("crl", "-inform", "der", "-in", der, "-out", crl)
+                return openssl("crl", "-in", crl, "-noout", "-text")
+
+            wait_until(lambda: all(reason in crl_text() for reason in ("Privilege Withdrawn", "AA Compromise")),
+                       "the CRL to list the new revocations with their reasons", timeout=60)
+            for name, cert in (("bob", bob[0]), ("alice", alice[0])):
+                refused = verify(cert)
+                check(refused.returncode != 0 and "revoked" in (refused.stdout + refused.stderr),
+                      f"{name}: {refused.stdout}")
             revoked = verify(adm2[0])
             check(revoked.returncode != 0 and "revoked" in (revoked.stdout + revoked.stderr), revoked.stdout)
             status, _, headers = http.request("GET", "/admins")
