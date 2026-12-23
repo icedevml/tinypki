@@ -45,6 +45,7 @@ class RedeemInitRequirements(BaseModel):
     }])
     cn: Optional[str] = Field(examples=["janusz@example.com"])
     sans: list[str] = Field(examples=[["email:janusz@example.com"]])
+    not_after_days: int = Field(examples=[730], description="How many days the certificate will be valid")
 
 
 class RedeemInitResponseData(BaseModel):
@@ -98,11 +99,12 @@ async def route_public_api_redeem_init(
             "key_spec": KeySpec.from_string(invitation.blueprint.key_algorithm).to_dict(),
             "cn": invitation.subject_common_name,
             "sans": invitation.subject_alt_names,
+            "not_after_days": invitation.not_after_days,
         }
     }
 
     if invitation.blueprint.keygen_flow == KeygenFlow.SERVER_SIDE:
-        pkcs12_password = make_pkcs12_password(length=12)
+        pkcs12_password = make_pkcs12_password(length=16)
         token = create_api_redeem_token(invitation, "invite-redeem-server-side", pkcs12_password)
 
         out.update({

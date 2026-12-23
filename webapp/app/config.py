@@ -113,9 +113,6 @@ def derive_token(purpose: str) -> str:
     return secrets_util.derive_token(TINYPKI_SECRET, purpose)
 
 
-SESSION_MIDDLEWARE_KEY = derive_token("session-middleware/v1")
-CSRF_PROTECT_MIDDLEWARE_KEY = derive_token("csrf/v1")
-
 # Shared secret the reverse proxy sends in X-Proxy-Auth; derived from the master secret unless set explicitly
 # (print the derived value with `python -m app.cli proxy-token`)
 PROXY_AUTH_TOKEN = get_env_var("PROXY_AUTH_TOKEN") or derive_token(secrets_util.PROXY_AUTH_PURPOSE)
@@ -151,7 +148,7 @@ TINYPKI_CRL_URL = get_env_var("TINYPKI_CRL_URL") or (TINYPKI_PUBLIC_URL + "/publ
 # the pinned root), for the reverse proxy's client certificate verification and ACME
 TINYPKI_CA_BUNDLE_DIR = get_env_var("TINYPKI_CA_BUNDLE_DIR")
 
-# How many certificates per page to display in the "Certificates" view (and API)
+# How many certificates per page the API returns
 CERTS_PER_PAGE = int(get_env_var("CERTS_PER_PAGE", "100"))
 
 # How long (in seconds) responses of Step CA's public endpoints (CRL, roots, provisioners) are cached

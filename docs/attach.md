@@ -100,7 +100,8 @@ restart Step CA, and run the bootstrap again:
 
 The bundled Caddy obtains its certificate from Step CA's ACME provisioner `acme`, so Step CA must be able to reach
 `TINYPKI_HOSTNAME` on port 80. To use your own reverse proxy instead, start only the webapp
-(`docker compose -f compose.attach.yml up -d webapp`, published on `127.0.0.1:8080`) and follow "Using TinyPKI with
+and the frontend (`docker compose -f compose.attach.yml up -d webapp frontend`, published on `127.0.0.1:8080` and
+`127.0.0.1:8081`) and follow "Using TinyPKI with
 an external reverse proxy" in the setup guide.
 
 ## Checking the setup

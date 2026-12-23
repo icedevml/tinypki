@@ -29,8 +29,8 @@ docker compose -f compose.yml -f compose.build.yml up -d --build
 
 On every start the one-off `secrets` service generates the secrets that don't exist yet into the `secrets` volume,
 one directory per service, each readable only by the user that service runs as; existing secrets are never
-replaced. TinyPKI itself needs a single master secret, from which it derives its session, CSRF, at-rest
-encryption and proxy keys. The PostgreSQL roles are separate: `stepca` owns Step CA's database, `tinypki` owns
+replaced. TinyPKI itself needs a single master secret, from which it derives its at-rest encryption,
+redeem code and proxy keys. The PostgreSQL roles are separate: `stepca` owns Step CA's database, `tinypki` owns
 TinyPKI's database and may only read the three Step CA tables it indexes.
 
 > [!CAUTION]
@@ -170,6 +170,9 @@ step ca certificate step step.crt step.key --provisioner admin --password-file s
 
 ## Using TinyPKI with an external reverse proxy
 
+TinyPKI consists of two HTTP services: `webapp` (the API) and `frontend` (static files of the web panel). They must be
+served under the same hostname: the paths listed below go to `webapp`, everything else to `frontend`.
+
 By default, TinyPKI is covered behind a Caddy reverse proxy that handles the TLS Client Certificate authentication. You are welcome to drop that layer off
 if you need and use your own external reverse proxy behind TinyPKI.
 
@@ -184,7 +187,8 @@ This is an example how external nginx configuration would look like:
         ssl_client_certificate  /etc/nginx/ssl/client_chain.crt;
         ssl_verify_client       optional;
 
-        location / {
+        # the API; every path that isn't listed here belongs to the frontend
+        location ~ ^/(api/|public/api/|public/docs|public/healthz$|openapi\.json$) {
             if ($ssl_client_verify ~* "^FAILED") {
                 return 403 "Failed to verify client certificate.";
             }
@@ -199,8 +203,12 @@ This is an example how external nginx configuration would look like:
             proxy_set_header X-Proxy-Auth          "<<PROXY_AUTH_TOKEN>>";
             proxy_set_header X-Client-Cert         $ssl_client_escaped_cert;
         }
+
+        location / {
+            proxy_pass http://tinypki-frontend-container:8080;
+        }
     }
 ```
 Note that `<<PROXY_AUTH_TOKEN>>` must be replaced with TinyPKI's proxy token. It is derived from the master secret;
 print it with `docker compose exec webapp python -m app.cli proxy-token`, or set `PROXY_AUTH_TOKEN` explicitly.
-The `X-Proxy-Auth` is an additional security precaution.
+The `X-Proxy-Auth` is an additional security precaution. Send it only to `webapp`.

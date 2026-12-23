@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import func
+from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select, or_, and_
 
 from ..config import CERTS_PER_PAGE
@@ -48,7 +49,7 @@ def build_list_certificates_query(*, page_no: Optional[int], search: Optional[st
     if count:
         query = select(func.count()).select_from(X509Certificate)
     else:
-        query = select(X509Certificate)
+        query = select(X509Certificate).options(selectinload(X509Certificate.revocation))
 
     if cutoff:
         cond_start_id = X509Certificate.time_not_before <= datetime.fromisoformat(cutoff)

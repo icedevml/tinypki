@@ -1,4 +1,4 @@
-# Build the image from this repository instead of pulling it:
+# Build the images from this repository instead of pulling them:
 #   docker compose -f compose.attach.yml -f compose.attach.build.yml up -d --build
 services:
   secrets:
@@ -7,3 +7,5 @@ services:
     build: webapp
   webapp:
     build: webapp
+  frontend:
+    build: frontend

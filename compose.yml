@@ -1,4 +1,4 @@
-# TinyPKI bundle: Step CA, PostgreSQL, TinyPKI and Caddy.
+# TinyPKI bundle: Step CA, PostgreSQL, TinyPKI (API and web frontend) and Caddy.
 #
 #   echo "TINYPKI_HOSTNAME=pki.example.lan" > .env     # optional, default: tinypki.home
 #   docker compose up -d
@@ -122,6 +122,16 @@ services:
       bootstrap:
         condition: service_completed_successfully
 
+  # static files of the web panel; it only talks to the webapp's API, from the browser
+  frontend:
+    image: ghcr.io/icedevml/tinypki-frontend:${TINYPKI_VERSION:-latest}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
   caddy:
     image: caddy:2.11.9-alpine
     restart: unless-stopped
@@ -149,6 +159,8 @@ services:
           subpath: caddy
     depends_on:
       webapp:
+        condition: service_healthy
+      frontend:
         condition: service_healthy
 
   # docker compose run --rm backup: dumps both databases and archives the secrets and step volumes into ./backups
@@ -228,9 +240,15 @@ configs:
       }
 
       {$$TINYPKI_HOSTNAME} {
-      	reverse_proxy webapp:8080 {
-      		header_up X-Proxy-Auth {$$PROXY_AUTH_TOKEN}
-      		header_up X-Client-Cert {tls_client_certificate_der_base64}
+      	@backend path /api/* /public/api/* /public/docs /public/docs/* /public/healthz /openapi.json
+      	handle @backend {
+      		reverse_proxy webapp:8080 {
+      			header_up X-Proxy-Auth {$$PROXY_AUTH_TOKEN}
+      			header_up X-Client-Cert {tls_client_certificate_der_base64}
+      		}
+      	}
+      	handle {
+      		reverse_proxy frontend:8080
       	}
       	tls {
       		client_auth {

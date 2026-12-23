@@ -10,7 +10,8 @@ Needs Docker with Compose (volume subpath support) and the `openssl` command. Us
 ports and networks, and removes everything it created when it's done.
 
 Bundle: fresh install with automatic bootstrap; first administrator onboarded through the printed invitation;
-sign-in through Caddy with and without a certificate; regular user denied; immediate revocation of an administrator certificate; CRL over plain HTTP verified with openssl; reserved names refused;
+sign-in through Caddy with and without a certificate; frontend and API routing; API used by the frontend;
+cross-site requests refused; regular user denied; immediate revocation of an administrator certificate; CRL over plain HTTP verified with openssl; reserved names refused;
 doctor; backup, `down -v`, restore, and the same administrator certificate working again.
 
 Attach: an "existing" Step CA with PostgreSQL in its own network, database grants from docs/attach.md, TinyPKI
@@ -117,7 +118,8 @@ class Http:
     def __init__(self, base: str, cafile: str | None):
         self.base, self.cafile = base, cafile
 
-    def request(self, method: str, path: str, *, cert: tuple[str, str] | None = None, body: dict | None = None):
+    def request(self, method: str, path: str, *, cert: tuple[str, str] | None = None, body: dict | None = None,
+                headers: dict | None = None):
         if self.base.startswith("https"):
             ctx = ssl.create_default_context(cafile=self.cafile) if self.cafile else ssl._create_unverified_context()
             if cert:
@@ -127,7 +129,8 @@ class Http:
 
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.base + path, data=data, method=method,
-                                     headers={"Content-Type": "application/json"} if data else {})
+                                     headers={**({"Content-Type": "application/json"} if data else {}),
+                                              **(headers or {})})
         opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx),
                                              _NoRedirect()) if ctx else urllib.request.build_opener(_NoRedirect())
         try:
@@ -225,6 +228,83 @@ def test_bundle(args, workdir: str) -> None:
             status, _, _ = https.request("POST", "/public/api/redeem/init", body={"redeem_code": code})
             check(status == 403, f"reused invitation code must be rejected, got {status}")
 
+        with step("bundle: frontend and API are separate"):
+            for path in ("/", "/code", "/certificates/123", "/ui/x509/certificates"):
+                status, content, headers = https.request("GET", path)
+                check(status == 200 and b'<div id="root">' in content, f"{path}: {status} {content[:200]!r}")
+                check("script-src 'self'" in headers.get("Content-Security-Policy", ""), f"{path}: no CSP")
+            script = re.search(r'src="(/assets/[^"]+[.]js)"', content.decode()).group(1)
+            check(https.request("GET", script)[0] == 200, f"{script} must be served")
+            check(https.request("GET", "/assets/missing.js")[0] == 404, "missing assets must not fall back to the page")
+            check(https.request("GET", "/public/docs")[0] == 200, "API documentation")
+            # the backend itself has no pages
+            probe = ("import urllib.request, urllib.error\n"
+                     "for p in ('/public/ui/redeem', '/public/static/css/dashboard.css'):\n"
+                     "    try: print(urllib.request.urlopen('http://127.0.0.1:8080' + p).status)\n"
+                     "    except urllib.error.HTTPError as e: print(e.code)")
+            out = dc("exec", "-T", "webapp", "python3", "-c", probe).stdout.split()
+            check(out == ["404", "404"], f"GUI endpoints in the backend: {out}")
+
+        with step("bundle: API used by the frontend"):
+            me = https.json("GET", "/api/me", cert=adm)
+            check(me["identity"] == "tinyadmin" and me["serial_no"] == serial_of(adm[0]) and not me["is_debug"], f"{me}")
+            check(https.json("GET", "/api/index/status", cert=adm)["failed_rows"] == 0, "index status")
+            cert = https.json("GET", f"/api/x509/certs/{serial_of(adm[0])}", cert=adm)
+            check(cert["subject_name"] == "CN=tinyadmin" and cert["revocation"] is None, f"certificate: {cert}")
+            https.json("GET", "/api/x509/certs/1", cert=adm, expect=404)
+            empty = https.json("GET", "/api/x509/certs?search=no-such-certificate", cert=adm)
+            check(empty["result"]["count"] == 0 and empty["pages"]["cursor"] is None, f"empty search: {empty}")
+
+            provisioners = https.json("GET", "/api/provisioners", cert=adm)["provisioners"]
+            check([(p["name"], p["is_default"]) for p in provisioners] == [("tinypki", True)], f"{provisioners}")
+            check(set(provisioners[0]) == {"name", "is_default", "registered_at"}, "keys must not be exposed")
+            https.json("POST", "/api/provisioners", cert=adm, expect=400, body={"name": "admin", "password": "wrong"})
+            ca_password = dc("exec", "-T", "ca", "cat", "/run/secrets/ca/password").stdout.strip()
+            admin_jwk = {"name": "admin", "password": ca_password}
+            https.json("POST", "/api/provisioners", cert=adm, expect=201, body=admin_jwk)
+            https.json("POST", "/api/provisioners", cert=adm, expect=409, body=admin_jwk)
+            https.json("DELETE", "/api/provisioners/admin", cert=adm, expect=204)
+            https.json("DELETE", "/api/provisioners/tinypki", cert=adm, expect=400)  # used by a blueprint
+
+            algorithms = https.json("GET", "/api/key-algorithms", cert=adm)["key_algorithms"]
+            check(len(algorithms) == len(set(algorithms)) and "Ed25519" in algorithms, f"{algorithms}")
+            settings = {"provisioner_name": "tinypki", "not_before": "-1m", "not_after_days": 30,
+                        "invitation_validity_days": 3, "key_algorithm": "ECDSA/P-256/SHA-256",
+                        "keygen_flow": "SERVER_SIDE", "subject_mode": "SIMPLE_DNS"}
+            path = "/api/blueprints/web%20%2F%20test"
+            https.json("POST", "/api/blueprints", cert=adm, expect=201, body={"name": "web / test", **settings})
+            https.json("POST", "/api/blueprints", cert=adm, expect=409, body={"name": "web / test", **settings})
+            for wrong in ({"not_before": "soon"}, {"key_algorithm": "DSA"}, {"not_after_days": 0}):
+                https.json("PUT", path, cert=adm, expect=422, body={**settings, **wrong})
+            https.json("PUT", path, cert=adm, expect=400, body={**settings, "provisioner_name": "missing"})
+            updated = https.json("PUT", path, cert=adm, body={**settings, "not_after_days": 20})
+            check(updated["not_after_days"] == 20, f"updated blueprint: {updated}")
+
+            inv = https.json("POST", "/api/invitations/web%20%2F%20test", cert=adm, body={
+                "subject_mode": "SIMPLE_DNS", "req_simple_dns": {"name": "server.lan"},
+                "invitation_validity_days": 1})
+            init = https.json("POST", "/public/api/redeem/init", body={"redeem_code": inv["redeem_code"]})
+            check(init["requirements"]["not_after_days"] == 20 and init["pkcs12_password"], f"{init}")
+            bundle = https.json("POST", "/public/api/redeem/server-side", body={"token": init["token"]})
+            check(bool(bundle["pkcs12B64"]), "server-side PKCS#12")
+            https.json("DELETE", path, cert=adm, expect=400)  # used by an invitation
+            https.json("POST", "/api/invitations/default", cert=adm, expect=422, body={
+                "subject_mode": "DEFAULT",
+                "req_default": {"subject_common_name": "x", "subject_alt_names": ["dns:not a name"]}})
+
+            https.json("POST", "/api/blueprints", cert=adm, expect=201, body={"name": "unused", **settings})
+            https.json("DELETE", "/api/blueprints/unused", cert=adm, expect=204)
+
+        with step("bundle: requests from other websites are refused"):
+            revoke = {"serial_no": serial_of(adm[0]), "reason": "unused"}
+            for headers in ({"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"},
+                            {"Origin": "https://evil.example"}):
+                status, content, _ = https.request("POST", "/api/x509/revoke", cert=adm, body=revoke, headers=headers)
+                check(status == 403 and b"CROSS_SITE_REQUEST" in content, f"{headers}: {status} {content[:200]!r}")
+            for headers in ({"Sec-Fetch-Site": "same-origin"}, {"Origin": https.base}):
+                status, content, _ = https.request("POST", "/api/blueprints", cert=adm, body={}, headers=headers)
+                check(status == 422, f"{headers}: {status} {content[:200]!r}")
+
         with step("bundle: a regular user is not an administrator"):
             inv = https.json("POST", "/api/invitations/default", cert=adm, body={
                 "subject_mode": "DEFAULT", "req_default": {"subject_common_name": "alice",
@@ -271,7 +351,7 @@ def test_bundle(args, workdir: str) -> None:
             check(verify(adm[0]).returncode == 0, f"valid cert: {verify(adm[0]).stdout}")
             revoked = verify(adm2[0])
             check(revoked.returncode != 0 and "revoked" in (revoked.stdout + revoked.stderr), revoked.stdout)
-            status, _, headers = http.request("GET", "/ui/admins")
+            status, _, headers = http.request("GET", "/admins")
             check(status in (301, 302, 308) and headers.get("Location", "").startswith(f"https://{HOST}"),
                   f"HTTP must redirect to HTTPS, got {status} {headers.get('Location')}")
 
@@ -337,6 +417,7 @@ networks:
     env = {
         "TINYPKI_HOSTNAME": ATTACH_HOST, "TINYPKI_HTTPS_PORT": str(ATTACH_HTTPS_PORT),
         "TINYPKI_HTTP_PORT": str(ATTACH_HTTP_PORT), "TINYPKI_WEBAPP_PORT": "19081",
+        "TINYPKI_FRONTEND_PORT": "19083",
         "STEPCA_URL": "https://ca.ext:9000",
         "STEPCA_DATABASE_URL": f"postgresql://tinypki:tinypki-db-e2e@{EXT_DB}:5432/stepca",
         "TINYPKI_DATABASE_URL": f"postgresql://tinypki:tinypki-db-e2e@{EXT_DB}:5432/tinypki",

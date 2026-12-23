@@ -1,0 +1,22 @@
+html, body, #root {
+    height: 100%;
+    margin: 0;
+}
+
+.mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    font-size: 0.93em;
+}
+
+.pem {
+    margin: 0;
+    overflow-x: auto;
+}
+
+.top-bar {
+    position: fixed;
+    inset: 0 0 auto;
+    z-index: 11;
+    height: 56px;
+    padding: 0 8px;
+}
