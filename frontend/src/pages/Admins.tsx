@@ -81,7 +81,7 @@ export default function Admins() {
                 >
                     <Typography.Paragraph>
                         Their valid certificates are revoked, so they stop working everywhere, not only in this
-                        panel.
+                        panel. Administrator invitations with this name that haven't been redeemed are deleted.
                     </Typography.Paragraph>
                 </ConfirmModal>
             )}

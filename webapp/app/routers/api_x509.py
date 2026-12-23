@@ -177,6 +177,7 @@ class RevocationResponseData(BaseModel):
         400: {"description": "Certificate is already revoked"},
         404: {"description": "Certificate not found, or no default provisioner configured"},
         500: {"description": "Generic revocation error, or revocation request stalled"},
+        502: {"description": "Step CA is unavailable or refused the revocation"},
     }
 )
 async def route_api_x509_revoke(
@@ -198,6 +199,8 @@ async def route_api_x509_revoke(
         raise TinyPKIError(404, TinyPKIErrorReason.REVOKE_NO_CERT_FOUND)
     except RevokeReqStalledError:
         raise TinyPKIError(500, TinyPKIErrorReason.REVOKE_REQ_STALLED)
+    except TinyPKIError:
+        raise
     except RuntimeError:
         traceback.print_exc()
         raise TinyPKIError(500, TinyPKIErrorReason.REVOKE_GENERIC_ERR)

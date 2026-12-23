@@ -70,7 +70,8 @@ function SubjectFields({blueprint}: { blueprint: Blueprint }) {
 
     return (
         <>
-            <Form.Item name="common_name" label="Common name (CN)" rules={[{required: true, whitespace: true}]}>
+            <Form.Item name="common_name" label="Common name (CN)"
+                       rules={[{required: true, whitespace: true}, {max: 64}]}>
                 <Input placeholder="example.com" autoComplete="off"/>
             </Form.Item>
             <Form.Item label="Alternative names" required>

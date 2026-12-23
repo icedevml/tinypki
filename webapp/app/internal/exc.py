@@ -27,6 +27,7 @@ class TinyPKIErrorReason(Enum):
     RATE_LIMITED = "Too many requests. Try again in a minute."
     INVALID_REQUEST = "The request is invalid."
     ADMIN_NAME_HAS_CERTIFICATES = "Valid certificates with this name exist already and would become administrator certificates. Revoke them first."
+    INDEX_STALE = "Signing in is disabled, because TinyPKI's index of Step CA's database is not up to date and recent revocations may be missing. Try again in a moment; if it persists, check TinyPKI's logs and its connection to Step CA's database."
     AUTH_NO_CLIENT_CERT = "A client certificate is required to use TinyPKI, but none was presented."
     AUTH_NOT_ADMIN = "The presented client certificate doesn't belong to a TinyPKI administrator."
     CROSS_SITE_REQUEST = "The request was refused because it comes from another website."
@@ -41,6 +42,7 @@ class TinyPKIErrorReason(Enum):
     PROVISIONER_CHANGED = "The provisioner has been changed in the meantime. Reload it and try again."
     PROVISIONER_IN_USE = "TinyPKI or a Step CA administrator depends on this provisioner."
     UNSUPPORTED_PROVISIONER = "Only JWK and ACME provisioners can be managed in TinyPKI."
+    UNSUPPORTED_PROVISIONER_KEY = "TinyPKI can only use JWK provisioners with an EC key on the curve P-256 or P-384."
     UNACCEPTABLE_CERT_DURATION = "The specified certificate validity duration is unacceptable by the selected JWK provisioner's policy."
 
 

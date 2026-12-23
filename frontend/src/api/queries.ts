@@ -136,7 +136,7 @@ export const useDeleteProvisioner = () => useApiMutation(
 
 export const useRemoveAdmin = () => useApiMutation(
     (identity: string) => request<void>("DELETE", `/api/admins/${enc(identity)}`),
-    ["admins"],
+    ["admins", "invitations"],
 );
 
 // --- Step CA's configuration ---

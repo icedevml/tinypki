@@ -1,12 +1,9 @@
-import uuid
-from datetime import datetime, timezone, timedelta
 from enum import Enum
 
 import httpx
-import jwt
-from jwt.algorithms import ECAlgorithm
 
 from .ca_fingerprint import get_step_ca_verify
+from .token import provisioner_token
 from ..config import STEPCA_URL
 
 
@@ -31,23 +28,7 @@ class RevocationReason(Enum):
 
 
 async def revoke_cert(provisioner: dict, serial_no: str, reason: RevocationReason):
-    jwt_body = {
-        "aud": STEPCA_URL + "/1.0/revoke",
-        "exp": datetime.now(tz=timezone.utc) + timedelta(minutes=5),
-        "iat": datetime.now(tz=timezone.utc),
-        "nbf": datetime.now(tz=timezone.utc),
-        "jti": str(uuid.uuid4()),
-        "iss": provisioner["name"],
-        "sub": serial_no,
-    }
-
-    key = ECAlgorithm(ECAlgorithm.SHA256).from_jwk(provisioner["jwk"])
-    ott = jwt.encode(
-        jwt_body,
-        key=key,
-        headers={"kid": provisioner["jwk"]["kid"]},
-        algorithm="ES256"
-    )
+    ott = provisioner_token(provisioner, "/1.0/revoke", serial_no)
 
     async with httpx.AsyncClient(verify=await get_step_ca_verify()) as client:
         res = await client.post(STEPCA_URL + "/1.0/revoke", json={

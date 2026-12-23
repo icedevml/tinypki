@@ -141,7 +141,7 @@ function RegisterForm({isFirst, names, onSaved}: { isFirst: boolean; names: stri
         <Form layout="vertical" onFinish={submit}
               initialValues={{make_default: isFirst, name: names.length === 1 ? names[0] : undefined}}>
             <Form.Item name="name" label="Provisioner" rules={[{required: true}]}
-                       extra="A JWK provisioner whose encrypted key is published by Step CA.">
+                       extra="A JWK provisioner with a P-256 or P-384 key, published by Step CA in encrypted form.">
                 <Select options={names.map((value) => ({value}))} notFoundContent="No other JWK provisioners."/>
             </Form.Item>
             <Form.Item name="password" label="Password" rules={[{required: true}]}

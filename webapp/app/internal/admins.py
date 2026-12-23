@@ -4,7 +4,6 @@ from typing import Iterable, Optional
 
 from cryptography import x509
 from cryptography.x509.oid import NameOID
-from sqlalchemy import or_, func
 from sqlmodel import Session, select
 
 from .exc import TinyPKIError, TinyPKIErrorReason
@@ -79,8 +78,9 @@ def get_removable_admin(session: Session, identity: str, now: datetime) -> TinyA
     if not others:
         raise TinyPKIError(400, TinyPKIErrorReason.LAST_ADMIN)
 
-    if admin_certificates(session, admin.identity, now) \
-            and not any(admin_certificates(session, a.identity, now) for a in others):
+    certificates = certificates_by_identity(session, [admin.identity, *(a.identity for a in others)], now)
+
+    if certificates[admin.identity] and not any(certificates[a.identity] for a in others):
         raise TinyPKIError(400, TinyPKIErrorReason.LAST_ADMIN,
                            "The last administrator with a valid certificate can't be removed: nobody could sign in "
                            "to TinyPKI any more.")
@@ -119,31 +119,51 @@ def forget_unused_admin(session: Session, identity: str, now: datetime) -> bool:
     return True
 
 
-def admin_certificates(session: Session, identity: str, now: datetime) -> list[Certificate]:
-    """
-    Unexpired, unrevoked certificates from TinyPKI's provisioners that client_auth would accept for the identity:
-    the ones whose CN, a DNS SAN or an e-mail SAN equals it.
-    """
-    identity = normalize_identity(identity)
-    provisioners = session.exec(select(TinyJWKProvisioner.name)).all()
-    # as it appears in Certificate.subject_name, where special characters are escaped
-    in_subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, identity)]).rfc4514_string()[len("CN="):].lower()
+def _searchable(value: str) -> str:
+    """Lower case, and without the escaping that Certificate.subject_name has around special characters."""
+    return value.lower().replace("\\", "").replace("\0", "00")
 
-    # the database only narrows the candidates down, the certificates themselves decide
-    candidates = session.exec(
-        select(Certificate)
+
+def certificates_by_identity(session: Session, identities: Iterable[str], now: datetime) -> dict[str, list[Certificate]]:
+    """
+    For each identity, the unexpired, unrevoked certificates from TinyPKI's provisioners that client_auth would accept
+    for it: the ones whose CN, a DNS SAN or an e-mail SAN equals it. Newest first.
+
+    Names are compared here and not by the database, whose lower() depends on its locale (with "C", it leaves
+    letters other than A-Z as they are).
+    """
+    found = {normalize_identity(i): [] for i in identities}
+    searched = [_searchable(i) for i in found]
+    provisioners = session.exec(select(TinyJWKProvisioner.name)).all()
+
+    rows = session.exec(
+        select(Certificate.serial_no, Certificate.subject_name, Certificate.subject_alt_names)
         .outerjoin(Revocation, Revocation.serial_no == Certificate.serial_no)
         .where(
             Revocation.serial_no.is_(None),
             Certificate.time_not_after > now,
             Certificate.provisioner_name.in_(provisioners),
-            or_(
-                func.strpos(func.lower(func.coalesce(Certificate.subject_name, "")), in_subject) > 0,
-                func.strpos(func.lower(func.array_to_string(Certificate.subject_alt_names, " ")), identity) > 0,
-            )
         )
-        .order_by(Certificate.time_not_before.desc())
     ).all()
 
-    return [c for c in candidates
-            if identity in cert_identities(x509.load_pem_x509_certificate(c.cert_pem.encode("ascii")))]
+    # the names in the index only narrow the candidates down, the certificates themselves decide
+    candidates = []
+
+    for serial_no, subject_name, sans in rows:
+        names = _searchable("\n".join([subject_name or "", *(sans or [])]))
+
+        if any(i in names for i in searched):
+            candidates.append(serial_no)
+
+    for cert in session.exec(select(Certificate).where(Certificate.serial_no.in_(candidates))
+                             .order_by(Certificate.time_not_before.desc())).all():
+        for name in set(cert_identities(x509.load_pem_x509_certificate(cert.cert_pem.encode("ascii")))):
+            if name in found:
+                found[name].append(cert)
+
+    return found
+
+
+def admin_certificates(session: Session, identity: str, now: datetime) -> list[Certificate]:
+    """certificates_by_identity() for one identity."""
+    return certificates_by_identity(session, [identity], now)[normalize_identity(identity)]
