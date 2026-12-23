@@ -52,7 +52,7 @@ function ChangeForm({action, admins, onSaved}: { action: Action; admins: StepAdm
             {isAdd ? (
                 <>
                     <Form.Item name="subject" label="Name" rules={[{required: true, whitespace: true}]}
-                               extra="Whoever obtains a certificate for this name through the provisioner below becomes the administrator. TinyPKI refuses to issue such certificates.">
+                               extra="Whoever obtains a certificate for this name through the provisioner below becomes the administrator. TinyPKI refuses to issue such certificates, and the name can't be used while earlier ones haven't expired.">
                         <Input autoComplete="off"/>
                     </Form.Item>
                     <Form.Item name="provisioner" label="Signs in with the provisioner" rules={[{required: true}]}>

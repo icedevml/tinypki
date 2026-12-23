@@ -75,6 +75,8 @@ class TinyJWKProvisioner(SQLModel, table=True):
     provisioner_jwe: str = Field()
     provisioner_jwe_kid: str = Field()
     is_default: bool = Field(default=False)
+    # administrators can sign in to the panel with certificates issued through it
+    allows_sign_in: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})
     registered_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 

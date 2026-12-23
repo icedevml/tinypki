@@ -3,7 +3,8 @@ from datetime import datetime
 from typing import Iterable, Optional
 
 from cryptography import x509
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from sqlalchemy import true
 from sqlmodel import Session, select
 
 from .exc import TinyPKIError, TinyPKIErrorReason
@@ -124,23 +125,31 @@ def _searchable(value: str) -> str:
     return value.lower().replace("\\", "").replace("\0", "00")
 
 
-def certificates_by_identity(session: Session, identities: Iterable[str], now: datetime) -> dict[str, list[Certificate]]:
+def sign_in_provisioners(session: Session) -> list[str]:
+    """Provisioners whose certificates can sign in to the panel."""
+    return list(session.exec(select(TinyJWKProvisioner.name).where(
+        TinyJWKProvisioner.allows_sign_in == True)).all())  # noqa: E712
+
+
+def certificates_by_identity(session: Session, identities: Iterable[str], now: datetime, *,
+                             provisioners: Optional[Iterable[str]] = None,
+                             include_revoked: bool = False) -> dict[str, list[Certificate]]:
     """
-    For each identity, the unexpired, unrevoked certificates from TinyPKI's provisioners that client_auth would accept
-    for it: the ones whose CN, a DNS SAN or an e-mail SAN equals it. Newest first.
+    For each identity, the unexpired, unrevoked certificates that client_auth would accept for it: the ones whose CN,
+    a DNS SAN or an e-mail SAN equals it, from the given provisioners (the ones allowed for signing in). Newest first.
 
     Names are compared here and not by the database, whose lower() depends on its locale (with "C", it leaves
     letters other than A-Z as they are).
     """
     found = {normalize_identity(i): [] for i in identities}
     searched = [_searchable(i) for i in found]
-    provisioners = session.exec(select(TinyJWKProvisioner.name)).all()
+    provisioners = sign_in_provisioners(session) if provisioners is None else list(provisioners)
 
     rows = session.exec(
         select(Certificate.serial_no, Certificate.subject_name, Certificate.subject_alt_names)
         .outerjoin(Revocation, Revocation.serial_no == Certificate.serial_no)
         .where(
-            Revocation.serial_no.is_(None),
+            true() if include_revoked else Revocation.serial_no.is_(None),
             Certificate.time_not_after > now,
             Certificate.provisioner_name.in_(provisioners),
         )
@@ -167,3 +176,68 @@ def certificates_by_identity(session: Session, identities: Iterable[str], now: d
 def admin_certificates(session: Session, identity: str, now: datetime) -> list[Certificate]:
     """certificates_by_identity() for one identity."""
     return certificates_by_identity(session, [identity], now)[normalize_identity(identity)]
+
+
+def list_serials(certificates: Iterable[Certificate]) -> str:
+    """For error messages."""
+    serials = list(dict.fromkeys(c.serial_no for c in certificates))
+    return f"Serial numbers: {', '.join(serials[:5])}{', ...' if len(serials) > 5 else ''}"
+
+
+def check_not_last_sign_in_provisioner(session: Session, name: str, now: datetime) -> None:
+    """Refuse to take the permission to sign in from a provisioner if no administrator could sign in afterwards."""
+    certificates = certificates_by_identity(session, [a.identity for a in list_admins(session)], now)
+
+    if {c.provisioner_name for certs in certificates.values() for c in certs} == {name}:
+        raise TinyPKIError(409, TinyPKIErrorReason.LAST_SIGN_IN_PROVISIONER)
+
+
+def administrators_certificates(session: Session, provisioner: str, now: datetime) -> list[Certificate]:
+    """Valid certificates of one provisioner with names of administrators."""
+    certificates = certificates_by_identity(session, [a.identity for a in list_admins(session)], now,
+                                            provisioners=[provisioner])
+    return [c for certs in certificates.values() for c in certs]
+
+
+def set_sign_in(session: Session, provisioner: TinyJWKProvisioner, allowed: bool, now: datetime) -> None:
+    """
+    Allow or forbid signing in with certificates of a provisioner. Certificates issued through it before, with a name
+    that happens to be an administrator's, must not turn into administrator certificates.
+    """
+    if provisioner.allows_sign_in == allowed:
+        return
+
+    if not allowed:
+        check_not_last_sign_in_provisioner(session, provisioner.name, now)
+    elif existing := administrators_certificates(session, provisioner.name, now):
+        raise TinyPKIError(409, TinyPKIErrorReason.ADMIN_NAME_HAS_CERTIFICATES,
+                           "Valid certificates with names of administrators were issued through this provisioner and "
+                           f"would become administrator certificates. Revoke them first. {list_serials(existing)}")
+
+    provisioner.allows_sign_in = allowed
+    session.add(provisioner)
+    session.commit()
+
+
+def check_step_admin_name(session: Session, subject: str, provisioner: str, now: datetime) -> None:
+    """
+    Step CA recognizes its administrators by the name in a certificate and its provisioner, whenever it was issued.
+    It doesn't check whether the certificate is revoked, so revoked ones count too.
+    """
+    existing = [c for c in certificates_by_identity(session, [subject], now, provisioners=[provisioner],
+                                                    include_revoked=True)[normalize_identity(subject)]
+                if allows_client_auth(x509.load_pem_x509_certificate(c.cert_pem.encode("ascii")))]
+
+    if existing:
+        until = max(c.time_not_after for c in existing)
+        raise TinyPKIError(
+            409, TinyPKIErrorReason.STEP_ADMIN_NAME_HAS_CERTIFICATES,
+            f"{TinyPKIErrorReason.STEP_ADMIN_NAME_HAS_CERTIFICATES.value} The last one expires on "
+            f"{until:%Y-%m-%d %H:%M} UTC. {list_serials(existing)}")
+
+
+def allows_client_auth(cert: x509.Certificate) -> bool:
+    try:
+        return ExtendedKeyUsageOID.CLIENT_AUTH in cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+    except x509.ExtensionNotFound:
+        return True

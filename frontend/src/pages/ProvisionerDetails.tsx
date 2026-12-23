@@ -12,6 +12,7 @@ import {Page, QueryError} from "../components/Page";
 import {RegisterProvisionerDrawer} from "../components/ProvisionerForms";
 import {ProvisionerKey} from "../components/ProvisionerKey";
 import {ProvisionerSettings} from "../components/ProvisionerSettings";
+import {SignInPermissionButton} from "../components/SignInPermission";
 import {Webhooks} from "../components/Webhooks";
 
 function InTinyPKI({provisioner}: { provisioner: StepProvisionerDetails }) {
@@ -31,6 +32,16 @@ function InTinyPKI({provisioner}: { provisioner: StepProvisionerDetails }) {
                     ? <ForgetProvisionerButton provisioner={provisioner}/>
                     : <Button disabled={!published || !all} onClick={() => setOpen(true)}>Use in TinyPKI</Button>}
             </Flex>
+            {provisioner.registered && (
+                <Flex justify="space-between" align="center" gap={16} wrap style={{marginTop: 16}}>
+                    <Typography.Text style={{flex: "1 1 320px"}}>
+                        {provisioner.allows_sign_in
+                            ? "Administrators can sign in to this panel with certificates issued through it."
+                            : "Certificates issued through it can't sign in to this panel, whatever their name."}
+                    </Typography.Text>
+                    <SignInPermissionButton provisioner={provisioner}/>
+                </Flex>
+            )}
             <RegisterProvisionerDrawer open={open} onClose={() => setOpen(false)} names={[provisioner.name]}
                                        isFirst={!all?.some((o) => o.registered)}/>
         </Card>

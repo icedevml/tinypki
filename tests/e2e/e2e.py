@@ -311,7 +311,7 @@ def test_bundle(args, workdir: str) -> None:
 
             provisioners = https.json("GET", "/api/provisioners", cert=adm)["provisioners"]
             check([(p["name"], p["is_default"]) for p in provisioners] == [("tinypki", True)], f"{provisioners}")
-            check(set(provisioners[0]) == {"name", "is_default", "registered_at"}, "keys must not be exposed")
+            check(set(provisioners[0]) == {"name", "is_default", "allows_sign_in", "registered_at"}, "keys must not be exposed")
             https.json("POST", "/api/provisioners", cert=adm, expect=400, body={"name": "admin", "password": "wrong"})
             ca_password = dc("exec", "-T", "ca", "cat", "/run/secrets/ca/password").stdout.strip()
             admin_jwk = {"name": "admin", "password": ca_password}
@@ -325,7 +325,8 @@ def test_bundle(args, workdir: str) -> None:
             https.json("DELETE", "/api/provisioners/admin", cert=adm, expect=204)
             defaults = {p["name"]: p["is_default"] for p in https.json("GET", "/api/provisioners", cert=adm)["provisioners"]}
             check(defaults == {"tinypki": True}, f"default after removing the default one: {defaults}")
-            https.json("DELETE", "/api/provisioners/tinypki", cert=adm, expect=400)  # used by a blueprint
+            # nobody could sign in any more
+            https.json("DELETE", "/api/provisioners/tinypki", cert=adm, expect=409)
 
             algorithms = https.json("GET", "/api/key-algorithms", cert=adm)["key_algorithms"]
             check(len(algorithms) == len(set(algorithms)) and "Ed25519" in algorithms, f"{algorithms}")
@@ -541,6 +542,31 @@ def test_bundle(args, workdir: str) -> None:
             ca("POST", f"/admins/{step_admins()['carol']['id']}/remove", 204, login=login)
             check(set(step_admins()) == {"step", "tinypki-admin"}, "administrators at the end")
 
+            # a certificate issued before would become the administrator's, also a revoked one: Step CA doesn't check that
+            admin_auth = ("--admin-cert /tmp/$1.crt --admin-key /tmp/$1.key --ca-url https://localhost:9000 "
+                          "--root /home/step/certs/root_ca.crt")
+            for name in ("step", "heidi"):
+                dc("exec", "-T", "ca", "sh", "-c", sign.replace("/tmp/x.", "/tmp/$1."), "sh", name)
+            heidi = str(int(dc("exec", "-T", "ca", "step", "certificate", "inspect", "--format", "json", "/tmp/heidi.crt")
+                            .stdout.split('"serial_number": "')[1].split('"')[0]))
+            wait_until(lambda: https.request("GET", f"/api/x509/certs/{heidi}", cert=adm)[0] == 200, "heidi to be indexed")
+            for _ in range(2):
+                error = ca("POST", "/admins", 409, subject="Heidi", provisioner="admin", login=login)["error"]
+                check(error["code"] == "STEP_ADMIN_NAME_HAS_CERTIFICATES" and heidi in error["message"], f"{error}")
+                https.request("POST", "/api/x509/revoke", cert=adm, body={"serial_no": heidi, "reason": "superseded"})
+            check(https.json("GET", f"/api/x509/certs/{heidi}", cert=adm)["revocation"], "heidi must be revoked")
+            check("heidi" not in step_admins(), "heidi must not be an administrator")
+            dc("exec", "-T", "ca", "sh", "-c", f"step ca admin add heidi admin {admin_auth}", "sh", "step")
+            listed = dc("exec", "-T", "ca", "sh", "-c", f"step ca admin list {admin_auth}", "sh", "heidi", check_rc=False)
+            check(listed.returncode == 0 and "heidi" in listed.stdout,
+                  f"Step CA refuses revoked administrators now, the check can be relaxed: {listed.stdout}{listed.stderr}")
+            ca("POST", f"/admins/{step_admins()['heidi']['id']}/remove", 204, login=login)
+            # the name isn't affected with another provisioner
+            ca("POST", "/provisioners", 201, name="other", type="JWK", key={"mode": "generate", "password": ca_password})
+            ca("POST", "/admins", 201, subject="heidi", provisioner="other", login=login)
+            ca("POST", f"/admins/{step_admins()['heidi']['id']}/remove", 204, login=login)
+            ca("DELETE", "/provisioners/other", 204)
+
             # Step CA has to start with what was stored
             dc("restart", "ca")
             wait_until(lambda: https.request("GET", "/api/step-ca/policy", cert=adm)[0] == 200, "Step CA to restart",
@@ -580,6 +606,7 @@ def test_bundle(args, workdir: str) -> None:
             https.json("POST", "/public/api/redeem/server-side", body={"token": init["token"]})
             found = https.json("GET", "/api/x509/certs?search=p384.lan", cert=adm)["result"]["data"]
             check([c["provisioner_name"] for c in found] == ["p384"], f"issued through P-384: {found}")
+            https.json("DELETE", "/api/provisioners/p384", cert=adm, expect=400)  # used by a blueprint
 
         with step("bundle: provisioners with keys that TinyPKI can't sign with are refused"):
             for name, options in (("rsa", "--kty RSA --size 2048"), ("ed25519", "--kty OKP --crv Ed25519"),
@@ -681,6 +708,54 @@ def test_bundle(args, workdir: str) -> None:
                 https.json("POST", "/public/api/redeem/init", body={"redeem_code": code}, expect=403)
             https.json("POST", "/public/api/redeem/init", body={"redeem_code": pending["redeem_code"]})
             https.json("DELETE", f"/api/invitations/{pending['id']}", cert=adm, expect=204)
+
+        with step("bundle: only provisioners allowed for it sign in"):
+            def allowed() -> dict:
+                return {p["name"]: p["allows_sign_in"] for p in https.json("GET", "/api/provisioners", cert=adm)["provisioners"]}
+
+            def impostor(name: str) -> tuple[str, str]:
+                """An administrator's name in a certificate made with the password of the provisioner "admin"."""
+                pem = dc("exec", "-T", "ca", "sh", "-c", sign + " >&2 && cat /tmp/x.crt /tmp/x.key", "sh", "tinyadmin").stdout
+                path = os.path.join(workdir, f"{name}.pem")
+                open(path, "w").write(pem)
+                return path, path
+
+            def me(cert) -> tuple[int, str]:
+                status, content, _ = https.request("GET", "/api/me", cert=cert)
+                return status, json.loads(content).get("error", {}).get("code", "")
+
+            def allow(name: str, value: bool, expect: int = 204):
+                return https.json("PUT", f"/api/provisioners/{name}/sign-in", cert=adm, body={"allowed": value}, expect=expect)
+
+            https.json("POST", "/api/provisioners", cert=adm, expect=201, body=admin_jwk)
+            check(allowed() == {"tinypki": True, "admin": False, "p384": False}, f"allowed: {allowed()}")
+            first = impostor("impostor1")
+            check(me(first) == (401, "CLIENT_CERT_FOREIGN_PROVISIONER"), f"registered provisioner: {me(first)}")
+            check(allow("tinypki", False, 409)["error"]["code"] == "LAST_SIGN_IN_PROVISIONER", "last one")
+            error = https.json("POST", "/api/invitations/p384", cert=adm, expect=400, body={
+                "subject_mode": "SIMPLE_DNS", "grants_admin": True, "req_simple_dns": {"name": "p384admin.lan"}})["detail"]
+            check("can't sign in to TinyPKI" in error, f"administrator invitation: {error}")
+
+            # allowing it must not turn certificates that exist into administrator certificates
+            error = allow("admin", True, 409)["error"]
+            check(serial_of(first[0]) in error["message"], f"existing certificates: {error}")
+            https.json("POST", "/api/x509/revoke", cert=adm, body={"serial_no": serial_of(first[0]), "reason": "superseded"})
+            allow("admin", True)
+            second = impostor("impostor2")
+            check(me(second)[0] == 200, f"allowed provisioner: {me(second)}")
+            allow("admin", False)
+            check(me(second) == (401, "CLIENT_CERT_FOREIGN_PROVISIONER"), f"forbidden again: {me(second)}")
+            allow("no-such", True, 404)
+
+            # from the command line, for when nobody can sign in: only warns
+            out = dc("exec", "-T", "webapp", "python3", "-m", "app.cli", "allow-sign-in", "admin").stdout
+            check("WARNING" in out and serial_of(second[0]) in out and me(second)[0] == 200, f"allow-sign-in: {out}")
+
+            # upgrading an installation from before: only TinyPKI's own provisioner stays allowed
+            dc("exec", "-T", "webapp", "sh", "-c", "alembic downgrade 0004 && alembic upgrade head")
+            check(allowed() == {"tinypki": True, "admin": False, "p384": False}, f"after the migration: {allowed()}")
+            https.json("DELETE", "/api/provisioners/admin", cert=adm, expect=204)
+            https.json("POST", "/api/x509/revoke", cert=adm, body={"serial_no": serial_of(second[0]), "reason": "superseded"})
 
         with step("bundle: CRL over plain HTTP, verified with openssl"):
             status, crl_der, headers = http.request("GET", "/public/api/crl")
@@ -898,6 +973,33 @@ networks:
         with step("attach: doctor --deep"):
             out = dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", "--deep", check_rc=False)
             check(out.returncode == 0, out.stdout + out.stderr)
+
+        with step("attach: access is regained when no provisioner is allowed for signing in"):
+            def cli(*args: str):
+                return dc("exec", "-T", "webapp", "python", "-m", "app.cli", *args, check_rc=False)
+
+            def sql(query: str) -> str:
+                return run(["docker", "exec", EXT_DB, "psql", "-qAt", "-U", "postgres", "tinypki", "-c", query]).stdout.strip()
+
+            sql("UPDATE tinyjwkprovisioner SET allows_sign_in = false")
+            check(https.request("GET", "/api/me", cert=adm)[0] == 401, "nothing is allowed")
+            check("no provisioner is allowed" in cli("doctor").stdout, "doctor must notice")
+            # bootstrap with an existing provisioner allows it, as nothing else is
+            boot = dc("--profile", "bootstrap", "run", "--rm", "bootstrap", "python3", "-m", "app.cli", "bootstrap", "--provisioner",
+                      "admin", "--provisioner-password-file", "/run/secrets/bootstrap/stepca_password").stdout
+            check("Allowed signing in to TinyPKI with certificates of provisioner 'admin'" in boot, boot[-1500:])
+            check(https.request("GET", "/api/me", cert=adm)[0] == 401, "tinypki isn't allowed")
+            # the only blueprint uses tinypki
+            link = cli("admin-link", "tinyadmin")
+            check(link.returncode == 1 and "allow-sign-in" in link.stderr, f"admin-link: {link.stdout}{link.stderr}")
+            check(cli("allow-sign-in", "tinypki").returncode == 0, "allow-sign-in")
+            check(https.request("GET", "/api/me", cert=adm)[0] == 200, "tinypki is allowed again")
+            check(cli("admin-link", "tinyadmin").returncode == 0, "admin-link works again")
+            # an upgrade keeps the provisioner that bootstrap registered
+            sql("UPDATE tinyjwkprovisioner SET allows_sign_in = false")
+            dc("exec", "-T", "webapp", "sh", "-c", "alembic downgrade 0004 && alembic upgrade head")
+            check(sql("SELECT string_agg(name, ',' ORDER BY name) FROM tinyjwkprovisioner WHERE allows_sign_in")
+                  == "admin,tinypki", "allowed after the migration")
     except Exception:
         if not args.keep:
             log(run(["docker", "logs", EXT_CA], check_rc=False).stderr[-2000:])

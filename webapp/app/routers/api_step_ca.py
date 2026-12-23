@@ -2,6 +2,7 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Annotated, Literal, Optional
 from urllib.parse import urlsplit
 
@@ -15,6 +16,7 @@ from ..config import (STEPCA_URL, TINYPKI_CA_BUNDLE_DIR, TINYPKI_CRL_URL, TINYPK
                       TINYPKI_STEP_ADMIN_SUBJECT)
 from ..dbmodels.tinypki import TinyJWKProvisioner
 from ..dependencies import get_session
+from ..internal.admins import check_step_admin_name
 from ..internal.exc import ProvisionerNotFound, TinyPKIError, TinyPKIErrorReason
 from ..internal.provisioner_store import save_provisioner
 from ..internal.reserved_names import forget_reserved_names
@@ -143,6 +145,7 @@ class ProvisionerSummary(BaseModel):
     in_step_ca: bool = Field(description="False: registered in TinyPKI, but Step CA doesn't have it (any more)")
     registered: bool = Field(description="TinyPKI holds its key and can issue certificates through it")
     is_default: bool = Field(description="TinyPKI's default provisioner")
+    allows_sign_in: bool = Field(description="Administrators can sign in to TinyPKI with certificates issued through it")
     is_own: bool = Field(description="Created by TinyPKI's bootstrap; TinyPKI manages Step CA through it")
     max_duration: Optional[str] = Field(description="Longest X.509 certificate; null: inherited from the CA")
     step_admins: list[str] = Field(description="Subjects of Step CA administrators who sign in with this provisioner")
@@ -207,6 +210,7 @@ def _summary(name: str, type_: str, registered: dict[str, TinyJWKProvisioner], *
     return {
         "name": name, "type": type_, "in_step_ca": in_step_ca, "registered": stored is not None,
         "is_default": bool(stored and stored.is_default),
+        "allows_sign_in": bool(stored and stored.allows_sign_in),
         "is_own": stored is not None and name == TINYPKI_MANAGED_PROVISIONER,
         "max_duration": max_duration, "step_admins": sorted(step_admins or []),
     }
@@ -753,8 +757,15 @@ async def route_list_step_admins(client: ClientDep) -> ListStepAdminsResponse:
 
 
 @router.post("/admins", status_code=201, summary="Add a Step CA administrator")
-async def route_create_step_admin(body: StepAdminCreate, request: Request, client: ClientDep) -> StepAdminOut:
+async def route_create_step_admin(body: StepAdminCreate, request: Request, client: ClientDep,
+                                  session: SessionDep) -> StepAdminOut:
+    """
+    Refused while unexpired certificates with this name exist from the same provisioner, revoked or not: Step CA would
+    accept them as the administrator's.
+    """
     async with _write_lock:
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        await asyncio.to_thread(check_step_admin_name, session, body.subject, body.provisioner, now)
         signed_in = await _super_admin(body.login, client)
         created = await signed_in.create_admin(body.subject, body.provisioner, ADMIN_TYPES[body.type])
 

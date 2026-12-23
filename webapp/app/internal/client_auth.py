@@ -4,8 +4,8 @@ Authentication of panel users by their client certificate.
 The reverse proxy terminates TLS and verifies the certificate chain. TinyPKI then accepts the certificate only if:
   - it is in the index of Step CA's database (same serial number and SHA-256 fingerprint),
   - it isn't revoked or expired,
-  - it was issued by a provisioner registered in TinyPKI (a certificate with the same name from any other
-    provisioner of the same CA isn't enough),
+  - it was issued by a provisioner that is allowed for signing in, by default only TinyPKI's own (a certificate with
+    the same name from any other provisioner of the same CA isn't enough, also if it's registered in TinyPKI),
   - it allows client authentication,
   - its CN, a DNS SAN or an e-mail SAN is a registered administrator.
 
@@ -19,13 +19,12 @@ from typing import Optional
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
-from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
-from sqlmodel import Session, select
+from cryptography.x509.oid import NameOID
+from sqlmodel import Session
 
-from .admins import cert_identities, find_admin
+from .admins import allows_client_auth, cert_identities, find_admin, sign_in_provisioners
 from .exc import TinyPKIError, TinyPKIErrorReason
 from ..dbmodels.index import Certificate, Revocation
-from ..dbmodels.tinypki import TinyJWKProvisioner
 from ..dependencies import engine
 from ..indexer import indexer
 
@@ -57,18 +56,11 @@ def _check(cert: x509.Certificate) -> ClientIdentity:
         if not (indexed.time_not_before <= now <= indexed.time_not_after):
             raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_EXPIRED)
 
-        provisioners = set(session.exec(select(TinyJWKProvisioner.name)).all())
-
-        if indexed.provisioner_name not in provisioners:
+        if indexed.provisioner_name not in sign_in_provisioners(session):
             raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_FOREIGN_PROVISIONER)
 
-        try:
-            eku = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
-
-            if ExtendedKeyUsageOID.CLIENT_AUTH not in eku:
-                raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_INVALID)
-        except x509.ExtensionNotFound:
-            pass
+        if not allows_client_auth(cert):
+            raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_INVALID)
 
         identity = find_admin(session, cert_identities(cert))
 
