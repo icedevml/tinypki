@@ -94,10 +94,11 @@ services:
       retries: 30
 
   # obtains its certificate from Step CA's ACME provisioner "acme": Step CA must reach TINYPKI_HOSTNAME on port 80
+  # (not needed for *.localhost, whose certificate TinyPKI issues itself)
   caddy:
     image: caddy:2.11.9-alpine
     restart: unless-stopped
-    entrypoint: ["sh", "-c", "PROXY_AUTH_TOKEN=$$(cat /run/secrets/caddy/proxy_auth_token) exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile"]
+    entrypoint: ["sh", "/usr/local/bin/tinypki-caddy-start"]
     environment:
       TINYPKI_HOSTNAME: ${TINYPKI_HOSTNAME}
       TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME}:${TINYPKI_HTTPS_PORT:-443}"
@@ -105,6 +106,8 @@ services:
     configs:
       - source: caddyfile
         target: /etc/caddy/Caddyfile
+      - source: caddy-start
+        target: /usr/local/bin/tinypki-caddy-start
     ports:
       - "${TINYPKI_HTTP_PORT:-80}:80"
       - "${TINYPKI_HTTPS_PORT:-443}:443"
@@ -125,6 +128,27 @@ services:
         condition: service_healthy
 
 configs:
+  caddy-start:
+    # Caddy obtains its certificate with ACME, except for *.localhost: Step CA can't validate these names, so TinyPKI
+    # issues the certificate itself (server.pem holds the chain and the key) and Caddy reloads it when it's renewed
+    content: |
+      set -eu
+      export PROXY_AUTH_TOKEN="$$(cat /run/secrets/caddy/proxy_auth_token)"
+      config="--config /etc/caddy/Caddyfile --adapter caddyfile"
+      case "$$TINYPKI_HOSTNAME" in
+        localhost|*.localhost)
+          pem=/run/tinypki/ca/server.pem
+          export CADDY_TLS_FILES="$$pem $$pem"
+          until [ -s "$$pem" ]; do echo "Waiting for TinyPKI to issue the certificate (after bootstrap)"; sleep 2; done
+          loaded="$$(sha256sum "$$pem")"
+          while sleep 60; do
+            current="$$(sha256sum "$$pem")"
+            [ "$$current" = "$$loaded" ] || { caddy reload --force $$config && loaded="$$current"; } || true
+          done &
+          ;;
+      esac
+      exec caddy run $$config
+
   caddyfile:
     content: |
       {
@@ -152,7 +176,7 @@ configs:
       	handle {
       		reverse_proxy frontend:8080
       	}
-      	tls {
+      	tls {$$CADDY_TLS_FILES} {
       		client_auth {
       			mode verify_if_given
       			trust_pool file {

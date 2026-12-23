@@ -145,7 +145,8 @@ TINYPKI_PUBLIC_URL = (get_env_var("TINYPKI_PUBLIC_URL") or "").rstrip("/") or No
 TINYPKI_CRL_URL = get_env_var("TINYPKI_CRL_URL") or (TINYPKI_PUBLIC_URL + "/public/api/crl" if TINYPKI_PUBLIC_URL else None)
 
 # Directory where TinyPKI writes Step CA's root.pem, roots.pem and intermediates.pem on start (verified against
-# the pinned root), for the reverse proxy's client certificate verification and ACME
+# the pinned root), for the reverse proxy's client certificate verification and ACME. When TINYPKI_PUBLIC_URL's
+# hostname is localhost or *.localhost, also server.pem: the proxy's own certificate and key (internal/server_cert.py)
 TINYPKI_CA_BUNDLE_DIR = get_env_var("TINYPKI_CA_BUNDLE_DIR")
 
 # How many certificates per page the API returns

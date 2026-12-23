@@ -16,6 +16,7 @@ from .config import UNSAFE_OVERRIDE_CLIENT_CN, TINYPKI_CA_BUNDLE_DIR
 from .indexer import indexer
 from .internal.client_auth import authenticate_client_cert
 from .internal.cross_site import is_cross_site
+from .internal.server_cert import keep_server_cert, local_hostname, try_ensure_server_cert
 from .stepapi.ca_fingerprint import write_ca_bundle
 from .internal.exc import TinyPKIError, TinyPKIErrorReason
 from .routers import public_api_proxy, public_api_redeem, api_x509, api_blueprints, api_invitations, api_admins, \
@@ -37,13 +38,19 @@ async def app_lifespan(_app: FastAPI):
                 app_logger.warning("Unable to write Step CA certificates, retrying", error=f"{e.__class__.__name__}: {e}")
                 await asyncio.sleep(3)
 
-    indexer_task = asyncio.create_task(indexer.run_forever())
+    tasks = [asyncio.create_task(indexer.run_forever())]
+
+    if TINYPKI_CA_BUNDLE_DIR and (hostname := local_hostname()):
+        # before the application is ready, so that the reverse proxy starts with a certificate for this hostname
+        await try_ensure_server_cert(TINYPKI_CA_BUNDLE_DIR, hostname)
+        tasks.append(asyncio.create_task(keep_server_cert(TINYPKI_CA_BUNDLE_DIR, hostname)))
 
     yield
 
-    indexer_task.cancel()
-    with suppress(asyncio.CancelledError):
-        await indexer_task
+    for task in tasks:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
 
     # after app
     def close_psycopg():
