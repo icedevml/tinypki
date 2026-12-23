@@ -20,7 +20,7 @@ from .internal.server_cert import keep_server_cert, local_hostname, try_ensure_s
 from .stepapi.ca_fingerprint import write_ca_bundle
 from .internal.exc import TinyPKIError, TinyPKIErrorReason
 from .routers import public_api_proxy, public_api_redeem, api_x509, api_blueprints, api_invitations, api_admins, \
-    api_provisioners, api_session
+    api_provisioners, api_session, api_step_ca
 
 
 setup_logging(json_logs=LOG_JSON_FORMAT, log_level=LOG_LEVEL)
@@ -176,3 +176,4 @@ app.include_router(api_invitations.router)
 app.include_router(api_admins.router)
 app.include_router(api_provisioners.router)
 app.include_router(api_session.router)
+app.include_router(api_step_ca.router)

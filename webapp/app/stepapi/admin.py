@@ -10,6 +10,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from typing import Optional
+from urllib.parse import quote, unquote
 
 import httpx
 import jwt
@@ -32,6 +33,14 @@ class StepAdminError(RuntimeError):
     def __init__(self, status_code: int, message: str):
         super().__init__(f"Step CA admin API error (HTTP {status_code}): {message}")
         self.status_code = status_code
+        self.message = message
+
+
+def _segment(name: str) -> str:
+    """
+    A path segment escaped the way Go escapes it. Step CA's router doesn't decode segments escaped in any other way.
+    """
+    return quote(name, safe="$&+,:;=@")
 
 
 @dataclass
@@ -92,7 +101,7 @@ class StepAdminClient:
                        json: Optional[dict] = None, allow_404: bool = False):
         async with httpx.AsyncClient(verify=await get_step_ca_verify(), timeout=15) as client:
             res = await client.request(method, STEPCA_URL + path, params=params, json=json,
-                                       headers={"Authorization": self._token(path)})
+                                       headers={"Authorization": self._token(unquote(path))})
             await res.aread()
 
         if allow_404 and res.status_code == 404:
@@ -121,7 +130,7 @@ class StepAdminClient:
     # --- provisioners ---
 
     async def get_provisioner(self, name: str) -> Optional[dict]:
-        return await self._request("GET", f"/admin/provisioners/{name}", allow_404=True)
+        return await self._request("GET", f"/admin/provisioners/{_segment(name)}", allow_404=True)
 
     async def list_provisioners(self) -> list[dict]:
         return await self._paginate("/admin/provisioners", "provisioners")
@@ -130,10 +139,36 @@ class StepAdminClient:
         return await self._request("POST", "/admin/provisioners", json=provisioner)
 
     async def update_provisioner(self, name: str, provisioner: dict) -> dict:
-        return await self._request("PUT", f"/admin/provisioners/{name}", json=provisioner)
+        return await self._request("PUT", f"/admin/provisioners/{_segment(name)}", json=provisioner)
 
     async def delete_provisioner(self, name: str) -> None:
-        await self._request("DELETE", f"/admin/provisioners/{name}")
+        await self._request("DELETE", f"/admin/provisioners/{_segment(name)}")
+
+    async def create_webhook(self, provisioner_name: str, webhook: dict) -> dict:
+        """The response includes the generated signing secret."""
+        return await self._request("POST", f"/admin/provisioners/{_segment(provisioner_name)}/webhooks", json=webhook)
+
+    async def update_webhook(self, provisioner_name: str, webhook: dict) -> dict:
+        path = f"/admin/provisioners/{_segment(provisioner_name)}/webhooks/{_segment(webhook['name'])}"
+        return await self._request("PUT", path, json=webhook)
+
+    async def delete_webhook(self, provisioner_name: str, webhook_name: str) -> None:
+        await self._request("DELETE",
+                            f"/admin/provisioners/{_segment(provisioner_name)}/webhooks/{_segment(webhook_name)}")
+
+    # --- name policy of the whole CA ---
+
+    async def get_policy(self) -> Optional[dict]:
+        return await self._request("GET", "/admin/policy", allow_404=True)
+
+    async def create_policy(self, policy: dict) -> dict:
+        return await self._request("POST", "/admin/policy", json=policy)
+
+    async def update_policy(self, policy: dict) -> dict:
+        return await self._request("PUT", "/admin/policy", json=policy)
+
+    # There's deliberately no delete_policy(): with PostgreSQL, Step CA 0.31.0 leaves a NULL behind that it can't read,
+    # and doesn't start any more. An empty policy has the same effect.
 
     # --- admins ---
 
@@ -146,3 +181,9 @@ class StepAdminClient:
             "provisioner": provisioner_name,
             "type": admin_type,
         })
+
+    # There's deliberately no update_admin(): Step CA 0.31.0 doesn't adjust its count of super administrators when the
+    # type changes, and then refuses to remove any of them, or lets the last one be removed.
+
+    async def delete_admin(self, admin_id: str) -> None:
+        await self._request("DELETE", f"/admin/admins/{_segment(admin_id)}")

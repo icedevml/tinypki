@@ -45,6 +45,12 @@ async def reserved_names() -> frozenset[str]:
     return names
 
 
+def forget_reserved_names() -> None:
+    """Read Step CA's admins again next time, after TinyPKI has changed them."""
+    global _cached
+    _cached = None
+
+
 async def is_reserved(*names: str) -> bool:
     reserved = await reserved_names()
     return any(n and n.lower() in reserved for n in names)

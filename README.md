@@ -13,6 +13,7 @@ minimized hassle.
   in-browser key generation and certificate collection process;
 * Administrators - sign in with client certificates issued through TinyPKI, onboarded with administrator invitations;
   revocation takes effect immediately;
+* Step CA configuration - manage JWK and ACME provisioners, webhooks, the name policy and Step CA's administrators;
 * Bootstrap - TinyPKI sets up its own provisioner and Step CA admin and prints a setup link for the first administrator;
 
 All features are available both in the web panel and via the JSON API. The panel (`frontend/`, React and Ant Design) is

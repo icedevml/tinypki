@@ -11,7 +11,8 @@ ports and networks, and removes everything it created when it's done.
 
 Bundle: fresh install with automatic bootstrap; first administrator onboarded through the printed invitation;
 renewal of Caddy's certificate; sign-in through Caddy with and without a certificate; frontend and API routing; API used by the frontend;
-cross-site requests refused; regular user denied; immediate revocation of an administrator certificate; CRL over plain HTTP verified with openssl; reserved names refused;
+cross-site requests refused; Step CA's configuration (provisioners, webhooks, name policy, administrators), also after a
+restart of Step CA; regular user denied; immediate revocation of an administrator certificate; CRL over plain HTTP verified with openssl; reserved names refused;
 doctor; backup, `down -v`, restore, and the same administrator certificate working again.
 
 Attach: an "existing" Step CA with PostgreSQL in its own network, database grants from docs/attach.md, TinyPKI
@@ -310,6 +311,111 @@ def test_bundle(args, workdir: str) -> None:
 
             https.json("POST", "/api/blueprints", cert=adm, expect=201, body={"name": "unused", **settings})
             https.json("DELETE", "/api/blueprints/unused", cert=adm, expect=204)
+
+        with step("bundle: Step CA's provisioners are managed"):
+            def ca(method: str, path: str = "", expect: int = 200, **body):
+                return https.json(method, f"/api/step-ca{path}", cert=adm, expect=expect, **({"body": body} if body else {}))
+
+            status = ca("GET")
+            check(status["managed"] and not status["ssh_enabled"], f"Step CA: {status}")
+            check(https.request("GET", "/api/step-ca")[0] == 401, "no certificate must be rejected")
+
+            acme = {"challenges": ["DNS_01"], "caa_identities": ["ca.lan"], "website": "https://ca.lan"}
+            path = "/provisioners/My%20ACME%20%401"
+            ca("POST", "/provisioners", 201, name="My ACME @1", type="ACME", acme=acme)
+            ca("POST", "/provisioners", 400, name="My ACME @1", type="ACME", acme=acme)
+            ca("PUT", path, 422, name="My ACME @1", acme=acme, claims={"x509": {"min": "2h", "max": "1h"}})
+            ca("PUT", path, 400, name="My ACME @1", acme=acme, x509_template={"template": "{{ wrong"})
+            renamed = ca("PUT", path, name="acme2", acme={**acme, "force_cn": True}, claims={"x509": {"max": "48h"}})
+            check(renamed["acme"]["force_cn"] and renamed["acme"]["challenges"] == ["DNS_01"]
+                  and renamed["max_duration"] == "48h", f"ACME provisioner: {renamed}")
+            ca("GET", path, 404)
+            ca("DELETE", "/provisioners/acme2", 204)
+
+            password = "e2e-password"
+            ca("POST", "/provisioners", 400, name="devices", type="JWK", key={"mode": "generate"})
+            jwk = ca("POST", "/provisioners", 201, name="devices", type="JWK", register_in_tinypki=True,
+                     key={"mode": "generate", "password": password}, claims={"x509": {"max": "720h"}})
+            check(jwk["registered"] and jwk["jwk"]["has_encrypted_key"], f"JWK provisioner: {jwk}")
+            # Step CLI has to be able to decrypt the published key
+            issue = ("umask 077; printf %s \"$1\" > /tmp/e2e-pw; step ca certificate x.lan /tmp/x.crt /tmp/x.key --force "
+                     "--provisioner devices --provisioner-password-file /tmp/e2e-pw --not-after 1h "
+                     "--ca-url https://localhost:9000 --root /home/step/certs/root_ca.crt")
+            dc("exec", "-T", "ca", "sh", "-c", issue, "sh", password)
+            check(dc("exec", "-T", "ca", "sh", "-c", issue, "sh", "wrong", check_rc=False).returncode != 0, "wrong password")
+
+            path = "/provisioners/devices"
+            secret = ca("POST", f"{path}/webhooks", 201, name="hook", url="https://hook.invalid/{{ .Token.sub }}",
+                        kind="ENRICHING", auth={"type": "bearer", "token": "e2e-token"})["secret"]
+            check(dc("exec", "-T", "ca", "sh", "-c", issue, "sh", password, check_rc=False).returncode != 0,
+                  "an unreachable webhook must prevent issuance")
+            # neither changing the webhook nor the provisioner loses secrets, and they aren't exposed
+            ca("PUT", f"{path}/webhooks/hook", 204, url="https://hook.invalid/2", kind="AUTHORIZING")
+            jwk = ca("PUT", path, name="devices", key={"mode": "generate", "password": password})
+            check(jwk["webhooks"] == [{"name": "hook", "url": "https://hook.invalid/2", "kind": "AUTHORIZING",
+                                       "cert_type": "ALL", "disable_tls_client_auth": False, "auth": "bearer",
+                                       "username": None}], f"webhooks: {jwk['webhooks']}")
+            check(secret not in json.dumps(jwk) and "e2e-token" not in json.dumps(jwk), "secrets must not be exposed")
+            ca("DELETE", f"{path}/webhooks/hook", 204)
+            dc("exec", "-T", "ca", "sh", "-c", issue, "sh", password)
+
+            ca("PUT", path, 409, name="renamed")  # registered in TinyPKI
+            ca("DELETE", path, 409)
+            https.json("DELETE", "/api/provisioners/devices", cert=adm, expect=204)
+            ca("DELETE", path, 204)
+
+        with step("bundle: changes that would lock TinyPKI out of Step CA are reverted"):
+            own = ca("GET", "/provisioners/tinypki")
+            keep = {k: own[k] for k in ("name", "claims", "x509_template")}
+            ca("PUT", "/provisioners/tinypki", **keep)
+            ca("PUT", "/provisioners/tinypki", 400, **{**keep, "claims": {"x509": {"default": "1h", "max": "1h"}}})
+            check(ca("GET", "/provisioners/tinypki") == own, "TinyPKI's provisioner must be unchanged")
+            ca("DELETE", "/provisioners/tinypki", 409)
+            ca("DELETE", "/provisioners/admin", 409)
+            ca("PUT", "/provisioners/admin", 409, name="admin", key={"mode": "generate", "password": password})
+
+        with step("bundle: name policy and Step CA's administrators"):
+            required = [n["name"] for n in ca("GET", "/policy")["required_names"]]
+            check(set(required) == {"step", "tinypki-admin", HOST}, f"required names: {required}")
+            ca("PUT", "/policy", 400, x509={"allow": {"dns": ["*.lan"]}})  # locks out Step CA's administrators
+            ca("PUT", "/policy", 400, x509={"deny": {"common_names": ["tinypki-admin"]}})  # Step CA doesn't notice
+            check(ca("GET", "/policy")["policy"] is None, "the policy must be reverted")
+            policy = ca("PUT", "/policy", x509={"allow": {"dns": ["*.lan", *required]}, "allow_wildcard_names": True})
+            check(policy["policy"]["x509"]["allow"]["dns"] == ["*.lan", *required]
+                  and policy["policy"]["x509"]["allow_wildcard_names"], f"policy: {policy}")
+            sign = ("step ca certificate \"$1\" /tmp/x.crt /tmp/x.key --force --provisioner admin "
+                    "--provisioner-password-file /run/secrets/ca/password --not-after 1h "
+                    "--ca-url https://localhost:9000 --root /home/step/certs/root_ca.crt")
+            dc("exec", "-T", "ca", "sh", "-c", sign, "sh", "a.lan")
+            check(dc("exec", "-T", "ca", "sh", "-c", sign, "sh", "a.example", check_rc=False).returncode != 0,
+                  "names outside the policy must be refused")
+            ca("DELETE", "/policy", 204)
+            dc("exec", "-T", "ca", "sh", "-c", sign, "sh", "a.example")
+
+            login = {"subject": "step", "provisioner": "admin", "password": ca_password}
+
+            def step_admins() -> dict:
+                return {a["subject"]: a for a in ca("GET", "/admins")["admins"]}
+
+            new = {"subject": "carol", "provisioner": "admin"}
+            ca("POST", "/admins", 403, **new, login={**login, "password": "wrong"})
+            ca("POST", "/admins", 201, **new, login=login)
+            status, content, _ = https.request("POST", "/api/invitations/default", cert=adm, body={
+                "subject_mode": "DEFAULT", "req_default": {"subject_common_name": "carol", "subject_alt_names": []}})
+            check(status == 400, f"a new Step CA administrator's name must be reserved: {status} {content[:200]!r}")
+            for type_ in ("SUPER_ADMIN", "ADMIN"):
+                ca("POST", f"/admins/{step_admins()['carol']['id']}/type", 204, type=type_, login=login)
+                check(step_admins()["carol"]["type"] == type_, f"carol must be {type_}")
+            for subject in ("step", "tinypki-admin"):
+                ca("POST", f"/admins/{step_admins()[subject]['id']}/remove", 409, login=login)
+            ca("POST", f"/admins/{step_admins()['carol']['id']}/remove", 204, login=login)
+            check(set(step_admins()) == {"step", "tinypki-admin"}, "administrators at the end")
+
+            # Step CA has to start with what was stored
+            dc("restart", "ca")
+            wait_until(lambda: https.request("GET", "/api/step-ca/policy", cert=adm)[0] == 200, "Step CA to restart",
+                       timeout=60)
+            check(ca("GET", "/policy")["policy"] is None, "no policy after the restart")
 
         with step("bundle: requests from other websites are refused"):
             revoke = {"serial_no": serial_of(adm[0]), "reason": "unused"}
