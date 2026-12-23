@@ -134,6 +134,12 @@ export const useDeleteProvisioner = () => useApiMutation(
     ["provisioners"],
 );
 
+export const useSetSignIn = () => useApiMutation(
+    ({name, allowed}: { name: string; allowed: boolean }) =>
+        request<void>("PUT", `/api/provisioners/${enc(name)}/sign-in`, {allowed}),
+    ["provisioners", "admins"],
+);
+
 export const useRemoveAdmin = () => useApiMutation(
     (identity: string) => request<void>("DELETE", `/api/admins/${enc(identity)}`),
     ["admins", "invitations"],

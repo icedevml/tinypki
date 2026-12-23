@@ -9,6 +9,7 @@ import {NotManaged} from "../components/ManagedOnly";
 import {Page, QueryError} from "../components/Page";
 import {CreateProvisionerDrawer, RegisterProvisionerDrawer} from "../components/ProvisionerForms";
 import {ForgetProvisionerButton} from "../components/ForgetProvisioner";
+import {SignInPermissionButton} from "../components/SignInPermission";
 import {Empty, Tags} from "../components/Tags";
 import {formatDuration, provisionerUrl} from "../lib/stepca";
 
@@ -32,6 +33,9 @@ export default function Provisioners() {
                 <Flex gap={4} wrap>
                     {o.registered ? <Tag color="success">In use</Tag> : <Empty/>}
                     {o.is_default && <Tooltip title="Used to revoke certificates"><Tag color="processing">Default</Tag></Tooltip>}
+                    {o.allows_sign_in && (
+                        <Tooltip title="Administrators can sign in to this panel with its certificates"><Tag color="warning">Panel sign-in</Tag></Tooltip>
+                    )}
                     {!o.in_step_ca && <Tag color="error">Missing in Step CA</Tag>}
                 </Flex>
             ),
@@ -44,9 +48,14 @@ export default function Provisioners() {
             title: "CA administrators", dataIndex: "step_admins", render: (value: string[]) => <Tags values={value}/>,
         }] : []),
         {
-            key: "actions", width: 60,
+            key: "actions", width: 100,
             // elsewhere it's on the provisioner's own page
-            render: (_, o) => o.registered && (!managed || !o.in_step_ca) && <ForgetProvisionerButton provisioner={o} compact/>,
+            render: (_, o) => o.registered && (!managed || !o.in_step_ca) && (
+                <Flex>
+                    <SignInPermissionButton provisioner={o} compact/>
+                    <ForgetProvisionerButton provisioner={o} compact/>
+                </Flex>
+            ),
         },
     ];
 

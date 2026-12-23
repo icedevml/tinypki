@@ -5,6 +5,7 @@ TinyPKI command line.
     python -m app.cli bootstrap --admin-provisioner admin --admin-password-file /run/secrets/password
     python -m app.cli bootstrap --provisioner my-jwk --provisioner-password-file ./pwd
     python -m app.cli admin-link tinyadmin
+    python -m app.cli allow-sign-in tinypki
     python -m app.cli proxy-token
     python -m app.cli doctor
 """
@@ -72,6 +73,37 @@ def cmd_admin_link(args) -> int:
     print("=" * 72)
     _print_admin_invitation(inv, f"Administrator invitation for {inv['common_name']}:")
     print("=" * 72)
+    return 0
+
+
+def cmd_allow_sign_in(args) -> int:
+    _setup_logging()
+    from datetime import datetime, timezone
+    from sqlmodel import Session
+    from .dbmodels.tinypki import TinyJWKProvisioner
+    from .dependencies import engine
+    from .internal.admins import administrators_certificates, list_serials
+
+    with Session(engine) as session:
+        provisioner = session.get(TinyJWKProvisioner, args.provisioner)
+
+        if not provisioner:
+            print(f"error: provisioner '{args.provisioner}' isn't registered in TinyPKI", file=sys.stderr)
+            return 1
+
+        # unlike in the panel, not a reason to refuse: this is for when nobody can sign in to revoke them
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        existing = [] if provisioner.allows_sign_in else administrators_certificates(session, provisioner.name, now)
+        provisioner.allows_sign_in = True
+        session.add(provisioner)
+        session.commit()
+
+        print(f"Administrators can sign in with certificates issued through provisioner '{args.provisioner}'.")
+
+        if existing:
+            print("WARNING: these certificates with names of administrators can sign in now. Revoke the ones you don't "
+                  f"recognize. {list_serials(existing)}")
+
     return 0
 
 
@@ -195,6 +227,10 @@ def main(argv=None) -> int:
     p = sub.add_parser("admin-link", help="Create an administrator invitation (e.g. to regain access)")
     p.add_argument("identity", help="Identity (CN) of the administrator, e.g. tinyadmin")
     p.set_defaults(func=cmd_admin_link)
+
+    p = sub.add_parser("allow-sign-in", help="Let administrators sign in with certificates of a provisioner (to regain access)")
+    p.add_argument("provisioner", help="A JWK provisioner registered in TinyPKI")
+    p.set_defaults(func=cmd_allow_sign_in)
 
     args = parser.parse_args(argv)
     return args.func(args)

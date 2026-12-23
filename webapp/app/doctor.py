@@ -161,6 +161,10 @@ async def run_doctor(*, deep: bool = False) -> Report:
             r.add("Provisioners", FAIL, "TinyPKI holds no provisioner", "Run bootstrap or add one in the panel.")
             return True
 
+        if not any(p.allows_sign_in for p in stored):
+            r.add("Panel sign-in", FAIL, "no provisioner is allowed for signing in",
+                  "Run `python -m app.cli allow-sign-in <provisioner>`.")
+
         async with httpx.AsyncClient(verify=False, timeout=5) as client:
             listed, cursor = [], ""
             while True:
@@ -179,7 +183,8 @@ async def run_doctor(*, deep: bool = False) -> Report:
                       "TINYPKI_SECRET differs from the one the provisioner was stored with.")
                 continue
 
-            default = " (default)" if p.is_default else ""
+            notes = [n for n, on in (("default", p.is_default), ("panel sign-in", p.allows_sign_in)) if on]
+            default = f" ({', '.join(notes)})" if notes else ""
 
             if (p.name, key["jwk"]["kid"]) in remote:
                 r.add(f"Provisioner '{p.name}'", OK, f"key matches Step CA{default}")

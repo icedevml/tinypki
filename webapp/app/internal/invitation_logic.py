@@ -7,7 +7,8 @@ from sqlalchemy.exc import IntegrityError, NoResultFound
 from sqlmodel import Session, and_, or_, select
 
 from ..dbmodels.tinypki import TinyInvitation, TinyBlueprint, InvitationStatus
-from ..internal.admins import admin_certificates, invitation_identities, find_admin, add_admin, forget_unused_admin
+from ..internal.admins import admin_certificates, invitation_identities, find_admin, add_admin, forget_unused_admin, \
+    list_serials, sign_in_provisioners
 from ..internal.reserved_names import is_reserved
 from ..internal.duration import parse_go_duration
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
@@ -64,6 +65,9 @@ async def create_invitation(
     sans = list(dict.fromkeys(canonical_san(san) for san in sans))
     identities = await check_invitation_names(session, cn, sans, grants_admin)
 
+    if grants_admin and blueprint.provisioner_name not in sign_in_provisioners(session):
+        raise TinyPKIError(400, TinyPKIErrorReason.PROVISIONER_WITHOUT_SIGN_IN)
+
     if grants_admin and not find_admin(session, identities[:1]):
         # Certificates are administrators by their name alone. Ones issued before the name became an administrator's
         # (to someone else, or to an administrator removed since) must not turn into administrator certificates.
@@ -73,7 +77,7 @@ async def create_invitation(
             raise TinyPKIError(
                 409, TinyPKIErrorReason.ADMIN_NAME_HAS_CERTIFICATES,
                 f"{TinyPKIErrorReason.ADMIN_NAME_HAS_CERTIFICATES.value} "
-                f"Serial numbers: {', '.join(c.serial_no for c in existing[:5])}{', ...' if len(existing) > 5 else ''}")
+                f"{list_serials(existing)}")
 
         # nobody by this name is an administrator now, so an older invitation is one of an administrator removed since
         cancel_admin_invitations(session, identities[0], now)

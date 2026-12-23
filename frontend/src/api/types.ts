@@ -73,6 +73,7 @@ export interface Blueprint extends BlueprintSettings {
 export interface Provisioner {
     name: string;
     is_default: boolean;
+    allows_sign_in: boolean;
     registered_at: Timestamp;
 }
 
@@ -146,6 +147,8 @@ export interface StepProvisioner {
     in_step_ca: boolean;
     registered: boolean;
     is_default: boolean;
+    /** Administrators can sign in to TinyPKI with certificates issued through it. */
+    allows_sign_in: boolean;
     is_own: boolean;
     max_duration: string | null;
     step_admins: string[];

@@ -122,8 +122,8 @@ Administrators are managed on the "Administrators" page (and `/api/admins`). A c
 dashboard and the API when:
 
 * its Common Name, a DNS SAN or an e-mail SAN equals an administrator's identity,
-* it was issued through a provisioner registered in TinyPKI (the same name from any other provisioner of the CA
-  isn't enough),
+* it was issued through a provisioner that is allowed for signing in, by default only `tinypki` (the same name from
+  any other provisioner of the CA isn't enough, also if it's registered in TinyPKI),
 * it is in TinyPKI's index of Step CA's database, not expired and not revoked.
 
 Revoking a certificate in TinyPKI takes effect immediately, revoking it with other tools within seconds. If TinyPKI
@@ -137,7 +137,17 @@ New administrators are added with administrator invitations: check "Grants acces
 creating an invitation (`"grants_admin": true` in the API). Its identity (the Common Name, or else the first DNS or
 e-mail SAN) becomes an administrator. Regular invitations can't use an administrator's identity. A name that isn't
 an administrator's yet can't be invited as one while valid certificates with that name exist (from a provisioner
-registered in TinyPKI): they would become administrator certificates at once. Revoke them first.
+allowed for signing in): they would become administrator certificates at once. Revoke them first.
+
+Which provisioners are allowed for signing in is changed on the provisioner's page ("Allow signing in", or
+`PUT /api/provisioners/<name>/sign-in`). Anyone who has the password of such a provisioner can issue a certificate with
+an administrator's name, with Step CLI, and sign in; nobody has the key of `tinypki` except TinyPKI. Allowing a
+provisioner is refused while valid certificates with administrators' names from it exist, and forbidding or removing
+one is refused if no administrator could sign in afterwards. Administrator invitations need a blueprint whose
+provisioner is allowed.
+
+When upgrading from a version without this setting, `tinypki` and the provisioner that bootstrap registered stay allowed.
+Administrators with certificates from other provisioners need new ones, or that provisioner has to be allowed.
 
 TinyPKI never issues certificates for reserved names: its own Step CA admin (`tinypki-admin`) and the subjects of
 all Step CA admins (read from Step CA's admin API; `step` when TinyPKI doesn't manage a provisioner). While that
@@ -147,6 +157,8 @@ To regain access, create an administrator invitation from the command line:
 ```
 docker compose exec webapp python -m app.cli admin-link tinyadmin
 ```
+If no blueprint uses a provisioner that is allowed for signing in, allow one first with
+`python -m app.cli allow-sign-in <provisioner>`.
 
 ## Using an existing JWK provisioner instead
 
@@ -154,7 +166,8 @@ If Step CA doesn't have remote provisioner management enabled, register an exist
 ```
 docker compose run --rm bootstrap python3 -m app.cli bootstrap --provisioner my-provisioner --provisioner-password-file /path/to/password
 ```
-TinyPKI then uses that provisioner as-is: configure its template and maximum duration in Step CA yourself.
+TinyPKI then uses that provisioner as-is: configure its template and maximum duration in Step CA yourself. If no other
+provisioner is allowed for signing in to the panel yet, this one is.
 
 JWK provisioners that TinyPKI uses, here or in the panel, need an EC key on the curve P-256 (Step CA's default) or P-384.
 Others (RSA, Ed25519, P-521) are refused.
@@ -202,7 +215,9 @@ The "Step CA" section of the panel (and `/api/step-ca`) covers Step CA's remote 
 
 TinyPKI does this as its Step CA admin `tinypki-admin`, so it needs the managed bootstrap. As that admin isn't a super
 admin, changes of CA administrators ask for the name, provisioner and password of one (`step`, `admin`, and the password
-from the `secrets` volume, see below). They are used for that request only and never stored.
+from the `secrets` volume, see below). They are used for that request only and never stored. A name can't become a CA
+administrator's while unexpired certificates with it exist from the same provisioner, even revoked ones: Step CA would
+accept them, because it doesn't check whether an administrator's certificate is revoked.
 
 Any administrator of the panel can change all of this. Every change is logged by `webapp`, with the identity of whoever
 made it.

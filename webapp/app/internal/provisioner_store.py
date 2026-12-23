@@ -36,10 +36,12 @@ def decrypt_provisioner(token: str) -> dict:
     return json.loads(obj.claims)["provisioner"]
 
 
-def save_provisioner(session: Session, provisioner: dict, *, make_default: bool, replace: bool = False) -> None:
+def save_provisioner(session: Session, provisioner: dict, *, make_default: bool, replace: bool = False,
+                     allows_sign_in: bool = False) -> None:
     """
     Store a provisioner. The first stored provisioner always becomes the default one.
-    With replace=True an existing record with the same name is overwritten (blueprints keep pointing at it).
+    With replace=True an existing record with the same name is overwritten (blueprints keep pointing at it);
+    whether its certificates can sign in to the panel stays as it was then.
     """
     token, kid = encrypt_provisioner(provisioner)
     name = provisioner["name"]
@@ -62,6 +64,7 @@ def save_provisioner(session: Session, provisioner: dict, *, make_default: bool,
             provisioner_jwe=token,
             provisioner_jwe_kid=kid,
             is_default=is_default,
+            allows_sign_in=allows_sign_in,
         ))
 
     session.commit()

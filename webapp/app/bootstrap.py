@@ -30,8 +30,9 @@ from sqlmodel import Session, select, func
 
 from .config import (STEPCA_URL, TINYPKI_STEP_ADMIN_SUBJECT, TINYPKI_PUBLIC_URL, TINYPKI_MANAGED_PROVISIONER, TINYPKI_CRL_URL,
                      LOG_NAME)
-from .dbmodels.tinypki import TinyBlueprint, KeygenFlow, SubjectMode
+from .dbmodels.tinypki import TinyBlueprint, TinyJWKProvisioner, KeygenFlow, SubjectMode
 from .dependencies import engine
+from .internal.admins import sign_in_provisioners
 from .internal.exc import TinyPKIError
 from .internal.invitation_logic import create_invitation
 from .internal.provisioner_store import save_provisioner, load_provisioner
@@ -186,7 +187,7 @@ async def _ensure_managed_provisioner(sa: StepAdminClient, opts: BootstrapOption
     }
 
     with Session(engine) as session:
-        save_provisioner(session, provisioner, make_default=True, replace=True)
+        save_provisioner(session, provisioner, make_default=True, replace=True, allows_sign_in=True)
 
     result.actions.append(f"Created provisioner '{MANAGED_PROVISIONER}' (key stored in TinyPKI only)")
     return provisioner
@@ -224,6 +225,20 @@ async def tinypki_admin_client(provisioner: dict) -> StepAdminClient:
     return StepAdminClient(await issue_admin_identity(provisioner, TINYPKI_STEP_ADMIN_SUBJECT))
 
 
+def _ensure_sign_in(provisioner_name: str, result: BootstrapResult) -> None:
+    """Signing in to the panel has to be possible with some provisioner; which ones, is changed in the panel."""
+    with Session(engine) as session:
+        if sign_in_provisioners(session):
+            return
+
+        provisioner = session.get_one(TinyJWKProvisioner, provisioner_name)
+        provisioner.allows_sign_in = True
+        session.add(provisioner)
+        session.commit()
+
+    result.actions.append(f"Allowed signing in to TinyPKI with certificates of provisioner '{provisioner_name}'")
+
+
 def _ensure_default_blueprint(provisioner_name: str, result: BootstrapResult) -> TinyBlueprint:
     with Session(engine) as session:
         blueprint = session.get(TinyBlueprint, DEFAULT_BLUEPRINT)
@@ -256,10 +271,20 @@ def _ensure_default_blueprint(provisioner_name: str, result: BootstrapResult) ->
 async def create_admin_invitation(identity: str, created_by: Optional[str] = None) -> dict:
     """Invitation that makes `identity` a panel administrator (CN and DNS SAN = identity)."""
     with Session(engine) as session:
-        blueprint = session.get(TinyBlueprint, DEFAULT_BLUEPRINT) or session.exec(select(TinyBlueprint)).first()
+        blueprints = session.exec(select(TinyBlueprint).order_by(TinyBlueprint.name)).all()
+
+        if not blueprints:
+            raise BootstrapError("No blueprint exists; run bootstrap first.")
+
+        # the default one, if its certificates can sign in
+        allowed = sign_in_provisioners(session)
+        usable = [b for b in blueprints if b.provisioner_name in allowed]
+        blueprint = next((b for b in usable if b.name == DEFAULT_BLUEPRINT), usable[0] if usable else None)
 
         if not blueprint:
-            raise BootstrapError("No blueprint exists; run bootstrap first.")
+            raise BootstrapError("No blueprint uses a provisioner that is allowed for signing in to TinyPKI. Allow one "
+                                 "of theirs with `python -m app.cli allow-sign-in <provisioner>`: "
+                                 f"{', '.join(sorted({b.provisioner_name for b in blueprints}))}.")
 
         not_after_days = min(blueprint.not_after_days, 365)
         invitation, code = await create_invitation(
@@ -324,6 +349,7 @@ async def bootstrap(opts: BootstrapOptions) -> BootstrapResult:
         provisioner_name = provisioner["name"]
         result.actions.append(f"Registered provisioner '{provisioner_name}'")
 
+    _ensure_sign_in(provisioner_name, result)
     _ensure_default_blueprint(provisioner_name, result)
 
     if not state.get("admin_invitation_created"):

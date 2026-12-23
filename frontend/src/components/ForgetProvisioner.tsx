@@ -32,8 +32,8 @@ export function ForgetProvisionerButton({provisioner, compact}: { provisioner: S
                 }}
             >
                 <Typography.Paragraph>
-                    TinyPKI will forget the provisioner's key. The provisioner itself stays in Step CA. Client
-                    certificates issued through it will no longer sign in to this panel.
+                    TinyPKI will forget the provisioner's key. The provisioner itself stays in Step CA.
+                    {provisioner.allows_sign_in && " Client certificates issued through it will no longer sign in to this panel."}
                 </Typography.Paragraph>
                 {provisioner.is_own && (
                     <Alert type="warning" showIcon style={{marginBottom: 16}}
