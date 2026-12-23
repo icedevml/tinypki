@@ -9,17 +9,17 @@ from ..dbmodels.tinypki import KeygenFlow, InvitationStatus, TinyInvitation, Tin
 from ..dependencies import get_session
 from ..internal.invitation_logic import create_invitation, delete_invitation
 from ..internal.exc import TinyPKIError
-from ..internal.validators import NonEmptyStr, SubjectAltName
+from ..internal.validators import DNSNameStr, EmailStr, SubjectAltName
 
 router = APIRouter()
 
 
 class ReqSimpleDNS(BaseModel):
-    name: NonEmptyStr
+    name: DNSNameStr = Field(examples=["server.example.com"])
 
 
 class ReqSimpleEmail(BaseModel):
-    name: NonEmptyStr
+    name: EmailStr = Field(examples=["janusz@example.com"])
 
 
 class ReqDefault(BaseModel):

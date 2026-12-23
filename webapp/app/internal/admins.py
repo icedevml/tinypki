@@ -9,7 +9,7 @@ from sqlmodel import Session, select
 
 from .exc import TinyPKIError, TinyPKIErrorReason
 from ..dbmodels.index import Certificate, Revocation
-from ..dbmodels.tinypki import TinyAdmin, TinyJWKProvisioner
+from ..dbmodels.tinypki import InvitationStatus, TinyAdmin, TinyInvitation, TinyJWKProvisioner
 
 
 def normalize_identity(identity: str) -> str:
@@ -64,21 +64,59 @@ def add_admin(session: Session, identity: str, created_by: Optional[str]) -> Tin
     return admin
 
 
-def get_removable_admin(session: Session, identity: str) -> TinyAdmin:
+def get_removable_admin(session: Session, identity: str, now: datetime) -> TinyAdmin:
+    """
+    The last administrator who can still sign in can't be removed. Identities without a valid certificate (an
+    invitation that hasn't been redeemed, expired or revoked certificates) don't count as such.
+    """
     admin = session.get(TinyAdmin, normalize_identity(identity))
 
     if not admin:
         raise TinyPKIError(404, TinyPKIErrorReason.OBJECT_NOT_FOUND)
 
-    if session.exec(select(func.count()).select_from(TinyAdmin)).one() <= 1:
+    others = [a for a in list_admins(session) if a.identity != admin.identity]
+
+    if not others:
         raise TinyPKIError(400, TinyPKIErrorReason.LAST_ADMIN)
+
+    if admin_certificates(session, admin.identity, now) \
+            and not any(admin_certificates(session, a.identity, now) for a in others):
+        raise TinyPKIError(400, TinyPKIErrorReason.LAST_ADMIN,
+                           "The last administrator with a valid certificate can't be removed: nobody could sign in "
+                           "to TinyPKI any more.")
 
     return admin
 
 
-def remove_admin(session: Session, identity: str) -> None:
-    session.delete(get_removable_admin(session, identity))
+def remove_admin(session: Session, identity: str, now: datetime) -> None:
+    session.delete(get_removable_admin(session, identity, now))
     session.commit()
+
+
+def forget_unused_admin(session: Session, identity: str, now: datetime) -> bool:
+    """
+    Remove an administrator identity that nothing stands for any more: no valid certificate and no invitation that
+    could still be redeemed. Used when an administrator invitation is deleted, so that the name doesn't stay
+    registered (and counted as an administrator) without anybody being able to use it.
+    """
+    identity = normalize_identity(identity)
+    admin = session.get(TinyAdmin, identity)
+
+    if not admin or admin_certificates(session, identity, now):
+        return False
+
+    pending = session.exec(select(TinyInvitation).where(
+        TinyInvitation.grants_admin == True,  # noqa: E712
+        TinyInvitation.status.in_([InvitationStatus.CREATED, InvitationStatus.OPENED]),
+        TinyInvitation.expires_at > now,
+    )).all()
+
+    if any(invitation_identities(i.subject_common_name, i.subject_alt_names)[:1] == [identity] for i in pending):
+        return False
+
+    session.delete(admin)
+    session.commit()
+    return True
 
 
 def admin_certificates(session: Session, identity: str, now: datetime) -> list[Certificate]:

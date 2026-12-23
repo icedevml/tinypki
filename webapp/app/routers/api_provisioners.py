@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
+from ..config import TINYPKI_MANAGED_PROVISIONER
 from ..dbmodels.tinypki import TinyJWKProvisioner
 from ..dependencies import get_session
 from ..internal.exc import ProvisionerNotFound, TinyPKIError, TinyPKIErrorReason
@@ -63,7 +64,11 @@ async def route_api_create_provisioner(
 
 @router.delete("/api/provisioners/{name:path}", status_code=204, summary="Remove a registered JWK provisioner")
 def route_api_delete_provisioner(name: str, session: Session = Depends(get_session)):
-    """Removes TinyPKI's copy of the key only; the provisioner itself stays in Step CA."""
+    """
+    Removes TinyPKI's copy of the key only; the provisioner itself stays in Step CA. If it was the default one,
+    another registered provisioner becomes the default (TinyPKI's own, or else the one registered first), because
+    certificates are revoked through the default provisioner.
+    """
     provisioner = session.get(TinyJWKProvisioner, name)
 
     if not provisioner:
@@ -71,8 +76,20 @@ def route_api_delete_provisioner(name: str, session: Session = Depends(get_sessi
 
     try:
         session.delete(provisioner)
+        session.flush()
+
+        if provisioner.is_default:
+            others = session.exec(select(TinyJWKProvisioner).order_by(TinyJWKProvisioner.registered_at)).all()
+            successor = next((p for p in others if p.name == TINYPKI_MANAGED_PROVISIONER), others[0] if others else None)
+
+            if successor:
+                successor.is_default = True
+                session.add(successor)
+
         session.commit()
     except IntegrityError as e:
+        session.rollback()
+
         if isinstance(e.orig, psycopg2.errors.IntegrityError):
             raise TinyPKIError(400, TinyPKIErrorReason.UNABLE_TO_DELETE_RESOURCE_HAS_DEPENDENCIES)
         raise

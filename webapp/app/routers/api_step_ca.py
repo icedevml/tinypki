@@ -243,7 +243,8 @@ def _key_obstacle(is_own: bool, admins: list[dict]) -> Optional[str]:
     if is_own:
         return "The key of TinyPKI's own provisioner can't be changed here."
 
-    # whoever knows the key can act as these administrators, but TinyPKI's administrators aren't meant to
+    # whoever knows the key can act as these administrators, which TinyPKI's administrators aren't meant to do by
+    # accident (it isn't a security boundary: docs/security-guidelines.md)
     if any(_admin_type(a) == "SUPER_ADMIN" for a in admins):
         return "A super administrator of Step CA signs in with this provisioner. Change its key with Step CLI."
 
@@ -665,6 +666,9 @@ class SuperAdminLogin(BaseModel):
     """
     TinyPKI's own Step CA administrator deliberately isn't a super administrator, so changing administrators needs
     the password of one. It's used for this request only and never stored.
+
+    This guards against mistakes; it isn't a security boundary. An administrator of TinyPKI who writes certificate
+    templates can obtain a certificate that Step CA accepts as a super administrator's (docs/security-guidelines.md).
     """
     subject: NonEmptyStr = Field(default="step")
     provisioner: NonEmptyStr = Field(default="admin", examples=["admin"], description="A JWK provisioner")

@@ -15,15 +15,19 @@ class CertAlreadyRevokedError(RuntimeError):
 
 
 class RevocationReason(Enum):
-    unused = 0
+    """
+    CRLReason codes of RFC 5280 (section 5.3.1), as they are written into the CRL. They aren't the bit positions of
+    ReasonFlags: 7 is unused, and 8 is removeFromCRL, with which a certificate counts as not revoked.
+    """
+    unused = 0  # "unspecified" in RFC 5280
     keyCompromise = 1
     cACompromise = 2
     affiliationChanged = 3
     superseded = 4
     cessationOfOperation = 5
     certificateHold = 6
-    privilegeWithdrawn = 7
-    aACompromise = 8
+    privilegeWithdrawn = 9
+    aACompromise = 10
 
 
 async def revoke_cert(provisioner: dict, serial_no: str, reason: RevocationReason):

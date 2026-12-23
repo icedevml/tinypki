@@ -50,6 +50,16 @@ def validate_go_duration(value: str) -> str:
     return value
 
 
+def _san_value(prefix: str):
+    def validate(value: str) -> str:
+        return validate_subject_alt_name(f"{prefix}:{value}").partition(":")[2]
+
+    return validate
+
+
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 SubjectAltName = Annotated[str, AfterValidator(validate_subject_alt_name)]
 GoDuration = Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(validate_go_duration)]
+# the value alone, for requests that name only one DNS name or e-mail address
+DNSNameStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1), AfterValidator(_san_value("dns"))]
+EmailStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1), AfterValidator(_san_value("email"))]

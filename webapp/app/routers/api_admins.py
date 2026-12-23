@@ -49,10 +49,10 @@ def route_api_list_admins(session: Session = Depends(get_session)) -> ListAdmins
 async def route_api_remove_admin(identity: str, request: Request, session: Session = Depends(get_session)):
     """
     Their valid certificates are revoked (reason: privilegeWithdrawn), so that they can't come back to life if the
-    same name is invited again. The last administrator can't be removed.
+    same name is invited again. The last administrator with a valid certificate can't be removed.
     """
-    admin = get_removable_admin(session, identity)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
+    admin = get_removable_admin(session, identity, now)
     serials = [c.serial_no for c in admin_certificates(session, admin.identity, now)]
 
     # before the removal: if a certificate can't be revoked, the administrator stays and it can be tried again
@@ -69,6 +69,6 @@ async def route_api_remove_admin(identity: str, request: Request, session: Sessi
             app_logger.exception("Unable to revoke an administrator's certificate", serial_no=serial_no, exc_info=e)
             raise TinyPKIError(502, TinyPKIErrorReason.REVOKE_GENERIC_ERR)
 
-    remove_admin(session, admin.identity)
+    remove_admin(session, admin.identity, now)
     app_logger.info("Administrator removed", identity=admin.identity, revoked_certificates=serials,
                     by=request.state.auth_client_cert["identity"])

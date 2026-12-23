@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError, NoResultFound
 from sqlmodel import Session, delete, and_, or_
 
 from ..dbmodels.tinypki import TinyInvitation, TinyBlueprint, InvitationStatus
-from ..internal.admins import admin_certificates, invitation_identities, find_admin, add_admin
+from ..internal.admins import admin_certificates, invitation_identities, find_admin, add_admin, forget_unused_admin
 from ..internal.reserved_names import is_reserved
 from ..internal.duration import parse_go_duration
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
@@ -126,9 +126,9 @@ async def delete_invitation(
         session: Session,
         invitation_id: int,
 ) -> None:
-    await get_deletable_invitation(session, invitation_id)
+    invitation = await get_deletable_invitation(session, invitation_id)
 
-    session.exec(
+    result = session.exec(
         update(TinyInvitation)
         .where(
             and_(
@@ -142,3 +142,15 @@ async def delete_invitation(
         .values(status=InvitationStatus.DELETED)
     )
     session.commit()
+
+    if result.rowcount != 1:
+        # redeemed in the meantime
+        raise TinyPKIError(400, TinyPKIErrorReason.UNABLE_TO_DELETE_RESOURCE_HAS_DEPENDENCIES)
+
+    if invitation.grants_admin:
+        # the name was registered as an administrator when the invitation was created
+        identities = invitation_identities(invitation.subject_common_name, invitation.subject_alt_names)
+        now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+
+        if identities:
+            forget_unused_admin(session, identities[0], now)

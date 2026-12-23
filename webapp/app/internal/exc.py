@@ -60,7 +60,11 @@ class ProvisionerNotFound(RuntimeError):
     pass
 
 
-class InvalidCSR(RuntimeError):
+class RedeemRequestError(RuntimeError):
+    """A request to redeem an invitation that can't be used with it; the invitation itself stays redeemable."""
+
+
+class InvalidCSR(RedeemRequestError):
     pass
 
 

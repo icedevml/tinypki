@@ -32,17 +32,22 @@ class CSR:
 
     @staticmethod
     def from_pem(data: str, *, required_cn: Optional[str], required_sans: list[str], required_key_algorithm: str):
-        obj = load_pem_x509_csr(data.encode("ascii"))
+        """Raises InvalidCSR for anything that is wrong with the CSR itself."""
+        try:
+            obj = load_pem_x509_csr(data.encode("ascii"))
 
-        # verify whether the CSR conforms with the key spec
-        key_spec = KeySpec.from_string(required_key_algorithm)
-        key_spec.verify_csr(obj)
+            # verify whether the CSR conforms with the key spec
+            KeySpec.from_string(required_key_algorithm).verify_csr(obj)
+
+            attributes = list(obj.subject)
+            sans = unmap_sans(obj)
+        except (ValueError, TypeError, AttributeError) as e:
+            # not a CSR, a key of another type than its signature algorithm says, unsupported SAN types, ...
+            raise InvalidCSR(f"The CSR can't be used: {e}")
 
         # The subject must be exactly what the invitation says, a Common Name or nothing: TinyPKI's own provisioner
         # copies the CSR's whole subject into the certificate, and whoever redeems an invitation must not get to
         # choose an organization, an organizational unit or anything else that others may base decisions on.
-        attributes = list(obj.subject)
-
         if required_cn is not None:
             if len(attributes) != 1 or attributes[0].oid != NameOID.COMMON_NAME or not attributes[0].value:
                 raise InvalidCSR("Expected a subject with a single attribute, the Common Name.")
@@ -56,8 +61,6 @@ class CSR:
                 raise InvalidCSR("Expected empty Subject (with no values at all).")
 
             cn = None
-
-        sans = unmap_sans(obj)
 
         if {canonical_san(san) for san in required_sans} != set(sans) or len(sans) != len(set(sans)):
             raise InvalidCSR("The CSR doesn't contain the expected set of Subject Alternative Names.")

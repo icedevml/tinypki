@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import List, Optional
 
+from sqlalchemy import Index, text
 from sqlalchemy.orm import RelationshipProperty
 from sqlmodel import Field, SQLModel, Column, JSON, ARRAY, String
 from sqlmodel import Integer, Relationship
@@ -65,6 +66,11 @@ class TinyAdmin(SQLModel, table=True):
 
 
 class TinyJWKProvisioner(SQLModel, table=True):
+    # at most one default provisioner
+    __table_args__ = (
+        Index("uq_tinyjwkprovisioner_default", "is_default", unique=True, postgresql_where=text("is_default")),
+    )
+
     name: str = Field(primary_key=True)
     provisioner_jwe: str = Field()
     provisioner_jwe_kid: str = Field()
