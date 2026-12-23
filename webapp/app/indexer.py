@@ -296,14 +296,17 @@ class StepCAIndexer:
 
             await asyncio.sleep(self.interval)
 
+    def is_stale(self) -> bool:
+        """Whether the last successful cycle is too long ago (or there was none yet) to rely on the index."""
+        last = self.status.last_success_at
+        return last is None or datetime.now(timezone.utc) - last > timedelta(seconds=max(30.0, self.interval * 10))
+
     def status_view(self) -> dict:
         st = self.status
-        max_age = timedelta(seconds=max(30.0, self.interval * 10))
-        stale = st.last_success_at is None or datetime.now(timezone.utc) - st.last_success_at > max_age
 
         return {
             "state": st.state,
-            "stale": stale,
+            "stale": self.is_stale(),
             "last_success_at": st.last_success_at.isoformat() if st.last_success_at else None,
             "last_error": st.last_error,
             "source_counts": dict(st.source_counts),

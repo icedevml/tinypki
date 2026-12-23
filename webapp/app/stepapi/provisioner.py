@@ -2,16 +2,17 @@ import json
 
 import httpx
 import jwcrypto.jwa
-from aiocache import cached
 from fastapi import HTTPException
 from jwcrypto import jwe
 from jwcrypto.common import JWException
 from jwcrypto.jwk import JWK
 
 from .ca_fingerprint import get_step_ca_verify
+from .token import signing_algorithm
 from ..config import STEPCA_URL, PUBLIC_PROXY_CACHE_INTERVAL
 from ..internal.duration import parse_go_duration
 from ..internal.exc import ProvisionerNotFound
+from ..internal.util import cached_for
 from ..middleware import app_logger
 
 # Step CA wrapped JWK tokens use 60k PBKDF2 iterations by default
@@ -80,11 +81,13 @@ async def get_provisioner_jwk(provisioner_name: str, *, password: str | None = N
         with open(pwd_file, "r") as f:
             password = f.read().strip()
 
+    # every use of the key is signing with it
+    signing_algorithm(provisioner_name, provisioner["key"])
     provisioner["jwk"] = decrypt_jwk(provisioner["encryptedKey"], password)
     return provisioner
 
 
-@cached(ttl=PUBLIC_PROXY_CACHE_INTERVAL)
+@cached_for(PUBLIC_PROXY_CACHE_INTERVAL)
 async def get_provisioner_max_days(provisioner_name: str) -> int:
     provisioner = await get_provisioner_record(provisioner_name)
 

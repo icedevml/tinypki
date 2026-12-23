@@ -10,6 +10,7 @@ The reverse proxy terminates TLS and verifies the certificate chain. TinyPKI the
   - its CN, a DNS SAN or an e-mail SAN is a registered administrator.
 
 Revocation takes effect as soon as it is indexed (immediately when revoked through TinyPKI); no CRL is involved.
+While the index isn't up to date, revocations may be missing from it, so nobody can sign in.
 """
 import asyncio
 from dataclasses import dataclass
@@ -80,6 +81,9 @@ def _check(cert: x509.Certificate) -> ClientIdentity:
 
 
 async def authenticate_client_cert(cert_der: bytes) -> ClientIdentity:
+    if indexer.is_stale():
+        raise TinyPKIError(503, TinyPKIErrorReason.INDEX_STALE, headers={"Retry-After": "5"})
+
     try:
         cert = x509.load_der_x509_certificate(cert_der)
     except ValueError:

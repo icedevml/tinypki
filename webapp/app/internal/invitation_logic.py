@@ -4,16 +4,21 @@ from typing import Optional
 import psycopg2
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError, NoResultFound
-from sqlmodel import Session, delete, and_, or_
+from sqlmodel import Session, and_, or_, select
 
 from ..dbmodels.tinypki import TinyInvitation, TinyBlueprint, InvitationStatus
 from ..internal.admins import admin_certificates, invitation_identities, find_admin, add_admin, forget_unused_admin
 from ..internal.reserved_names import is_reserved
 from ..internal.duration import parse_go_duration
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
+from ..internal.san_utils import canonical_san
 from ..internal.redeem_helpers import make_redeem_code, hash_redeem_code
 from ..internal.util import make_submit_nonce
 from ..stepapi.provisioner import get_provisioner_record
+
+
+# upper bound of a Common Name in RFC 5280 (ub-common-name)
+MAX_COMMON_NAME = 64
 
 
 async def check_invitation_names(session: Session, cn: Optional[str], sans: list[str], grants_admin: bool) -> list[str]:
@@ -51,6 +56,12 @@ async def create_invitation(
     or else the first DNS/e-mail SAN) is registered as a panel administrator. The blueprint's invitation validity
     is used unless invitation_validity_days is given.
     """
+    if cn and len(cn) > MAX_COMMON_NAME:
+        raise TinyPKIError(400, TinyPKIErrorReason.INVALID_REQUEST,
+                           f"The Common Name can't be longer than {MAX_COMMON_NAME} characters.")
+
+    # a CSR with the same name twice is refused
+    sans = list(dict.fromkeys(canonical_san(san) for san in sans))
     identities = await check_invitation_names(session, cn, sans, grants_admin)
 
     if grants_admin and not find_admin(session, identities[:1]):
@@ -63,6 +74,9 @@ async def create_invitation(
                 409, TinyPKIErrorReason.ADMIN_NAME_HAS_CERTIFICATES,
                 f"{TinyPKIErrorReason.ADMIN_NAME_HAS_CERTIFICATES.value} "
                 f"Serial numbers: {', '.join(c.serial_no for c in existing[:5])}{', ...' if len(existing) > 5 else ''}")
+
+        # nobody by this name is an administrator now, so an older invitation is one of an administrator removed since
+        cancel_admin_invitations(session, identities[0], now)
 
     redeem_code = make_redeem_code()
     redeem_code_hash = hash_redeem_code(redeem_code)
@@ -105,6 +119,40 @@ async def create_invitation(
         add_admin(session, identities[0], created_by)
 
     return obj, redeem_code
+
+
+def cancel_admin_invitations(session: Session, identity: str, now: datetime.datetime) -> list[int]:
+    """
+    Delete the administrator invitations that could still be redeemed for a certificate with this name. Otherwise their
+    codes would give access to whoever has them as soon as the name becomes an administrator's again. Returns their ids.
+    """
+    pending = session.exec(select(TinyInvitation).where(
+        TinyInvitation.grants_admin == True,  # noqa: E712
+        TinyInvitation.status.in_([InvitationStatus.CREATED, InvitationStatus.OPENED]),
+    )).all()
+    names = {i.id: invitation_identities(i.subject_common_name, i.subject_alt_names) for i in pending}
+    matching = [id_ for id_, identities in names.items() if identity in identities]
+
+    if not matching:
+        return []
+
+    cancelled = list(session.exec(
+        update(TinyInvitation)
+        .where(and_(
+            TinyInvitation.id.in_(matching),
+            # not the ones redeemed in the meantime
+            TinyInvitation.status.in_([InvitationStatus.CREATED, InvitationStatus.OPENED]),
+        ))
+        .values(status=InvitationStatus.DELETED)
+        .returning(TinyInvitation.id)
+    ).scalars().all())
+    session.commit()
+
+    # an invitation may name this identity only among its SANs and stand for another one
+    for other in {names[id_][0] for id_ in cancelled} - {identity}:
+        forget_unused_admin(session, other, now)
+
+    return cancelled
 
 
 async def get_deletable_invitation(

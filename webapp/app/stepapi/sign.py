@@ -1,17 +1,14 @@
-import uuid
-from datetime import timezone, datetime, timedelta
 from typing import Optional
 
 import httpx
-import jwt
 from cryptography import x509
 from cryptography.hazmat._oid import NameOID
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives._serialization import Encoding
 from cryptography.x509 import load_pem_x509_csr
-from jwt.algorithms import ECAlgorithm
 
 from .ca_fingerprint import get_step_ca_verify
+from .token import provisioner_token
 from ..config import STEPCA_URL
 from ..internal.exc import InvalidCSR
 from ..internal.key_spec import KeySpec
@@ -155,24 +152,7 @@ async def sign_csr(
     Sign a CSR through a JWK provisioner, without any checks of the requested names.
     `sans` are plain values (example.com, 127.0.0.1, ...), Step CA infers their types.
     """
-    jwt_body = {
-        "aud": STEPCA_URL + "/1.0/sign",
-        "exp": datetime.now(tz=timezone.utc) + timedelta(minutes=5),
-        "iat": datetime.now(tz=timezone.utc),
-        "nbf": datetime.now(tz=timezone.utc),
-        "jti": str(uuid.uuid4()),
-        "iss": provisioner["name"],
-        "sans": sans,
-        "sub": subject,
-    }
-
-    key = ECAlgorithm(ECAlgorithm.SHA256).from_jwk(provisioner["jwk"])
-    ott = jwt.encode(
-        jwt_body,
-        key=key,
-        headers={"kid": provisioner["jwk"]["kid"]},
-        algorithm="ES256"
-    )
+    ott = provisioner_token(provisioner, "/1.0/sign", subject, sans=sans)
 
     async with httpx.AsyncClient(verify=await get_step_ca_verify()) as client:
         res = await client.post(STEPCA_URL + '/1.0/sign',

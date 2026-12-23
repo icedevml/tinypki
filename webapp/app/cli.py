@@ -120,6 +120,7 @@ def cmd_doctor(args) -> int:
 def cmd_bootstrap(args) -> int:
     _setup_logging()
     from .bootstrap import bootstrap, BootstrapOptions, BootstrapError, is_bootstrapped
+    from .internal.exc import TinyPKIError
 
     if args.if_needed and is_bootstrapped():
         print("TinyPKI is already bootstrapped, nothing to do.")
@@ -146,7 +147,7 @@ def cmd_bootstrap(args) -> int:
 
     try:
         result = asyncio.run(bootstrap(opts))
-    except BootstrapError as e:
+    except (BootstrapError, TinyPKIError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 

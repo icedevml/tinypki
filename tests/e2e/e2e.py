@@ -32,6 +32,7 @@ import tempfile
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 
@@ -160,7 +161,7 @@ def new_csr(workdir: str, name: str, subject: str, san: str) -> tuple[str, str]:
     key = os.path.join(workdir, f"{name}.key")
     csr = os.path.join(workdir, f"{name}.csr")
     openssl("ecparam", "-genkey", "-name", "prime256v1", "-noout", "-out", key)
-    openssl("req", "-new", "-key", key, "-subj", subject, "-addext", f"subjectAltName={san}", "-out", csr)
+    openssl("req", "-new", "-utf8", "-key", key, "-subj", subject, "-addext", f"subjectAltName={san}", "-out", csr)
     return key, csr
 
 
@@ -354,6 +355,16 @@ def test_bundle(args, workdir: str) -> None:
             for wrong in ("not a name", "user@example.com", "10.0.0.1/8 "):
                 https.json("POST", "/api/invitations/web%20%2F%20test", cert=adm, expect=422, body={
                     "subject_mode": "SIMPLE_DNS", "req_simple_dns": {"name": wrong}})
+            for cn, sans, expect in (("x", ["email:zażółć@example.com"], 422), ("x" * 65, ["dns:x.lan"], 400)):
+                https.json("POST", "/api/invitations/default", cert=adm, expect=expect, body={
+                    "subject_mode": "DEFAULT", "req_default": {"subject_common_name": cn, "subject_alt_names": sans}})
+            # the same name twice counts once; an administrator's identity may be longer than a Common Name
+            long_name = "a" * 60 + "@example.com"
+            inv = https.json("POST", "/api/invitations/default", cert=adm, body={
+                "subject_mode": "DEFAULT", "grants_admin": True,
+                "req_default": {"subject_common_name": "", "subject_alt_names": [f"email:{long_name}"] * 2}})
+            check(inv["subject_alt_names"] == [f"email:{long_name}"], f"repeated SAN: {inv}")
+            https.json("DELETE", f"/api/invitations/{inv['id']}", cert=adm, expect=204)
             for wrong in ("zażółć-aaaa-aaaa-aaaa-aaaa", "AAAA-AAAA-AAAA-AAAA"):
                 https.json("POST", "/public/api/redeem/init", expect=422, body={"redeem_code": wrong})
 
@@ -536,6 +547,60 @@ def test_bundle(args, workdir: str) -> None:
                        timeout=60)
             check(ca("GET", "/policy")["policy"] is None, "no policy after the restart")
 
+        with step("bundle: a provisioner with a P-384 key"):
+            keys = dc("exec", "-T", "ca", "sh", "-c",
+                      "umask 077; cd /tmp && step crypto jwk create p384.pub p384.jwe --kty EC --crv P-384 --use sig --force "
+                      "--password-file /run/secrets/ca/password >&2 && cat p384.pub && echo ===== && cat p384.jwe").stdout
+            public, _, encrypted = keys.partition("=====")
+            created = ca("POST", "/provisioners", 201, name="p384", type="JWK",
+                         key={"mode": "import", "public_key": public, "encrypted_key": encrypted})
+            check(created["jwk"]["algorithm"] == "EC P-384", f"P-384 provisioner: {created['jwk']}")
+            p384 = {"name": "p384", "password": ca_password}
+
+            # a Step CA super administrator signs in with it, like bootstrap does
+            ca("POST", "/admins", 201, subject="erin", provisioner="p384", type="SUPER_ADMIN", login=login)
+            ca("POST", "/admins", 201, subject="grace", provisioner="admin",
+               login={"subject": "erin", "provisioner": "p384", "password": ca_password})
+            for subject in ("grace", "erin"):
+                ca("POST", f"/admins/{step_admins()[subject]['id']}/remove", 204, login=login)
+
+            # as the default provisioner it revokes certificates
+            https.json("POST", "/api/provisioners", cert=adm, expect=201, body={**p384, "make_default": True})
+            https.json("POST", "/api/x509/revoke", cert=adm, body={"serial_no": serial_of(fixed[0]), "reason": "superseded"})
+            https.json("DELETE", "/api/provisioners/p384", cert=adm, expect=204)
+
+            https.json("POST", "/api/provisioners", cert=adm, expect=201, body=p384)
+            https.json("POST", "/api/blueprints", cert=adm, expect=201,
+                       body={
+                "name": "p384", "provisioner_name": "p384", "not_after_days": 1, "key_algorithm": "ECDSA/P-384/SHA-384",
+                "keygen_flow": "SERVER_SIDE", "subject_mode": "SIMPLE_DNS"})
+            inv = https.json("POST", "/api/invitations/p384", cert=adm, body={
+                "subject_mode": "SIMPLE_DNS", "req_simple_dns": {"name": "p384.lan"}})
+            init = https.json("POST", "/public/api/redeem/init", body={"redeem_code": inv["redeem_code"]})
+            https.json("POST", "/public/api/redeem/server-side", body={"token": init["token"]})
+            found = https.json("GET", "/api/x509/certs?search=p384.lan", cert=adm)["result"]["data"]
+            check([c["provisioner_name"] for c in found] == ["p384"], f"issued through P-384: {found}")
+
+        with step("bundle: provisioners with keys that TinyPKI can't sign with are refused"):
+            for name, options in (("rsa", "--kty RSA --size 2048"), ("ed25519", "--kty OKP --crv Ed25519"),
+                                  ("p521", "--kty EC --crv P-521")):
+                keys = dc("exec", "-T", "ca", "sh", "-c",
+                          f"umask 077; cd /tmp && step crypto jwk create k.pub k.jwe {options} --use sig --force "
+                          "--password-file /run/secrets/ca/password >&2 && cat k.pub && echo ===== && cat k.jwe").stdout
+                public, _, encrypted = keys.partition("=====")
+                ca("POST", "/provisioners", 201, name=name, type="JWK",
+                   key={"mode": "import", "public_key": public, "encrypted_key": encrypted})
+                error = https.json("POST", "/api/provisioners", cert=adm, expect=400, body={
+                    "name": name, "password": ca_password, "make_default": True})["error"]
+                check(error["code"] == "UNSUPPORTED_PROVISIONER_KEY", f"{name}: {error}")
+                out = dc("run", "--rm", "--no-deps", "-T", "bootstrap", "python3", "-m", "app.cli", "bootstrap", "--provisioner", name,
+                         "--provisioner-password-file", "/run/secrets/bootstrap/stepca_password", check_rc=False)
+                check(out.returncode == 1 and "P-256 or P-384" in out.stderr and "Traceback" not in out.stderr,
+                      f"bootstrap with {name}: {out.returncode} {out.stderr[-500:]}")
+                ca("DELETE", f"/provisioners/{name}", 204)
+            defaults = [p["name"] for p in https.json("GET", "/api/provisioners", cert=adm)["provisioners"] if p["is_default"]]
+            check(defaults == ["tinypki"], f"default provisioner: {defaults}")
+
         with step("bundle: requests from other websites are refused"):
             revoke = {"serial_no": serial_of(adm[0]), "reason": "unused"}
             for headers in ({"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"},
@@ -605,6 +670,18 @@ def test_bundle(args, workdir: str) -> None:
             check(identities() == ["tinyadmin"], f"administrators after deleting the invitation: {identities()}")
             https.json("DELETE", "/api/admins/tinyadmin", cert=adm, expect=400)
 
+            # removing an administrator takes the invitations with their name along
+            old = [https.json("POST", "/api/invitations/default", cert=adm, body=body)["redeem_code"] for body in (
+                bob_invitation, {**bob_invitation, "req_default": {"subject_common_name": "bob2",
+                                                                   "subject_alt_names": ["dns:bob"]}})]
+            https.json("DELETE", "/api/admins/bob", cert=adm, expect=204)
+            check(identities() == ["tinyadmin"], f"administrators after removing bob: {identities()}")
+            pending = https.json("POST", "/api/invitations/default", cert=adm, body=bob_invitation)
+            for code in old:
+                https.json("POST", "/public/api/redeem/init", body={"redeem_code": code}, expect=403)
+            https.json("POST", "/public/api/redeem/init", body={"redeem_code": pending["redeem_code"]})
+            https.json("DELETE", f"/api/invitations/{pending['id']}", cert=adm, expect=204)
+
         with step("bundle: CRL over plain HTTP, verified with openssl"):
             status, crl_der, headers = http.request("GET", "/public/api/crl")
             check(status == 200, f"CRL: HTTP {status}")
@@ -643,6 +720,35 @@ def test_bundle(args, workdir: str) -> None:
             status, _, headers = http.request("GET", "/admins")
             check(status in (301, 302, 308) and headers.get("Location", "").startswith(f"https://{HOST}"),
                   f"HTTP must redirect to HTTPS, got {status} {headers.get('Location')}")
+
+        with step("bundle: the cache of Step CA's public endpoints can be turned off"):
+            probe = ("import asyncio\n"
+                     "from app.internal.cached_upstream import cached_upstream_request as get\n"
+                     "async def main(): print((await get('/1.0/crl')).time_generated != (await get('/1.0/crl')).time_generated)\n"
+                     "asyncio.run(main())")
+            for interval, fresh in (("0", "True"), ("10", "False")):
+                out = dc("exec", "-T", "-e", f"PUBLIC_PROXY_CACHE_INTERVAL={interval}", "webapp", "python3", "-c", probe)
+                check(out.stdout.split()[-1] == fresh, f"cache interval {interval}: {out.stdout}")
+
+        with step("bundle: Step CA or its database is unavailable"):
+            inv = https.json("POST", "/api/invitations/default", cert=adm, body={
+                "subject_mode": "DEFAULT", "req_default": {"subject_common_name": "frank", "subject_alt_names": ["dns:frank"]}})
+            frank = redeem_client_side(https, workdir, inv["redeem_code"], "frank", "/CN=frank", "DNS:frank")
+            revoke = {"serial_no": serial_of(frank[0]), "reason": "superseded"}
+            dc("stop", "-t", "3", "ca")
+            error = https.json("POST", "/api/x509/revoke", cert=adm, body=revoke, expect=502)["error"]
+            check(error["code"] == "STEPCA_ERROR" and "unable to reach Step CA" in error["message"], f"{error}")
+            dc("start", "ca")
+
+            # revocations can't be read: nobody signs in, until they can be again
+            grant = ("exec", "-T", "db", "psql", "-q", "-U", "postgres", "stepca", "-c")
+            dc(*grant, "REVOKE SELECT ON revoked_x509_certs FROM tinypki")
+            wait_until(lambda: https.request("GET", "/api/me", cert=adm)[0] == 503, "sign-in to be refused", timeout=60)
+            check(https.json("GET", "/api/me", cert=adm, expect=503)["error"]["code"] == "INDEX_STALE", "stale index")
+            dc(*grant, "GRANT SELECT ON revoked_x509_certs TO tinypki")
+            wait_until(lambda: https.request("GET", "/api/me", cert=adm)[0] == 200, "sign-in to work again", timeout=30)
+            wait_until(lambda: https.request("POST", "/api/x509/revoke", cert=adm, body=revoke)[0] == 200,
+                       "Step CA to revoke again", timeout=60)
 
         with step("bundle: doctor"):
             out = dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", "--deep", check_rc=False)
@@ -726,6 +832,8 @@ networks:
         with step("attach: an existing Step CA with PostgreSQL"):
             run(["docker", "network", "create", ATTACH_NETWORK])
             run(["docker", "run", "-d", "--name", EXT_DB, "--network", ATTACH_NETWORK, "-e", "POSTGRES_PASSWORD=pg",
+                 # a locale in which the database only knows the case of A-Z
+                 "-e", "POSTGRES_INITDB_ARGS=--locale=C --encoding=UTF8",
                  "--tmpfs", "/var/lib/postgresql", "postgres:19.0-alpine"])
             wait_until(lambda: run(["docker", "exec", EXT_DB, "pg_isready", "-q", "-U", "postgres"],
                                    check_rc=False).returncode == 0, "external PostgreSQL")
@@ -774,6 +882,18 @@ networks:
             check(https.request("GET", "/api/admins")[0] == 401, "attach: no certificate")
             certs = https.json("GET", "/api/x509/certs?search=existing", cert=adm)["result"]["data"]
             check([c["subject_name"] for c in certs] == ["CN=existing.example"], f"existing certs: {certs}")
+
+        with step("attach: an administrator's name with letters outside of ASCII"):
+            invitation = {"subject_mode": "DEFAULT", "grants_admin": True,
+                          "req_default": {"subject_common_name": "Żaneta Łoś", "subject_alt_names": ["dns:zaneta.lan"]}}
+            code = https.json("POST", "/api/invitations/default", cert=adm, body=invitation)["redeem_code"]
+            cert = redeem_client_side(https, workdir, code, "zaneta", "/CN=Żaneta Łoś", "DNS:zaneta.lan")
+            check(https.json("GET", "/api/me", cert=cert)["identity"] == "żaneta łoś", "sign-in")
+            admins = {a["identity"]: a["valid_certificates"] for a in https.json("GET", "/api/admins", cert=adm)["admins"]}
+            check(admins["żaneta łoś"] == [serial_of(cert[0])], f"administrators: {admins}")
+            https.json("DELETE", "/api/admins/" + urllib.parse.quote("Żaneta Łoś"), cert=adm, expect=204)
+            status, content, _ = https.request("GET", "/api/me", cert=cert)
+            check(status == 401 and b"CLIENT_CERT_REVOKED" in content, f"removed: {status} {content[:200]!r}")
 
         with step("attach: doctor --deep"):
             out = dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", "--deep", check_rc=False)

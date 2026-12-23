@@ -155,7 +155,8 @@ TINYPKI_CA_BUNDLE_DIR = get_env_var("TINYPKI_CA_BUNDLE_DIR")
 # How many certificates per page the API returns
 CERTS_PER_PAGE = int(get_env_var("CERTS_PER_PAGE", "100"))
 
-# How long (in seconds) responses of Step CA's public endpoints (CRL, roots, provisioners) are cached
+# How long (in seconds) responses of Step CA's public endpoints (CRL, roots, provisioners) are cached; 0 disables the
+# cache (failures are still remembered for a few seconds, see internal/cached_upstream.py)
 PUBLIC_PROXY_CACHE_INTERVAL = int(get_env_var("PUBLIC_PROXY_CACHE_INTERVAL", "10"))
 
 # How many requests per minute one address may send to the invitation redeeming endpoints (/public/api/redeem/*);

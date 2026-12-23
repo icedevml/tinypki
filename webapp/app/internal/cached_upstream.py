@@ -3,10 +3,10 @@ import time
 
 import httpx
 import structlog
-from aiocache import cached
 from pydantic import BaseModel
 
 from .exc import TinyPKIError, TinyPKIErrorReason
+from .util import cached_for
 from ..config import LOG_NAME, STEPCA_URL, PUBLIC_PROXY_CACHE_INTERVAL
 from ..stepapi.ca_fingerprint import get_step_ca_verify
 
@@ -27,7 +27,7 @@ class CachedUpstreamResponse(BaseModel):
     body: bytes
 
 
-@cached(ttl=PUBLIC_PROXY_CACHE_INTERVAL)
+@cached_for(PUBLIC_PROXY_CACHE_INTERVAL)
 async def _fetch(path: str) -> CachedUpstreamResponse:
     async with httpx.AsyncClient(verify=await get_step_ca_verify()) as client:
         req = client.build_request("GET", STEPCA_URL + path)

@@ -126,9 +126,11 @@ dashboard and the API when:
   isn't enough),
 * it is in TinyPKI's index of Step CA's database, not expired and not revoked.
 
-Revoking a certificate takes effect immediately. Removing an administrator revokes all of their valid certificates
-(reason "privilege withdrawn"), so they stop working everywhere and don't come back if the same name is invited
-again. The last administrator with a valid certificate can't be removed. Deleting an administrator invitation that
+Revoking a certificate in TinyPKI takes effect immediately, revoking it with other tools within seconds. If TinyPKI
+can't read Step CA's database for 30 seconds, nobody can sign in (`503 INDEX_STALE`) until it works again, because
+revocations could be missing from the index. Removing an administrator revokes all of their valid certificates
+(reason "privilege withdrawn") and deletes administrator invitations with their name that weren't redeemed, so neither
+works any more, also if the same name is invited again. The last administrator with a valid certificate can't be removed. Deleting an administrator invitation that
 wasn't redeemed also removes its identity, unless a valid certificate or another pending invitation stands for it.
 
 New administrators are added with administrator invitations: check "Grants access to the TinyPKI panel" when
@@ -153,6 +155,9 @@ If Step CA doesn't have remote provisioner management enabled, register an exist
 docker compose run --rm bootstrap python3 -m app.cli bootstrap --provisioner my-provisioner --provisioner-password-file /path/to/password
 ```
 TinyPKI then uses that provisioner as-is: configure its template and maximum duration in Step CA yourself.
+
+JWK provisioners that TinyPKI uses, here or in the panel, need an EC key on the curve P-256 (Step CA's default) or P-384.
+Others (RSA, Ed25519, P-521) are refused.
 
 ## Checking the setup
 

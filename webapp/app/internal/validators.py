@@ -6,6 +6,8 @@ from urllib.parse import urlparse
 
 from pydantic import AfterValidator, StringConstraints
 
+from .san_utils import map_san
+
 _DNS_LABEL = r'[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?'
 _DNS_RE = re.compile(rf'(\*\.)?{_DNS_LABEL}(\.{_DNS_LABEL})*')
 _EMAIL_RE = re.compile(r'[^@\s]+@[^@\s]+\.[^@\s]+')
@@ -39,6 +41,12 @@ def validate_subject_alt_name(san: str) -> str:
             raise ValueError(f"invalid URI '{value}'")
     else:
         raise ValueError(f"unknown prefix '{prefix}' (expected dns:, ip:, email: or uri:)")
+
+    try:
+        # anything a certificate can't contain, e.g. letters outside of ASCII
+        map_san(f"{prefix}:{value}")
+    except ValueError as e:
+        raise ValueError(f"'{value}' can't be put into a certificate: {e}")
 
     return f"{prefix}:{value}"
 
