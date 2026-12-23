@@ -8,14 +8,15 @@ minimized hassle.
 ## Description
 ### Features:
 * Live index of all X.509 Certificates issued by Step CA;
-* Detailed view for each X.509 Certificate with the ability to revoke it via GUI;
+* Detailed view for each X.509 Certificate with the ability to revoke it;
 * Invitations - generate a one-time code that other person/device could redeem for a certificate using a simple
   in-browser key generation and certificate collection process;
 * Administrators - sign in with client certificates issued through TinyPKI, onboarded with administrator invitations;
   revocation takes effect immediately;
 * Bootstrap - TinyPKI sets up its own provisioner and Step CA admin and prints a setup link for the first administrator;
 
-All features are available both via Web GUI and JSON API.
+All features are available both in the web panel and via the JSON API. The panel (`frontend/`, React and Ant Design) is
+a separate application that uses only the public JSON API served by the backend (`webapp/`, FastAPI).
 
 ## Quick start
 
@@ -27,8 +28,8 @@ docker compose logs bootstrap
 ```
 
 The last command prints the setup link and code for the first administrator. See the [Demo Guide](docs/demo-guide.md)
-for the details. Images are published to `ghcr.io/icedevml/tinypki` and `ghcr.io/icedevml/tinypki-ca`: `latest` is the
-newest release, `edge` follows `master` (`TINYPKI_VERSION=edge` in `.env`).
+for the details. Images are published to `ghcr.io/icedevml/tinypki`, `ghcr.io/icedevml/tinypki-frontend` and
+`ghcr.io/icedevml/tinypki-ca`: `latest` is the newest release, `edge` follows `master` (`TINYPKI_VERSION=edge` in `.env`).
 
 ### Compatibility
 Tested with:

@@ -40,7 +40,7 @@ def route_api_list_admins(session: Session = Depends(get_session)) -> ListAdmins
     ])
 
 
-@router.delete("/api/admins/{identity}", status_code=204, summary="Remove a TinyPKI administrator")
+@router.delete("/api/admins/{identity:path}", status_code=204, summary="Remove a TinyPKI administrator")
 def route_api_remove_admin(identity: str, session: Session = Depends(get_session)):
     """
     Their certificates stop working for TinyPKI immediately, without being revoked.

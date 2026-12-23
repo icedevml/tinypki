@@ -7,5 +7,7 @@ services:
     build: webapp
   webapp:
     build: webapp
+  frontend:
+    build: frontend
   ca:
     build: images/tinypki-ca

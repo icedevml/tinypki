@@ -9,21 +9,23 @@ from ..dbmodels.tinypki import KeygenFlow, InvitationStatus, TinyInvitation, Tin
 from ..dependencies import get_session
 from ..internal.invitation_logic import create_invitation, delete_invitation
 from ..internal.exc import TinyPKIError
+from ..internal.validators import NonEmptyStr, SubjectAltName
 
 router = APIRouter()
 
 
 class ReqSimpleDNS(BaseModel):
-    name: str
+    name: NonEmptyStr
 
 
 class ReqSimpleEmail(BaseModel):
-    name: str
+    name: NonEmptyStr
 
 
 class ReqDefault(BaseModel):
     subject_common_name: str
-    subject_alt_names: list[str]
+    subject_alt_names: list[SubjectAltName] = Field(
+        examples=[["dns:example.com", "ip:127.0.0.1", "email:janusz@example.com", "uri:https://example.com"]])
 
 
 class InvitationCreateRequest(BaseModel):
@@ -33,8 +35,11 @@ class InvitationCreateRequest(BaseModel):
     req_default: ReqDefault | None = None
 
     not_after_days: Optional[int] = Field(
-        default=None, description="How many days the certificate will be valid after it's issued. "
+        default=None, ge=1, description="How many days the certificate will be valid after it's issued. "
                                   "Will use blueprint's default value if null is provided here.")
+    invitation_validity_days: Optional[int] = Field(
+        default=None, ge=1, description="How many days the invitation can be redeemed. "
+                                        "Will use blueprint's default value if null is provided here.")
     grants_admin: bool = Field(
         default=False, description="Register the invitation's identity (its CN, or else the first DNS/e-mail SAN) "
                                    "as a TinyPKI administrator.")
@@ -96,7 +101,7 @@ def route_api_list_invitations(
     return ListInvitationsResponse(invitations=invitations)
 
 
-@router.post("/api/invitations/{blueprint_name}")
+@router.post("/api/invitations/{blueprint_name:path}")
 async def api_create_invitation(
     blueprint_name: str,
     body: InvitationCreateRequest,
@@ -142,6 +147,7 @@ async def api_create_invitation(
         invitation, redeem_code = await create_invitation(
             session, blueprint, not_after_days, cn, sans,
             grants_admin=body.grants_admin, created_by=request.state.auth_client_cert["identity"],
+            invitation_validity_days=body.invitation_validity_days,
         )
     except TinyPKIError as e:
         raise HTTPException(status_code=e.status_code, detail=e.reason.value)

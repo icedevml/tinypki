@@ -1,9 +1,6 @@
 from enum import Enum
 
-from fastapi import Request
 from starlette.responses import JSONResponse
-
-from ..dependencies import templates
 
 
 class TinyPKIErrorReason(Enum):
@@ -16,11 +13,10 @@ class TinyPKIErrorReason(Enum):
     REVOKE_ALREADY_REVOKED = "The certificate is already revoked."
     REVOKE_REQ_STALLED = "The certificate revocation was successfully requested, although it doesn't appear in Step CA's database. This might be a bug."
     REVOKE_GENERIC_ERR = "Generic error when trying to revoke."
-    REVOKE_MISMATCHED_SERIAL = "Mismatched serial_no between the path parameter and POST data."
     INVITATION_ALREADY_CREATED = "The requested invitation was already created."
     PROVISIONER_FAILED_LOGIN = "Failed to obtain JWK provisioner using the provided details."
     PROVISIONER_ALREADY_EXISTS = "This provisioner is already registered."
-    NO_BLUEPRINTS_DEFINED = "This feature requires at least one blueprint to be defined."
+    BLUEPRINT_ALREADY_EXISTS = "A blueprint with this name already exists."
     UNABLE_TO_DELETE_RESOURCE_HAS_DEPENDENCIES = "Unable to delete. Other resources depend on that resource."
     CLIENT_CERT_INVALID = "The presented client certificate is malformed or doesn't allow client authentication."
     CLIENT_CERT_UNKNOWN = "The presented client certificate was not issued by this Step CA."
@@ -29,6 +25,7 @@ class TinyPKIErrorReason(Enum):
     CLIENT_CERT_FOREIGN_PROVISIONER = "The presented client certificate was not issued through a provisioner registered in TinyPKI."
     AUTH_NO_CLIENT_CERT = "A client certificate is required to use TinyPKI, but none was presented."
     AUTH_NOT_ADMIN = "The presented client certificate doesn't belong to a TinyPKI administrator."
+    CROSS_SITE_REQUEST = "The request was refused because it comes from another website."
     LAST_ADMIN = "The last administrator can't be removed."
     NAME_RESERVED = "The requested name is reserved (an administrator of Step CA or TinyPKI's own identity)."
     NAME_IS_ADMIN = "The requested name belongs to a TinyPKI administrator. Create an administrator invitation instead."
@@ -57,30 +54,16 @@ class InvalidCSR(RuntimeError):
 
 
 class TinyPKIError(RuntimeError):
-    template = "error.html"
-    admin_template = "admin_error.html"
-
     def __init__(self, status_code: int, reason: TinyPKIErrorReason):
         super().__init__(reason.value)
         self.status_code = status_code
         self.message = reason.value
         self.reason = reason
 
-    def serialize(self, request: Request):
-        if request.state.render_html_exceptions:
-            if request.state.display_admin_ui:
-                template = self.admin_template
-            else:
-                template = self.template
-
-            return templates.TemplateResponse(template, {
-                "request": request,
-                "message": f"[{self.reason.name}]: {self.message}"
-            })
-        else:
-            return JSONResponse({
-                "error": {
-                    "code": self.reason.name,
-                    "message": self.message
-                }
-            }, status_code=self.status_code)
+    def to_response(self) -> JSONResponse:
+        return JSONResponse({
+            "error": {
+                "code": self.reason.name,
+                "message": self.message
+            }
+        }, status_code=self.status_code)

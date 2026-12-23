@@ -1,0 +1,49 @@
+# Static file server of the frontend image. TLS, client certificates and the API are handled by the reverse proxy in
+# front of it (see compose.yml).
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:8080 {
+	root * /srv
+	encode zstd gzip
+
+	header {
+		# 'unsafe-inline' for styles only: Ant Design injects <style> elements at runtime
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+		Cross-Origin-Opener-Policy same-origin
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		-Server
+	}
+
+	handle /healthz {
+		respond "ok"
+	}
+
+	# file names contain a hash of the content
+	handle /assets/* {
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	handle /vendor/* {
+		header Cache-Control "public, max-age=86400"
+		file_server
+	}
+
+	# API paths that reach this server mean a misconfigured reverse proxy; don't answer them with the page
+	@api path /api/* /public/* /openapi.json
+	handle @api {
+		respond "This path must be routed to the TinyPKI backend." 404
+	}
+
+	handle {
+		header Cache-Control no-cache
+		try_files {path} /index.html
+		file_server
+	}
+}

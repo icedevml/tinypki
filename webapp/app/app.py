@@ -7,23 +7,19 @@ from asgi_correlation_id import CorrelationIdMiddleware
 from cryptography.hazmat.primitives._serialization import Encoding
 from cryptography.x509 import load_pem_x509_certificate
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
-from fastapi.staticfiles import StaticFiles
-from starlette.middleware.sessions import SessionMiddleware
-from starlette.responses import JSONResponse, RedirectResponse
-from starlette_wtf import CSRFProtectMiddleware
+from starlette.responses import JSONResponse
 
 from .middleware import StructLogMiddleware, app_logger
 from .custom_logger import setup_logging
 from .config import PROXY_AUTH_TOKEN, LOG_JSON_FORMAT, LOG_LEVEL
-from .config import SESSION_MIDDLEWARE_KEY, CSRF_PROTECT_MIDDLEWARE_KEY, UNSAFE_OVERRIDE_CLIENT_CN, TINYPKI_CA_BUNDLE_DIR
-from .dependencies import templates
+from .config import UNSAFE_OVERRIDE_CLIENT_CN, TINYPKI_CA_BUNDLE_DIR
 from .indexer import indexer
 from .internal.client_auth import authenticate_client_cert
+from .internal.cross_site import is_cross_site
 from .stepapi.ca_fingerprint import write_ca_bundle
 from .internal.exc import TinyPKIError, TinyPKIErrorReason
-from .routers import public_api_proxy, public_api_redeem, api_x509, ui_invitations, ui_provisioners, ui_x509, \
-    public_ui_redeem, ui_blueprints, api_blueprints, api_invitations, api_admins, ui_admins
+from .routers import public_api_proxy, public_api_redeem, api_x509, api_blueprints, api_invitations, api_admins, \
+    api_provisioners, api_session
 
 
 setup_logging(json_logs=LOG_JSON_FORMAT, log_level=LOG_LEVEL)
@@ -60,7 +56,7 @@ async def app_lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="TinyPKI",
-    description="Live index of all X.509 Certificates in Step CA queryable via GUI and API, easy human onboarding with in-browser CSR generation.",
+    description="Live index of all X.509 Certificates in Step CA queryable via API, easy human onboarding with in-browser CSR generation.",
     version="0.2.0",
     docs_url="/public/docs",
     lifespan=app_lifespan,
@@ -70,8 +66,8 @@ app.add_middleware(CorrelationIdMiddleware)
 
 
 @app.exception_handler(TinyPKIError)
-async def tinypkierror_exception_handler(request: Request, exc: TinyPKIError):
-    return exc.serialize(request)
+async def tinypkierror_exception_handler(_request: Request, exc: TinyPKIError):
+    return exc.to_response()
 
 
 def decode_forwarded_client_cert(x_client_cert: str | None) -> bytes | None:
@@ -95,27 +91,11 @@ def decode_forwarded_client_cert(x_client_cert: str | None) -> bytes | None:
 
 
 @app.middleware("http")
-async def annotate_request_state(request: Request, call_next):
-    request.state.render_html_exceptions = True
-    request.state.display_admin_ui = False
-
-    if not request.url.path.startswith("/public/") and request.state.auth_client_cert:
-        request.state.display_admin_ui = True
-
-    if request.url.path.startswith("/public/api/"):
-        request.state.render_html_exceptions = False
-    elif request.url.path.startswith("/api/"):
-        request.state.render_html_exceptions = False
-
-    return await call_next(request)
-
-
-@app.middleware("http")
 async def check_client_cert(request: Request, call_next):
     request.state.is_debug = False
     request.state.auth_client_cert = None
 
-    if request.url.path.startswith("/public/") or request.url.path == "/code":
+    if request.url.path.startswith("/public/"):
         return await call_next(request)
 
     try:
@@ -138,16 +118,14 @@ async def check_client_cert(request: Request, call_next):
     except TinyPKIError as e:
         app_logger.info("Client certificate rejected", reason=e.reason.name)
 
-        if request.url.path.startswith("/api/"):
-            return JSONResponse({"error": {"code": e.reason.name, "message": e.message}}, status_code=e.status_code)
-
-        return templates.TemplateResponse(
-            "error.html",
-            {"request": request, "message": e.message},
-            status_code=e.status_code
-        )
+        return e.to_response()
 
     app_logger.info("Client authenticated", client=request.state.auth_client_cert)
+
+    if is_cross_site(request):
+        app_logger.warning("Cross-site request refused", origin=request.headers.get("origin"))
+        return TinyPKIError(403, TinyPKIErrorReason.CROSS_SITE_REQUEST).to_response()
+
     return await call_next(request)
 
 
@@ -166,21 +144,6 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 
-templates.env.globals["index_status"] = indexer.status_view
-
-app.mount("/public/static", StaticFiles(directory="app/static"), name="static")
-
-
-@app.get("/", response_class=HTMLResponse, include_in_schema=False)
-async def route_main():
-    return RedirectResponse("/ui/x509/certificates")
-
-
-@app.get("/ui", response_class=HTMLResponse, include_in_schema=False)
-def route_ui():
-    return RedirectResponse("/ui/x509/certificates")
-
-
 @app.get("/public/healthz", summary="Health check")
 def route_healthz():
     """
@@ -195,29 +158,14 @@ def route_healthz():
     )
 
 
-# shorthand for /public/ui/redeem
-@app.get("/code", response_class=HTMLResponse, include_in_schema=False)
-def route_code():
-    return RedirectResponse("/public/ui/redeem")
-
-
-app.add_middleware(SessionMiddleware, secret_key=SESSION_MIDDLEWARE_KEY)
-app.add_middleware(CSRFProtectMiddleware, csrf_secret=CSRF_PROTECT_MIDDLEWARE_KEY)
-
 # endpoints starting with /public/ are available without authentication
 app.include_router(public_api_proxy.router)
 app.include_router(public_api_redeem.router)
-app.include_router(public_ui_redeem.router)
 
 # API for authenticated users
 app.include_router(api_x509.router)
 app.include_router(api_blueprints.router)
 app.include_router(api_invitations.router)
 app.include_router(api_admins.router)
-
-# UI for authenticated users
-app.include_router(ui_blueprints.router)
-app.include_router(ui_invitations.router)
-app.include_router(ui_provisioners.router)
-app.include_router(ui_x509.router)
-app.include_router(ui_admins.router)
+app.include_router(api_provisioners.router)
+app.include_router(api_session.router)

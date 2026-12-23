@@ -1,5 +1,6 @@
 import math
 import traceback
+from datetime import datetime
 from enum import Enum
 from typing import Optional, List
 
@@ -22,12 +23,46 @@ router = APIRouter()
 class PaginationInfo(BaseModel):
     page_no: int = Field(examples=[1])
     page_count: int = Field(examples=[1])
-    cursor: str = Field(examples=["2026-02-26T14:44:10.454905"])
+    page_size: int = Field(examples=[100])
+    cursor: Optional[str] = Field(examples=["2026-02-26T14:44:10.454905"], description="null when nothing was found")
+
+
+class RevocationOut(BaseModel):
+    provisioner_id: str
+    reason_code: int = Field(examples=[1])
+    reason: str = Field(examples=["keyCompromise"])
+    revoked_at: datetime
+    expires_at: datetime
+    token_id: str
+    mtls: bool
+    acme: bool
+
+    model_config = {"from_attributes": True}
+
+
+class CertificateOut(BaseModel):
+    serial_no: str = Field(examples=["126642438540059140742215468660770163299"])
+    subject_name: Optional[str] = Field(examples=["CN=janusz@example.com"])
+    subject_alt_names: Optional[List[str]] = Field(examples=[["email:janusz@example.com"]])
+    key_usage: Optional[List[str]] = Field(examples=[["digitalSignature"]])
+    ext_key_usage: Optional[List[str]] = Field(examples=[["serverAuth", "clientAuth"]])
+    issuer_name: str = Field(examples=["CN=Smallstep Intermediate CA,O=Smallstep"])
+    fingerprint_sha256: str = Field(examples=["e394e938cd6d6ba2a88eb680fafccc364381c143e90e1d7ba2b8ef713d9937a5"])
+    time_not_before: datetime = Field(examples=["2026-02-26T14:43:14"])
+    time_not_after: datetime = Field(examples=["2026-02-27T14:43:14"])
+    cert_pem: str
+    provisioner_id: Optional[str]
+    provisioner_name: Optional[str] = Field(examples=["tinypki"])
+    provisioner_type: Optional[str] = Field(examples=["JWK"])
+    issuance_data: Optional[dict] = Field(description="Data recorded by Step CA when the certificate was issued")
+    revocation: Optional[RevocationOut] = Field(description="null when the certificate isn't revoked")
+
+    model_config = {"from_attributes": True}
 
 
 class CertificateListResult(BaseModel):
     count: int = Field(examples=[1])
-    data: List[Certificate]
+    data: List[CertificateOut]
 
 
 class CertificateListResponse(BaseModel):
@@ -49,7 +84,7 @@ def route_api_list_x509_certificates(
             description="Filter query (part of subject, part of subject alternative name, "
                         "full serial number or full sha256 fingerprint)"
         ),
-        page_no: Optional[int] = Query(1, description="Page number (indexed from 1)"),
+        page_no: int = Query(1, ge=1, description="Page number (indexed from 1)"),
         cursor: Optional[str] = Query(
             None,
             description="ISO date string; only certificates with \"not before\" date on or before this date are returned. "
@@ -71,6 +106,7 @@ def route_api_list_x509_certificates(
         "pages": PaginationInfo(**{
             "page_no": page_no,
             "page_count": math.ceil(count_certificates / CERTS_PER_PAGE),
+            "page_size": CERTS_PER_PAGE,
             "cursor": cursor
         }),
         "result": CertificateListResult(**{
@@ -78,6 +114,20 @@ def route_api_list_x509_certificates(
             "data": certificates,
         })
     })
+
+
+@router.get(
+    "/api/x509/certs/{serial_no}",
+    summary="Get an indexed X.509 certificate",
+    responses={404: {"description": "Certificate not found"}}
+)
+def route_api_get_x509_certificate(serial_no: str, session: Session = Depends(get_session)) -> CertificateOut:
+    cert = session.get(Certificate, serial_no)
+
+    if not cert:
+        raise TinyPKIError(404, TinyPKIErrorReason.OBJECT_NOT_FOUND)
+
+    return cert
 
 
 class RevocationReasonKey(str, Enum):

@@ -17,6 +17,28 @@ The database password is in the `secrets` volume (`db/tinypki_password`). Publis
 If Step CA keeps on throwing "401 Unauthorized" you may need to adjust `STEPCA_INIT_DNS_NAMES` (before the CA is
 initialized) to cover the exact hostname/IP that TinyPKI is using to connect to Step CA.
 
+Start it with `python3 -m main` in `webapp/`; it serves the API on port 8080.
+
+## Frontend
+
+The web panel in `frontend/` is a React application (TypeScript, Vite, [Ant Design](https://ant.design)). It needs
+Node.js 24:
+
+```
+cd frontend
+npm ci
+npm run dev      # http://localhost:5173, forwards API requests to the webapp on port 8080
+npm test
+npm run build    # type check and production build into dist/
+```
+
+With `UNSAFE_OVERRIDE_CLIENT_CN` set in the webapp, no client certificate is needed. The API is described in
+`/public/docs`; `src/api/types.ts` mirrors its models.
+
+Browsers send the client certificate with every request, so the API refuses state-changing requests coming from other
+websites (`webapp/app/internal/cross_site.py`). The panel and the API must therefore share an origin; the development
+server's proxy takes care of that.
+
 ## End-to-end tests
 
 `tests/e2e/e2e.py` starts the bundle and the attach mode in their own compose projects (ports 19000-19445) and

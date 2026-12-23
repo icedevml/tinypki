@@ -44,10 +44,12 @@ async def create_invitation(
         *,
         grants_admin: bool = False,
         created_by: Optional[str] = None,
+        invitation_validity_days: Optional[int] = None,
 ) -> tuple[TinyInvitation, str]:
     """
     Returns (invitation_obj, plaintext_redeem_code). With grants_admin=True the invitation's identity (its CN,
-    or else the first DNS/e-mail SAN) is registered as a panel administrator.
+    or else the first DNS/e-mail SAN) is registered as a panel administrator. The blueprint's invitation validity
+    is used unless invitation_validity_days is given.
     """
     identities = await check_invitation_names(session, cn, sans, grants_admin)
 
@@ -55,7 +57,7 @@ async def create_invitation(
     redeem_code_hash = hash_redeem_code(redeem_code)
 
     expires_at = datetime.datetime.now(datetime.timezone.utc) \
-                 + datetime.timedelta(days=blueprint.invitation_validity_days)
+                 + datetime.timedelta(days=invitation_validity_days or blueprint.invitation_validity_days)
 
     provisioner = await get_provisioner_record(blueprint.provisioner_name)
     if not provisioner:
@@ -68,7 +70,7 @@ async def create_invitation(
 
     obj = TinyInvitation(
         blueprint_name=blueprint.name,
-        submit_nonce=make_submit_nonce(),  # generated internally — no form needed
+        submit_nonce=make_submit_nonce(),
         redeem_code_hash=redeem_code_hash,
         subject_common_name=cn,
         subject_alt_names=sans,
