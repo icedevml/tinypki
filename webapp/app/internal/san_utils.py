@@ -20,7 +20,37 @@ def map_san(san: str) -> x509.GeneralName:
     raise ValueError("No such Subject Alternative Name prefix is supported: " + their_prefix)
 
 
-def unmap_sans(cert: x509.Certificate | x509.CertificateSigningRequest) -> list[str]:
+def canonical_san(san: str) -> str:
+    """The form in which unmap_sans() gives the same SAN, e.g. ip:2001:DB8::1 -> ip:2001:db8::1."""
+    prefix, _, value = san.partition(":")
+
+    if prefix == "ip":
+        try:
+            return f"ip:{ipaddress.ip_address(value.strip())}"
+        except ValueError:
+            pass
+
+    return san
+
+
+def _describe_other(general_name: x509.GeneralName) -> str:
+    if isinstance(general_name, x509.OtherName):
+        return f"othername:{general_name.type_id.dotted_string}"
+
+    if isinstance(general_name, x509.DirectoryName):
+        return f"dirname:{general_name.value.rfc4514_string()}"
+
+    if isinstance(general_name, x509.RegisteredID):
+        return f"rid:{general_name.value.dotted_string}"
+
+    return f"other:{type(general_name).__name__}"
+
+
+def unmap_sans(cert: x509.Certificate | x509.CertificateSigningRequest, *, strict: bool = True) -> list[str]:
+    """
+    SANs in TinyPKI's type:value notation. Types that TinyPKI doesn't issue (otherName, directoryName, ...) are
+    refused, or with strict=False only described (othername:<oid>, dirname:<name>, rid:<oid>).
+    """
     try:
         san_ext = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
     except x509.ExtensionNotFound:
@@ -34,7 +64,10 @@ def unmap_sans(cert: x509.Certificate | x509.CertificateSigningRequest) -> list[
                 out.append(f"{prefix}:{general_name.value}")
                 break
         else:
-            raise ValueError(f"Unsupported Subject Alternative Name type: "
-                             f"{type(general_name).__name__}: {general_name}")
+            if strict:
+                raise ValueError(f"Unsupported Subject Alternative Name type: "
+                                 f"{type(general_name).__name__}: {general_name}")
+
+            out.append(_describe_other(general_name))
 
     return out

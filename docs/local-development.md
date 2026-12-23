@@ -19,6 +19,18 @@ initialized) to cover the exact hostname/IP that TinyPKI is using to connect to 
 
 Start it with `python3 -m main` in `webapp/`; it serves the API on port 8080.
 
+The API documentation at `/public/docs` needs Swagger UI's files, which only the image contains (nothing is loaded
+from other hosts). To have them in a local checkout too (the version is pinned in `webapp/swagger-ui`):
+
+```
+cd webapp/swagger-ui
+npm ci --ignore-scripts
+cp node_modules/swagger-ui-dist/swagger-ui-bundle.js node_modules/swagger-ui-dist/swagger-ui.css ../app/docs_assets/
+```
+
+Requests other than `/public/...` must carry the reverse proxy's header (`X-TinyPKI-Proxy: <token> <certificate>`,
+see `webapp/app/internal/proxy.py`), unless `UNSAFE_OVERRIDE_CLIENT_CN` is set.
+
 ## Frontend
 
 The web panel in `frontend/` is a React application (TypeScript, Vite, [Ant Design](https://ant.design)). It needs

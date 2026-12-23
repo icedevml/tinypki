@@ -137,8 +137,11 @@ async def api_create_invitation(
         case SubjectMode.DEFAULT:
             if not body.req_default:
                 raise HTTPException(422, "req_default is required for DEFAULT subject_mode")
-            cn = body.req_default.subject_common_name
+            cn = body.req_default.subject_common_name.strip() or None
             sans = body.req_default.subject_alt_names
+
+            if not cn and not sans:
+                raise HTTPException(422, "A Common Name or at least one subject alternative name is required")
 
         case _:
             raise HTTPException(500, "Unsupported subject_mode")
@@ -150,7 +153,7 @@ async def api_create_invitation(
             invitation_validity_days=body.invitation_validity_days,
         )
     except TinyPKIError as e:
-        raise HTTPException(status_code=e.status_code, detail=e.reason.value)
+        raise HTTPException(status_code=e.status_code, detail=e.message)
 
     return InvitationCreateResponse(
         id=invitation.id,

@@ -1,3 +1,6 @@
 /.env
 /build
 /tinypki.egg-info
+/app/docs_assets/swagger-ui*
+/app/docs_assets/LICENSE
+/swagger-ui/node_modules/

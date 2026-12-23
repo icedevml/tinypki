@@ -1,11 +1,12 @@
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import func
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select, or_, and_
 
+from .exc import TinyPKIError, TinyPKIErrorReason
 from ..config import CERTS_PER_PAGE
 from ..dbmodels.index import Certificate as X509Certificate
 
@@ -52,7 +53,15 @@ def build_list_certificates_query(*, page_no: Optional[int], search: Optional[st
         query = select(X509Certificate).options(selectinload(X509Certificate.revocation))
 
     if cutoff:
-        cond_start_id = X509Certificate.time_not_before <= datetime.fromisoformat(cutoff)
+        try:
+            cutoff_time = datetime.fromisoformat(cutoff)
+        except ValueError:
+            raise TinyPKIError(422, TinyPKIErrorReason.INVALID_REQUEST, "cursor: expected an ISO date and time.")
+
+        if cutoff_time.tzinfo:
+            cutoff_time = cutoff_time.astimezone(timezone.utc).replace(tzinfo=None)
+
+        cond_start_id = X509Certificate.time_not_before <= cutoff_time
     else:
         cond_start_id = True
 

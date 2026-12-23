@@ -113,9 +113,12 @@ def derive_token(purpose: str) -> str:
     return secrets_util.derive_token(TINYPKI_SECRET, purpose)
 
 
-# Shared secret the reverse proxy sends in X-Proxy-Auth; derived from the master secret unless set explicitly
-# (print the derived value with `python -m app.cli proxy-token`)
+# Shared secret the reverse proxy sends in X-TinyPKI-Proxy, followed by the client certificate (internal/proxy.py);
+# derived from the master secret unless set explicitly (print it with `python -m app.cli proxy-token`)
 PROXY_AUTH_TOKEN = get_env_var("PROXY_AUTH_TOKEN") or derive_token(secrets_util.PROXY_AUTH_PURPOSE)
+
+if len(PROXY_AUTH_TOKEN) < 16 or any(c.isspace() for c in PROXY_AUTH_TOKEN):
+    raise ConfigError("PROXY_AUTH_TOKEN must be at least 16 characters long and can't contain whitespace.")
 
 # --- databases ---
 
@@ -154,6 +157,10 @@ CERTS_PER_PAGE = int(get_env_var("CERTS_PER_PAGE", "100"))
 
 # How long (in seconds) responses of Step CA's public endpoints (CRL, roots, provisioners) are cached
 PUBLIC_PROXY_CACHE_INTERVAL = int(get_env_var("PUBLIC_PROXY_CACHE_INTERVAL", "10"))
+
+# How many requests per minute one address may send to the invitation redeeming endpoints (/public/api/redeem/*);
+# 0 disables the limit
+TINYPKI_REDEEM_RATE_LIMIT = int(get_env_var("TINYPKI_REDEEM_RATE_LIMIT", "30"))
 
 # How often (in seconds) the indexer checks Step CA's database for new rows
 TINYPKI_INDEX_INTERVAL = float(get_env_var("TINYPKI_INDEX_INTERVAL", "2"))

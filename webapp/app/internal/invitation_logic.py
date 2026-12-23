@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError, NoResultFound
 from sqlmodel import Session, delete, and_, or_
 
 from ..dbmodels.tinypki import TinyInvitation, TinyBlueprint, InvitationStatus
-from ..internal.admins import invitation_identities, find_admin, add_admin
+from ..internal.admins import admin_certificates, invitation_identities, find_admin, add_admin
 from ..internal.reserved_names import is_reserved
 from ..internal.duration import parse_go_duration
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
@@ -52,6 +52,17 @@ async def create_invitation(
     is used unless invitation_validity_days is given.
     """
     identities = await check_invitation_names(session, cn, sans, grants_admin)
+
+    if grants_admin and not find_admin(session, identities[:1]):
+        # Certificates are administrators by their name alone. Ones issued before the name became an administrator's
+        # (to someone else, or to an administrator removed since) must not turn into administrator certificates.
+        now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+
+        if existing := admin_certificates(session, identities[0], now):
+            raise TinyPKIError(
+                409, TinyPKIErrorReason.ADMIN_NAME_HAS_CERTIFICATES,
+                f"{TinyPKIErrorReason.ADMIN_NAME_HAS_CERTIFICATES.value} "
+                f"Serial numbers: {', '.join(c.serial_no for c in existing[:5])}{', ...' if len(existing) > 5 else ''}")
 
     redeem_code = make_redeem_code()
     redeem_code_hash = hash_redeem_code(redeem_code)

@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import update
 from sqlmodel import Session
 
+from ..config import TINYPKI_REDEEM_RATE_LIMIT
 from ..dbmodels.tinypki import TinyInvitation, KeygenFlow, InvitationStatus
 from ..dependencies import get_session
 from ..indexer import indexer
@@ -19,13 +20,15 @@ from ..internal.duration import days_to_go_duration
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.invitation_logic import check_invitation_names
 from ..internal.key_spec import KeySpec
+from ..internal.rate_limit import RateLimit
 from ..internal.redeem_helpers import make_pkcs12_password
 from ..internal.redeem_logic import lock_invitation, decrypt_invitation_jwk_provisioner, \
     create_api_redeem_token, find_invitation, do_redeem_code
 from ..middleware import app_logger
 from ..stepapi.sign import sign_cert, CSR
 
-router = APIRouter()
+# every step of redeeming; the codes are too long to guess, the limit keeps the load of trying down
+router = APIRouter(dependencies=[Depends(RateLimit(TINYPKI_REDEEM_RATE_LIMIT))])
 
 
 class RedeemInitRequestData(BaseModel):

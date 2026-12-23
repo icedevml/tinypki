@@ -78,8 +78,8 @@ export default function Admins() {
                     }}
                 >
                     <Typography.Paragraph>
-                        Their certificates stop working for this panel immediately, but aren't revoked. Revoke them
-                        separately if needed.
+                        Their valid certificates are revoked, so they stop working everywhere, not only in this
+                        panel.
                     </Typography.Paragraph>
                 </ConfirmModal>
             )}

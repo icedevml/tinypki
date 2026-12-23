@@ -19,6 +19,7 @@ Attach: an "existing" Step CA with PostgreSQL in its own network, database grant
 started with compose.attach.yml, existing certificates indexed, bootstrap, sign-in through Caddy, doctor --deep.
 """
 import argparse
+import base64
 import json
 import os
 import re
@@ -253,7 +254,42 @@ def test_bundle(args, workdir: str) -> None:
             script = re.search(r'src="(/assets/[^"]+[.]js)"', content.decode()).group(1)
             check(https.request("GET", script)[0] == 200, f"{script} must be served")
             check(https.request("GET", "/assets/missing.js")[0] == 404, "missing assets must not fall back to the page")
-            check(https.request("GET", "/public/docs")[0] == 200, "API documentation")
+            # the API documentation comes with the image and loads nothing from other hosts
+            status, content, headers = https.request("GET", "/public/docs")
+            check(status == 200 and not re.search(rb"(https?:)?//[a-z]", content), f"docs: {status} {content[:300]!r}")
+            check("script-src 'self'" in headers.get("Content-Security-Policy", ""), "docs: no CSP")
+            for asset in re.findall(r'(?:src|href)="(/public/docs/[^"]+)"', content.decode()):
+                check(https.request("GET", asset)[0] == 200, f"{asset} must be served")
+            for path in ("/", "/public/healthz", "/public/docs"):
+                hsts = https.request("GET", path)[2].get("Strict-Transport-Security", "")
+                check("max-age=31536000" in hsts, f"{path}: no HSTS ({hsts!r})")
+
+        with step("bundle: the webapp only believes the reverse proxy"):
+            token = dc("exec", "-T", "webapp", "python", "-m", "app.cli", "proxy-token").stdout.strip()
+            pem = "".join(open(adm[0]).read().partition("-----END CERTIFICATE-----")[:2])
+            der = base64.b64encode(ssl.PEM_cert_to_DER_cert(pem)).decode()
+            probe = ("import http.client, json, sys\n"
+                     "for host, headers in json.loads(sys.argv[1]):\n"
+                     "    c = http.client.HTTPConnection('127.0.0.1', 8080)\n"
+                     "    c.putrequest('GET', '/api/admins', skip_host=True)\n"
+                     "    c.putheader('Host', host)\n"
+                     "    for k, v in headers.items(): c.putheader(k, v)\n"
+                     "    c.endheaders()\n"
+                     "    r = c.getresponse()\n"
+                     "    print(r.status, json.loads(r.read())['error']['code'] if r.status != 200 else 'OK')\n")
+            cases = [
+                # a Host header that makes the URL look like a public one
+                ("x/public/", {}, "401 PROXY_AUTH_INVALID"),
+                (HOST, {}, "401 PROXY_AUTH_INVALID"),
+                (HOST, {"X-TinyPKI-Proxy": f"wrong {der}"}, "401 PROXY_AUTH_INVALID"),
+                # a certificate from anywhere but the proxy's own header
+                (HOST, {"X-Proxy-Auth": token, "X-Client-Cert": der}, "401 PROXY_AUTH_INVALID"),
+                (HOST, {"X-TinyPKI-Proxy": token, "X-Client-Cert": der}, "401 AUTH_NO_CLIENT_CERT"),
+                (HOST, {"X-TinyPKI-Proxy": f"{token} {der}"}, "200 OK"),
+            ]
+            out = dc("exec", "-T", "webapp", "python3", "-c", probe,
+                     json.dumps([c[:2] for c in cases])).stdout.strip().splitlines()
+            check(out == [c[2] for c in cases], f"direct requests to the webapp: {out}")
             # the backend itself has no pages
             probe = ("import urllib.request, urllib.error\n"
                      "for p in ('/public/ui/redeem', '/public/static/css/dashboard.css'):\n"
@@ -392,7 +428,16 @@ def test_bundle(args, workdir: str) -> None:
                 "subject_mode": "DEFAULT", "invitation_validity_days": 1,
                 "req_default": {"subject_common_name": "fixed-name", "subject_alt_names": ["dns:fixed.e2e.lan"]},
             })["redeem_code"]
-            fixed = redeem_client_side(https, workdir, code, "fixed", "/CN=fixed-name/O=Mine/L=Here", "DNS:fixed.e2e.lan")
+            # whoever redeems an invitation doesn't choose anything in the subject: such a CSR is refused
+            _, csr = new_csr(workdir, "greedy", "/CN=fixed-name/O=Mine/L=Here", "DNS:fixed.e2e.lan")
+            init = https.json("POST", "/public/api/redeem/init", body={"redeem_code": code})
+            https.json("POST", "/public/api/redeem/client-side", expect=500,
+                       body={"token": init["token"], "csr": open(csr).read()})
+            code = https.json("POST", "/api/invitations/default", cert=adm, body={
+                "subject_mode": "DEFAULT", "invitation_validity_days": 1,
+                "req_default": {"subject_common_name": "fixed-name", "subject_alt_names": ["dns:fixed.e2e.lan"]},
+            })["redeem_code"]
+            fixed = redeem_client_side(https, workdir, code, "fixed", "/CN=fixed-name", "DNS:fixed.e2e.lan")
             subject = openssl("x509", "-in", fixed[0], "-noout", "-subject", "-nameopt", "RFC2253").strip()
             check(subject == "subject=CN=fixed-name,O=Fixed", f"fixed subject: {subject}")
             restored = ca("PUT", own_path, **keep, x509_simple={"crl_url": crl_url})
@@ -517,6 +562,25 @@ def test_bundle(args, workdir: str) -> None:
             check(status == 401 and b"CLIENT_CERT_REVOKED" in content, f"revoked: {status} {content[:200]!r}")
             check(https.request("GET", "/api/admins", cert=adm)[0] == 200, "first admin must still work")
 
+        with step("bundle: administrators are their certificates' names"):
+            # alice has a certificate already, which must not become an administrator's
+            status, content, _ = https.request("POST", "/api/invitations/default", cert=adm, body={
+                "subject_mode": "DEFAULT", "grants_admin": True,
+                "req_default": {"subject_common_name": "alice", "subject_alt_names": []}})
+            check(status == 409 and b"Revoke them first" in content, f"alice as admin: {status} {content[:300]!r}")
+            bob_invitation = {"subject_mode": "DEFAULT", "grants_admin": True,
+                              "req_default": {"subject_common_name": "bob", "subject_alt_names": ["dns:bob"]}}
+            inv = https.json("POST", "/api/invitations/default", cert=adm, body=bob_invitation)
+            bob = redeem_client_side(https, workdir, inv["redeem_code"], "bob", "/CN=bob", "DNS:bob")
+            check(https.request("GET", "/api/admins", cert=bob)[0] == 200, "bob must be an administrator")
+            https.json("DELETE", "/api/admins/bob", cert=adm, expect=204)
+            status, content, _ = https.request("GET", "/api/admins", cert=bob)
+            check(status == 401 and b"CLIENT_CERT_REVOKED" in content, f"removed admin: {status} {content[:200]!r}")
+            # inviting the name again doesn't bring the old certificate back
+            https.json("POST", "/api/invitations/default", cert=adm, body=bob_invitation)
+            check(https.request("GET", "/api/admins", cert=bob)[0] == 401, "bob's old certificate must stay revoked")
+            https.json("DELETE", "/api/admins/bob", cert=adm, expect=204)
+
         with step("bundle: CRL over plain HTTP, verified with openssl"):
             status, crl_der, headers = http.request("GET", "/public/api/crl")
             check(status == 200, f"CRL: HTTP {status}")
@@ -560,6 +624,12 @@ def test_bundle(args, workdir: str) -> None:
             check(status == 401, f"revoked certificate after restore: {status}")
             invitations = https.json("GET", "/api/invitations", cert=adm)["invitations"]
             check(any(i["subject_common_name"] == "alice" for i in invitations), "invitations after restore")
+
+        with step("bundle: redeeming is rate limited"):
+            statuses = [https.request("POST", "/public/api/redeem/init", body={"redeem_code": "AAAA-AAAA-AAAA-AAAA-AAAA"})[0]
+                        for _ in range(40)]
+            check(statuses[0] == 403 and statuses[-1] == 429 and set(statuses) == {403, 429}, f"rate limit: {statuses}")
+            check(https.request("GET", "/public/healthz")[0] == 200, "other endpoints aren't limited")
     except Exception:
         if not args.keep:
             log(dc.logs("bootstrap")[-3000:])

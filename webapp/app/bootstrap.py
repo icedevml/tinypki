@@ -32,6 +32,7 @@ from .config import (STEPCA_URL, TINYPKI_STEP_ADMIN_SUBJECT, TINYPKI_PUBLIC_URL,
                      LOG_NAME)
 from .dbmodels.tinypki import TinyBlueprint, KeygenFlow, SubjectMode
 from .dependencies import engine
+from .internal.exc import TinyPKIError
 from .internal.invitation_logic import create_invitation
 from .internal.provisioner_store import save_provisioner, load_provisioner
 from .internal.settings import get_setting, set_setting, SETTING_BOOTSTRAP
@@ -276,7 +277,10 @@ async def create_admin_invitation(identity: str, created_by: Optional[str] = Non
 
 
 async def _create_first_admin_invitation(first_admin: str, result: BootstrapResult) -> None:
-    result.admin_invitation = await create_admin_invitation(first_admin)
+    try:
+        result.admin_invitation = await create_admin_invitation(first_admin)
+    except TinyPKIError as e:
+        raise BootstrapError(f"Unable to invite the first administrator '{first_admin}': {e.message}")
     result.actions.append(f"Created invitation for the first administrator (CN={first_admin})")
 
 

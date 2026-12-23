@@ -25,7 +25,8 @@ def validate_subject_alt_name(san: str) -> str:
             raise ValueError(f"invalid DNS name '{value}'")
     elif prefix == "ip":
         try:
-            ipaddress.ip_address(value)
+            # the form certificates and CSRs are compared in
+            value = str(ipaddress.ip_address(value))
         except ValueError:
             raise ValueError(f"invalid IP address '{value}'")
     elif prefix == "email":

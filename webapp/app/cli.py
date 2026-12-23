@@ -83,9 +83,12 @@ def _setup_logging() -> None:
 
 
 def cmd_gen_secrets(args) -> int:
-    from .secrets_util import generate_secrets
+    from .secrets_util import generate_secrets, give_to_tinypki
 
     created = generate_secrets(args.directory, attach=args.attach)
+
+    for directory in args.writable_dir:
+        give_to_tinypki(directory)
 
     if created:
         print(f"Generated secrets in {args.directory}: {', '.join(created)}")
@@ -176,6 +179,8 @@ def main(argv=None) -> int:
     p.add_argument("directory", help="Directory to write the secrets to, e.g. /secrets")
     p.add_argument("--attach", action="store_true",
                    help="Only TinyPKI's own secrets (Step CA and the databases are managed elsewhere)")
+    p.add_argument("--writable-dir", action="append", default=[], metavar="DIR",
+                   help="Also make this directory writable for the webapp's user (the volume shared with the proxy)")
     p.set_defaults(func=cmd_gen_secrets)
 
     p = sub.add_parser("doctor", help="Check the configuration and connections, and say what to fix")
@@ -183,7 +188,7 @@ def main(argv=None) -> int:
                    help="Also authenticate to Step CA's admin API as TinyPKI (issues a short-lived certificate)")
     p.set_defaults(func=cmd_doctor)
 
-    p = sub.add_parser("proxy-token", help="Print the X-Proxy-Auth token for an external reverse proxy")
+    p = sub.add_parser("proxy-token", help="Print the token of the X-TinyPKI-Proxy header for an external reverse proxy")
     p.set_defaults(func=cmd_proxy_token)
 
     p = sub.add_parser("admin-link", help="Create an administrator invitation (e.g. to regain access)")

@@ -33,9 +33,12 @@ services:
   # generates missing secrets, one directory per service; never replaces existing ones
   secrets:
     image: *tinypki-image
-    command: ["python3", "-m", "app.cli", "gen-secrets", "/secrets"]
+    # as root: the secrets are given to the users the services run as
+    user: "0"
+    command: ["python3", "-m", "app.cli", "gen-secrets", "/secrets", "--writable-dir", "/run/tinypki/ca"]
     volumes:
       - secrets:/secrets
+      - cabundle:/run/tinypki/ca
 
   db:
     image: postgres:19.0-alpine
@@ -263,11 +266,16 @@ configs:
       }
 
       {$$TINYPKI_HOSTNAME} {
+      	# browsers never use plain HTTP for this host again, and don't offer to ignore certificate errors
+      	header Strict-Transport-Security "max-age=31536000"
       	@backend path /api/* /public/api/* /public/docs /public/docs/* /public/healthz /openapi.json
       	handle @backend {
       		reverse_proxy webapp:8080 {
-      			header_up X-Proxy-Auth {$$PROXY_AUTH_TOKEN}
-      			header_up X-Client-Cert {tls_client_certificate_der_base64}
+      			# the proxy's token and the verified client certificate, in one header (webapp: internal/proxy.py)
+      			header_up X-TinyPKI-Proxy "{$$PROXY_AUTH_TOKEN} {tls_client_certificate_der_base64}"
+      			# headers of earlier versions; TinyPKI doesn't read them any more
+      			header_up -X-Proxy-Auth
+      			header_up -X-Client-Cert
       		}
       	}
       	handle {
@@ -286,6 +294,8 @@ configs:
   backup-script:
     content: |
       set -eu
+      # the backup contains all secrets: nobody else may read it, not even while it's being written
+      umask 077
       stamp=$$(date -u +%Y%m%dT%H%M%SZ)
       work=$$(mktemp -d)
       export PGHOST=db PGUSER=postgres PGPASSWORD="$$(cat /data/secrets/db/postgres_password)"
