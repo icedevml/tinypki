@@ -3,7 +3,7 @@
 Convenience wrapper for [Step CA](https://smallstep.com/docs/step-ca/) to facilitate the usage of mTLS for small businesses and home labs, with significantly
 minimized hassle.
 
-<img width="1919" height="1199" alt="image" src="https://github.com/user-attachments/assets/58bc780a-b0f8-49e0-b365-1d9a74f2c821" />
+<img width="1600" height="914" alt="The certificates page of the TinyPKI panel" src="docs/img/dashboard.png" />
 
 ## Description
 ### Features:
