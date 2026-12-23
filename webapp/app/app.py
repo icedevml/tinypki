@@ -1,27 +1,27 @@
-import base64
 import asyncio
 from contextlib import asynccontextmanager, suppress
-from urllib.parse import unquote
 
 from asgi_correlation_id import CorrelationIdMiddleware
-from cryptography.hazmat.primitives._serialization import Encoding
-from cryptography.x509 import load_pem_x509_certificate
 from fastapi import FastAPI, Request
 from starlette.responses import JSONResponse
 
 from .middleware import StructLogMiddleware, app_logger
 from .custom_logger import setup_logging
-from .config import PROXY_AUTH_TOKEN, LOG_JSON_FORMAT, LOG_LEVEL
+from .config import LOG_JSON_FORMAT, LOG_LEVEL
 from .config import UNSAFE_OVERRIDE_CLIENT_CN, TINYPKI_CA_BUNDLE_DIR
 from .indexer import indexer
 from .internal.client_auth import authenticate_client_cert
 from .internal.cross_site import is_cross_site
+from .internal.proxy import client_address, forwarded_client_cert
 from .internal.server_cert import keep_server_cert, local_hostname, try_ensure_server_cert
 from .stepapi.ca_fingerprint import write_ca_bundle
 from .internal.exc import TinyPKIError, TinyPKIErrorReason
 from .routers import public_api_proxy, public_api_redeem, api_x509, api_blueprints, api_invitations, api_admins, \
-    api_provisioners, api_session, api_step_ca
+    api_provisioners, api_session, api_step_ca, public_docs
 
+
+# browsers must not use plain HTTP for this host again, even if a certificate warning could be clicked through
+HSTS = "max-age=31536000"
 
 setup_logging(json_logs=LOG_JSON_FORMAT, log_level=LOG_LEVEL)
 
@@ -65,11 +65,11 @@ app = FastAPI(
     title="TinyPKI",
     description="Live index of all X.509 Certificates in Step CA queryable via API, easy human onboarding with in-browser CSR generation.",
     version="0.2.0",
-    docs_url="/public/docs",
+    # served by routers/public_docs.py, from files in the image
+    docs_url=None,
+    redoc_url=None,
     lifespan=app_lifespan,
 )
-app.add_middleware(StructLogMiddleware)
-app.add_middleware(CorrelationIdMiddleware)
 
 
 @app.exception_handler(TinyPKIError)
@@ -77,24 +77,9 @@ async def tinypkierror_exception_handler(_request: Request, exc: TinyPKIError):
     return exc.to_response()
 
 
-def decode_forwarded_client_cert(x_client_cert: str | None) -> bytes | None:
-    if not x_client_cert or not x_client_cert.strip():
-        # empty or all-whitespace character
-        return None
-
-    if x_client_cert == "{http.request.tls.client.certificate_der_base64}":
-        # placeholder leftover from Caddy, indicates that there was no client certificate presented
-        return None
-
-    try:
-        if '%' in x_client_cert:
-            # URL Encoded PEM format (nginx)
-            return load_pem_x509_certificate(unquote(x_client_cert).encode('ascii')).public_bytes(Encoding.DER)
-
-        # Base64 DER encoded (Caddy)
-        return base64.b64decode(x_client_cert)
-    except ValueError:
-        raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_INVALID)
+def is_public_path(request: Request) -> bool:
+    # the path as the router sees it; request.url is built from the Host header, which the client controls
+    return request.scope["path"].startswith("/public/")
 
 
 @app.middleware("http")
@@ -102,7 +87,7 @@ async def check_client_cert(request: Request, call_next):
     request.state.is_debug = False
     request.state.auth_client_cert = None
 
-    if request.url.path.startswith("/public/"):
+    if is_public_path(request):
         return await call_next(request)
 
     try:
@@ -111,19 +96,14 @@ async def check_client_cert(request: Request, call_next):
             cn = UNSAFE_OVERRIDE_CLIENT_CN.get("Common Name")
             request.state.auth_client_cert = {"identity": cn, "Common Name": cn, "serial_no": None}
         else:
-            if not PROXY_AUTH_TOKEN or len(PROXY_AUTH_TOKEN) < 16:
-                raise RuntimeError("PROXY_AUTH_TOKEN must be set and must be at least 16 characters long.")
-            elif PROXY_AUTH_TOKEN != request.headers.get("x-proxy-auth"):
-                raise RuntimeError("Incorrect X-Proxy-Auth provided.")
-
-            cert_der = decode_forwarded_client_cert(request.headers.get("x-client-cert"))
+            cert_der = forwarded_client_cert(request)
 
             if not cert_der:
                 raise TinyPKIError(401, TinyPKIErrorReason.AUTH_NO_CLIENT_CERT)
 
             request.state.auth_client_cert = (await authenticate_client_cert(cert_der)).as_state()
     except TinyPKIError as e:
-        app_logger.info("Client certificate rejected", reason=e.reason.name)
+        app_logger.warning("Request refused", reason=e.reason.name, client=client_address(request))
 
         return e.to_response()
 
@@ -138,17 +118,23 @@ async def check_client_cert(request: Request, call_next):
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
-    headers = {
+    response = await call_next(request)
+    response.headers.update({
         "Cross-Origin-Opener-Policy": "same-origin",
         "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Strict-Transport-Security": HSTS,
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
-        "X-XSS-Protection": "1; mode=block",
-    }
-
-    response = await call_next(request)
-    response.headers.update(headers)
+    })
+    # the API serves data only; the documentation page sets its own policy
+    response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
     return response
+
+
+# Added last, so that they are the outermost ones: requests refused by the middleware above are in the access log
+# too, with their request id.
+app.add_middleware(StructLogMiddleware)
+app.add_middleware(CorrelationIdMiddleware)
 
 
 @app.get("/public/healthz", summary="Health check")
@@ -166,6 +152,7 @@ def route_healthz():
 
 
 # endpoints starting with /public/ are available without authentication
+public_docs.install(app)
 app.include_router(public_api_proxy.router)
 app.include_router(public_api_redeem.router)
 

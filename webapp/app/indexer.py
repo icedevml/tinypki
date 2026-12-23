@@ -116,18 +116,23 @@ def parse_certificate(serial: str, value: bytes) -> dict:
     if str(cert.serial_number) != serial:
         raise RowError(f"Mismatched serial number: row key {serial}, certificate {cert.serial_number}")
 
-    return {
-        "serial_no": serial,
-        "subject_name": cert.subject.rfc4514_string(),
-        "subject_alt_names": unmap_sans(cert),
-        "key_usage": _key_usage(cert),
-        "ext_key_usage": _ext_key_usage(cert),
-        "issuer_name": cert.issuer.rfc4514_string(),
-        "fingerprint_sha256": cert.fingerprint(hashes.SHA256()).hex(),
-        "time_not_before": _utc_naive(cert.not_valid_before_utc),
-        "time_not_after": _utc_naive(cert.not_valid_after_utc),
-        "cert_pem": cert.public_bytes(Encoding.PEM).decode("ascii"),
-    }
+    try:
+        return {
+            "serial_no": serial,
+            "subject_name": cert.subject.rfc4514_string(),
+            # any certificate of the CA is indexed, also with names that TinyPKI itself wouldn't issue
+            "subject_alt_names": unmap_sans(cert, strict=False),
+            "key_usage": _key_usage(cert),
+            "ext_key_usage": _ext_key_usage(cert),
+            "issuer_name": cert.issuer.rfc4514_string(),
+            "fingerprint_sha256": cert.fingerprint(hashes.SHA256()).hex(),
+            "time_not_before": _utc_naive(cert.not_valid_before_utc),
+            "time_not_after": _utc_naive(cert.not_valid_after_utc),
+            "cert_pem": cert.public_bytes(Encoding.PEM).decode("ascii"),
+        }
+    except Exception as e:  # noqa
+        # e.g. extensions that can't be decoded
+        raise RowError(f"Unable to read the certificate: {e.__class__.__name__}: {e}")
 
 
 def parse_certificate_data(serial: str, value: bytes) -> dict:
@@ -385,6 +390,9 @@ class StepCAIndexer:
                 parsed.append(parser(key, bytes(row[1]) if row[1] is not None else b""))
             except RowError as e:
                 failed[key] = str(e)
+            except Exception as e:  # noqa
+                # one row that can't be read must never stop the others (revocations among them) from being indexed
+                failed[key] = f"{e.__class__.__name__}: {e}"
 
         with Session(self._engine) as session:
             if table == SRC_CERTS_DATA and parsed:

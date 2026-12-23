@@ -24,6 +24,7 @@ PROXY_AUTH_PURPOSE = "proxy-auth/v1"
 
 # uid/gid of the users the official images run as
 UID_ROOT = 0
+UID_TINYPKI = 10001 # ghcr.io/icedevml/tinypki (webapp/Dockerfile)
 UID_STEP = 1000     # smallstep/step-ca
 UID_POSTGRES = 70   # postgres:*-alpine
 
@@ -49,6 +50,12 @@ def _write(path: str, value: str, owner: int, *, overwrite: bool) -> bool:
     return True
 
 
+def _own(path: str, owner: int) -> None:
+    """Also for files written by earlier versions, whose services ran as other users."""
+    if os.geteuid() == 0 and os.stat(path).st_uid != owner:
+        os.chown(path, owner, owner)
+
+
 def _read(path: str) -> str:
     with open(path, "r") as f:
         return f.read().strip()
@@ -68,7 +75,7 @@ def generate_secrets(root: str, *, attach: bool = False) -> list[str]:
         db/postgres_password      PostgreSQL superuser
         db/stepca_password        password of the "stepca" database role
         db/tinypki_password       password of the "tinypki" database role
-        caddy/proxy_auth_token    X-Proxy-Auth token, derived from the master secret
+        caddy/proxy_auth_token    token of the X-TinyPKI-Proxy header, derived from the master secret
 
     With attach=True only webapp/tinypki_secret and caddy/proxy_auth_token are created.
     """
@@ -80,6 +87,8 @@ def generate_secrets(root: str, *, attach: bool = False) -> list[str]:
         if _write(path, _random_secret(), owner, overwrite=False):
             created.append(rel)
 
+        _own(path, owner)
+
         return _read(path)
 
     def copy(rel: str, value: str, owner: int) -> None:
@@ -90,7 +99,7 @@ def generate_secrets(root: str, *, attach: bool = False) -> list[str]:
         if not existed:
             created.append(rel)
 
-    master = canonical("webapp/tinypki_secret", UID_ROOT)
+    master = canonical("webapp/tinypki_secret", UID_TINYPKI)
 
     if attach:
         # attach mode (compose.attach.yml): Step CA and the databases are managed elsewhere
@@ -106,12 +115,18 @@ def generate_secrets(root: str, *, attach: bool = False) -> list[str]:
     stepca_db = canonical("db/stepca_password", UID_POSTGRES)
     tinypki_db = canonical("db/tinypki_password", UID_POSTGRES)
 
-    copy("webapp/db_password", tinypki_db, UID_ROOT)
+    copy("webapp/db_password", tinypki_db, UID_TINYPKI)
     copy("ca/db_password", stepca_db, UID_STEP)
-    copy("bootstrap/stepca_password", ca_password, UID_ROOT)
+    copy("bootstrap/stepca_password", ca_password, UID_TINYPKI)
     copy("caddy/proxy_auth_token", derive_token(master, PROXY_AUTH_PURPOSE), UID_ROOT)
 
     for directory in ("webapp", "bootstrap", "ca", "db", "caddy"):
         os.chmod(os.path.join(root, directory), 0o755)
 
     return created
+
+
+def give_to_tinypki(directory: str) -> None:
+    """Let the webapp, which doesn't run as root, write to a directory (a volume created by an earlier version)."""
+    if os.geteuid() == 0:
+        os.chown(directory, UID_TINYPKI, UID_TINYPKI)

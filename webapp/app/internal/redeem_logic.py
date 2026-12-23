@@ -29,7 +29,7 @@ def lock_invitation(session: Session, *, redeem_code_hash: str) -> TinyInvitatio
         update(TinyInvitation)
         .where(and_(
             TinyInvitation.redeem_code_hash == redeem_code_hash,
-            TinyInvitation.expires_at > datetime.datetime.now(),
+            TinyInvitation.expires_at > datetime.datetime.now(datetime.timezone.utc),
             TinyInvitation.status == InvitationStatus.OPENED
         ))
         .values(status=InvitationStatus.LOCKED)

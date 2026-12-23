@@ -1,12 +1,17 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends
+import httpx
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 from sqlmodel import Session
 
 from ..dependencies import get_session
-from ..internal.admins import list_admins, remove_admin, admin_certificates
+from ..internal.admins import list_admins, remove_admin, admin_certificates, get_removable_admin
+from ..internal.exc import NoDefaultProvisioner, RevokeReqStalledError, TinyPKIError, TinyPKIErrorReason
+from ..internal.x509_revoke import common_revoke
+from ..middleware import app_logger
+from ..stepapi.revoke import CertAlreadyRevokedError, RevocationReason
 
 router = APIRouter()
 
@@ -41,9 +46,29 @@ def route_api_list_admins(session: Session = Depends(get_session)) -> ListAdmins
 
 
 @router.delete("/api/admins/{identity:path}", status_code=204, summary="Remove a TinyPKI administrator")
-def route_api_remove_admin(identity: str, session: Session = Depends(get_session)):
+async def route_api_remove_admin(identity: str, request: Request, session: Session = Depends(get_session)):
     """
-    Their certificates stop working for TinyPKI immediately, without being revoked.
-    The last administrator can't be removed.
+    Their valid certificates are revoked (reason: privilegeWithdrawn), so that they can't come back to life if the
+    same name is invited again. The last administrator can't be removed.
     """
-    remove_admin(session, identity)
+    admin = get_removable_admin(session, identity)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    serials = [c.serial_no for c in admin_certificates(session, admin.identity, now)]
+
+    # before the removal: if a certificate can't be revoked, the administrator stays and it can be tried again
+    for serial_no in serials:
+        try:
+            await common_revoke(session, serial_no, RevocationReason.privilegeWithdrawn)
+        except CertAlreadyRevokedError:
+            pass
+        except NoDefaultProvisioner:
+            raise TinyPKIError(404, TinyPKIErrorReason.NO_DEFAULT_PROVISIONER)
+        except RevokeReqStalledError:
+            raise TinyPKIError(500, TinyPKIErrorReason.REVOKE_REQ_STALLED)
+        except (RuntimeError, httpx.HTTPError) as e:
+            app_logger.exception("Unable to revoke an administrator's certificate", serial_no=serial_no, exc_info=e)
+            raise TinyPKIError(502, TinyPKIErrorReason.REVOKE_GENERIC_ERR)
+
+    remove_admin(session, admin.identity)
+    app_logger.info("Administrator removed", identity=admin.identity, revoked_certificates=serials,
+                    by=request.state.auth_client_cert["identity"])

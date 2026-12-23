@@ -56,13 +56,16 @@ async def revoke_cert(provisioner: dict, serial_no: str, reason: RevocationReaso
         await res.aread()
 
         if res.status_code == 400:
-            out = res.json()
+            try:
+                message = str(res.json().get("message", ""))
+            except ValueError:
+                message = ""
 
-            if "already revoked" in out["message"]:
+            if "already revoked" in message:
                 raise CertAlreadyRevokedError("Certificate is already revoked.")
 
         res.raise_for_status()
         out = res.json()
 
-    if out["status"] != "ok":
-        raise RuntimeError("Unexpected status: " + out)
+    if out.get("status") != "ok":
+        raise RuntimeError(f"Unexpected response to the revocation: {out}")

@@ -15,7 +15,7 @@ from .ca_fingerprint import get_step_ca_verify
 from ..config import STEPCA_URL
 from ..internal.exc import InvalidCSR
 from ..internal.key_spec import KeySpec
-from ..internal.san_utils import map_san, unmap_sans
+from ..internal.san_utils import canonical_san, map_san, unmap_sans
 
 
 class StepSignError(RuntimeError):
@@ -38,27 +38,28 @@ class CSR:
         key_spec = KeySpec.from_string(required_key_algorithm)
         key_spec.verify_csr(obj)
 
-        # extract CN/SANS
-        cn_arr = obj.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+        # The subject must be exactly what the invitation says, a Common Name or nothing: TinyPKI's own provisioner
+        # copies the CSR's whole subject into the certificate, and whoever redeems an invitation must not get to
+        # choose an organization, an organizational unit or anything else that others may base decisions on.
+        attributes = list(obj.subject)
 
         if required_cn is not None:
-            if not cn_arr or len(cn_arr) != 1 or not cn_arr[0].value:
-                raise InvalidCSR("Expected a single Subject Common Name attribute with a non-empty value.")
+            if len(attributes) != 1 or attributes[0].oid != NameOID.COMMON_NAME or not attributes[0].value:
+                raise InvalidCSR("Expected a subject with a single attribute, the Common Name.")
 
-            cn = cn_arr[0].value
+            cn = attributes[0].value
 
-            # verify CN/SANS match with what we expect
             if required_cn != cn:
                 raise InvalidCSR("The CSR doesn't contain the expected Common Name.")
         else:
-            if cn_arr:
+            if attributes:
                 raise InvalidCSR("Expected empty Subject (with no values at all).")
 
             cn = None
 
         sans = unmap_sans(obj)
 
-        if set(required_sans) != set(sans):
+        if {canonical_san(san) for san in required_sans} != set(sans) or len(sans) != len(set(sans)):
             raise InvalidCSR("The CSR doesn't contain the expected set of Subject Alternative Names.")
 
         # create CSR
@@ -122,6 +123,9 @@ async def sign_cert(
     if await is_reserved(cn, *sans_vals):
         raise RuntimeError("Refusing to issue certificate. The subject or a SAN is a reserved name "
                            "(an administrator of Step CA or TinyPKI's own identity).")
+
+    if not cn and not sans_vals:
+        raise RuntimeError("Refusing to issue a certificate without a Common Name and without any SAN.")
 
     return await sign_csr(
         provisioner=provisioner,

@@ -23,6 +23,10 @@ class TinyPKIErrorReason(Enum):
     CLIENT_CERT_REVOKED = "The presented client certificate is revoked."
     CLIENT_CERT_EXPIRED = "The presented client certificate is expired or not yet valid."
     CLIENT_CERT_FOREIGN_PROVISIONER = "The presented client certificate was not issued through a provisioner registered in TinyPKI."
+    PROXY_AUTH_INVALID = "The request didn't come through TinyPKI's reverse proxy: the X-TinyPKI-Proxy header is missing or its token is wrong."
+    RATE_LIMITED = "Too many requests. Try again in a minute."
+    INVALID_REQUEST = "The request is invalid."
+    ADMIN_NAME_HAS_CERTIFICATES = "Valid certificates with this name exist already and would become administrator certificates. Revoke them first."
     AUTH_NO_CLIENT_CERT = "A client certificate is required to use TinyPKI, but none was presented."
     AUTH_NOT_ADMIN = "The presented client certificate doesn't belong to a TinyPKI administrator."
     CROSS_SITE_REQUEST = "The request was refused because it comes from another website."
@@ -61,9 +65,11 @@ class InvalidCSR(RuntimeError):
 
 
 class TinyPKIError(RuntimeError):
-    def __init__(self, status_code: int, reason: TinyPKIErrorReason, message: str | None = None):
+    def __init__(self, status_code: int, reason: TinyPKIErrorReason, message: str | None = None, *,
+                 headers: dict[str, str] | None = None):
         """`message` replaces the reason's generic one, when there is something more specific to say."""
         super().__init__(message or reason.value)
+        self.headers = headers
         self.status_code = status_code
         self.message = message or reason.value
         self.reason = reason
@@ -74,4 +80,4 @@ class TinyPKIError(RuntimeError):
                 "code": self.reason.name,
                 "message": self.message
             }
-        }, status_code=self.status_code)
+        }, status_code=self.status_code, headers=self.headers)

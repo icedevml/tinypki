@@ -36,6 +36,12 @@ bootstrap by hand (see below), so that new certificates get the new URL.
 The CRL is served over plain HTTP at `http://TINYPKI_HOSTNAME:TINYPKI_HTTP_PORT/public/api/crl`; every other HTTP
 request is redirected to HTTPS.
 
+TinyPKI always sends `Strict-Transport-Security`: after their first visit, browsers use HTTPS for this hostname only
+and don't offer to ignore certificate errors. With the standard ports that changes nothing. With other ports (like
+the defaults `9080` and `9443`) a browser no longer opens `http://TINYPKI_HOSTNAME:9080/...`, not even the CRL; clients
+that check revocation aren't browsers and aren't affected. Don't serve anything else over plain HTTP under the same
+hostname.
+
 To build the images from this repository instead of pulling them:
 ```
 docker compose -f compose.yml -f compose.build.yml up -d --build
@@ -255,6 +261,9 @@ This is an example how external nginx configuration would look like:
         ssl_client_certificate  /etc/nginx/ssl/client_chain.crt;
         ssl_verify_client       optional;
 
+        # required: browsers must never use plain HTTP for this host
+        add_header Strict-Transport-Security "max-age=31536000" always;
+
         # the API; every path that isn't listed here belongs to the frontend
         location ~ ^/(api/|public/api/|public/docs|public/healthz$|openapi\.json$) {
             if ($ssl_client_verify ~* "^FAILED") {
@@ -268,8 +277,8 @@ This is an example how external nginx configuration would look like:
             proxy_set_header X-Forwarded-For       $proxy_add_x_forwarded_for;
             proxy_set_header X-Forwarded-Proto     $scheme;
 
-            proxy_set_header X-Proxy-Auth          "<<PROXY_AUTH_TOKEN>>";
-            proxy_set_header X-Client-Cert         $ssl_client_escaped_cert;
+            # the proxy's token and the verified client certificate, separated by a space, in ONE header
+            proxy_set_header X-TinyPKI-Proxy       "<<PROXY_AUTH_TOKEN>> $ssl_client_escaped_cert";
         }
 
         location / {
@@ -279,4 +288,19 @@ This is an example how external nginx configuration would look like:
 ```
 Note that `<<PROXY_AUTH_TOKEN>>` must be replaced with TinyPKI's proxy token. It is derived from the master secret;
 print it with `docker compose exec webapp python -m app.cli proxy-token`, or set `PROXY_AUTH_TOKEN` explicitly.
-The `X-Proxy-Auth` is an additional security precaution. Send it only to `webapp`.
+
+The `X-TinyPKI-Proxy` header carries the token and the client certificate that the proxy verified (URL-encoded PEM
+as nginx provides it, or Base64 DER; nothing after the token when the client presented no certificate). TinyPKI reads
+the certificate from nowhere else, so a proxy that authenticates itself always replaces whatever the client sent in
+that header. Send it only to `webapp`, and never let clients reach `webapp` directly: without a correct token it
+answers only the public endpoints (`/public/...`).
+
+Your proxy must also:
+
+* send `Strict-Transport-Security` (as above),
+* pass the client's address in `X-Forwarded-For` (the last entry is used), for the rate limit of
+  `/public/api/redeem/*` (`TINYPKI_REDEEM_RATE_LIMIT`, 30 requests per minute and address by default); without it
+  all clients share one limit.
+
+If you upgrade from a version that used the `X-Proxy-Auth` and `X-Client-Cert` headers, replace them as shown:
+TinyPKI answers `401 PROXY_AUTH_INVALID` until you do.

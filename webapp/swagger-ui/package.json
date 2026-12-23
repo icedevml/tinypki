@@ -1,0 +1,8 @@
+{
+  "name": "tinypki-swagger-ui",
+  "private": true,
+  "description": "Pins the Swagger UI files that the webapp image serves at /public/docs (see the Dockerfile)",
+  "dependencies": {
+    "swagger-ui-dist": "5.36.0"
+  }
+}

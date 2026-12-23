@@ -64,7 +64,7 @@ def add_admin(session: Session, identity: str, created_by: Optional[str]) -> Tin
     return admin
 
 
-def remove_admin(session: Session, identity: str) -> None:
+def get_removable_admin(session: Session, identity: str) -> TinyAdmin:
     admin = session.get(TinyAdmin, normalize_identity(identity))
 
     if not admin:
@@ -73,16 +73,26 @@ def remove_admin(session: Session, identity: str) -> None:
     if session.exec(select(func.count()).select_from(TinyAdmin)).one() <= 1:
         raise TinyPKIError(400, TinyPKIErrorReason.LAST_ADMIN)
 
-    session.delete(admin)
+    return admin
+
+
+def remove_admin(session: Session, identity: str) -> None:
+    session.delete(get_removable_admin(session, identity))
     session.commit()
 
 
 def admin_certificates(session: Session, identity: str, now: datetime) -> list[Certificate]:
-    """Unexpired, unrevoked certificates from TinyPKI's provisioners that match the identity (approximately:
-    single-attribute CN subjects, DNS and e-mail SANs)."""
+    """
+    Unexpired, unrevoked certificates from TinyPKI's provisioners that client_auth would accept for the identity:
+    the ones whose CN, a DNS SAN or an e-mail SAN equals it.
+    """
+    identity = normalize_identity(identity)
     provisioners = session.exec(select(TinyJWKProvisioner.name)).all()
+    # as it appears in Certificate.subject_name, where special characters are escaped
+    in_subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, identity)]).rfc4514_string()[len("CN="):].lower()
 
-    return list(session.exec(
+    # the database only narrows the candidates down, the certificates themselves decide
+    candidates = session.exec(
         select(Certificate)
         .outerjoin(Revocation, Revocation.serial_no == Certificate.serial_no)
         .where(
@@ -90,10 +100,12 @@ def admin_certificates(session: Session, identity: str, now: datetime) -> list[C
             Certificate.time_not_after > now,
             Certificate.provisioner_name.in_(provisioners),
             or_(
-                func.lower(Certificate.subject_name) == f"cn={identity}",
-                Certificate.subject_alt_names.any(f"dns:{identity}"),
-                Certificate.subject_alt_names.any(f"email:{identity}"),
+                func.strpos(func.lower(func.coalesce(Certificate.subject_name, "")), in_subject) > 0,
+                func.strpos(func.lower(func.array_to_string(Certificate.subject_alt_names, " ")), identity) > 0,
             )
         )
         .order_by(Certificate.time_not_before.desc())
-    ).all())
+    ).all()
+
+    return [c for c in candidates
+            if identity in cert_identities(x509.load_pem_x509_certificate(c.cert_pem.encode("ascii")))]

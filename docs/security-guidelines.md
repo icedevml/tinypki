@@ -9,5 +9,11 @@
    TinyPKI refuses to issue certificates for the subjects of Step CA's admins and for its own admin identity (`tinypki-admin`).
 4. TinyPKI's own Step CA admin can manage provisioners (but not admins), and TinyPKI holds the key of its provisioner. Protect TinyPKI's database and
    `ATREST_ENCRYPTION_KEY` like the CA itself.
+5. Never expose the `webapp` container's port to anything but the reverse proxy. The proxy authenticates itself and
+   passes the verified client certificate in the `X-TinyPKI-Proxy` header; `webapp` trusts whoever knows that token.
+6. Removing a TinyPKI administrator revokes their certificates, and an administrator invitation is refused while
+   valid certificates with the same name exist: administrators are recognized by the name in their certificate.
+7. The API documentation (`/public/docs`) and the panel load nothing from other hosts, so TinyPKI works without
+   access to the Internet.
 
 Also see [Production considerations when running a certificate authority server](https://smallstep.com/docs/step-ca/certificate-authority-server-production/) article.

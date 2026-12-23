@@ -37,15 +37,20 @@ x-webapp-secrets: &webapp-secrets
 services:
   secrets:
     image: *tinypki-image
-    command: ["python3", "-m", "app.cli", "gen-secrets", "--attach", "/secrets"]
+    # as root: the secrets are given to the users the services run as
+    user: "0"
+    command: ["python3", "-m", "app.cli", "gen-secrets", "--attach", "/secrets", "--writable-dir", "/run/tinypki/ca"]
     volumes:
       - secrets:/secrets
+      - cabundle:/run/tinypki/ca
 
   # run once by hand: reads the password of a Step CA super admin's JWK provisioner from the file given by
   # TINYPKI_BOOTSTRAP_PASSWORD_PATH (default ./stepca-admin-password), which you can delete afterwards
   bootstrap:
     image: *tinypki-image
     profiles: ["bootstrap"]
+    # as root, to read the password file from the host whatever its owner and mode are
+    user: "0"
     command: ["sh", "-c", "alembic upgrade head && python3 -m app.cli bootstrap"]
     environment:
       <<: *tinypki-env
@@ -166,11 +171,16 @@ configs:
       }
 
       {$$TINYPKI_HOSTNAME} {
+      	# browsers never use plain HTTP for this host again, and don't offer to ignore certificate errors
+      	header Strict-Transport-Security "max-age=31536000"
       	@backend path /api/* /public/api/* /public/docs /public/docs/* /public/healthz /openapi.json
       	handle @backend {
       		reverse_proxy webapp:8080 {
-      			header_up X-Proxy-Auth {$$PROXY_AUTH_TOKEN}
-      			header_up X-Client-Cert {tls_client_certificate_der_base64}
+      			# the proxy's token and the verified client certificate, in one header (webapp: internal/proxy.py)
+      			header_up X-TinyPKI-Proxy "{$$PROXY_AUTH_TOKEN} {tls_client_certificate_der_base64}"
+      			# headers of earlier versions; TinyPKI doesn't read them any more
+      			header_up -X-Proxy-Auth
+      			header_up -X-Client-Cert
       		}
       	}
       	handle {
