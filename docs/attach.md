@@ -89,12 +89,14 @@ docker compose -f compose.attach.yml run --rm bootstrap \
 ## CRL distribution point
 
 Certificates issued through TinyPKI carry `http://TINYPKI_HOSTNAME:TINYPKI_HTTP_PORT/public/api/crl` as the CRL
-distribution point only if Step CA's CRL names the same URL as its Issuing Distribution Point. Set it in `ca.json`,
-restart Step CA, and run the bootstrap again:
+distribution point only if Step CA's CRL names exactly the same URL as its Issuing Distribution Point. The port is
+always a part of it, also when it is 80. Set it in `ca.json`, restart Step CA, and run the bootstrap again:
 
 ```json
-"crl": {"enabled": true, "generateOnRevoke": true, "idpURL": "http://pki.example.lan/public/api/crl"}
+"crl": {"enabled": true, "generateOnRevoke": true, "idpURL": "http://pki.example.lan:80/public/api/crl"}
 ```
+
+`doctor` (below) shows both URLs when they differ.
 
 ## Reverse proxy
 
@@ -103,7 +105,8 @@ The bundled Caddy obtains its certificate from Step CA's ACME provisioner `acme`
 certificate itself (see "Hostname" in the setup guide). To use your own reverse proxy instead, start only the webapp
 and the frontend (`docker compose -f compose.attach.yml up -d webapp frontend`, published on `127.0.0.1:8080` and
 `127.0.0.1:8081`) and follow "Using TinyPKI with
-an external reverse proxy" in the setup guide.
+an external reverse proxy" in the setup guide. Don't publish the `webapp`'s port any further: everything but its
+public endpoints requires the proxy's token.
 
 ## Checking the setup
 

@@ -8,7 +8,8 @@
    By default, any certificate with `CN=step` (or DNS SAN=`step`) issued by the first JWK provisioner is [treated as a superadmin](https://smallstep.com/docs/step-ca/provisioners/#authenticating-as-an-admin).
    TinyPKI refuses to issue certificates for the subjects of Step CA's admins and for its own admin identity (`tinypki-admin`).
 4. TinyPKI's own Step CA admin can manage provisioners (but not admins), and TinyPKI holds the key of its provisioner. Protect TinyPKI's database and
-   `ATREST_ENCRYPTION_KEY` like the CA itself.
+   its master secret (`TINYPKI_SECRET`, in the `secrets` volume) like the CA itself: together they give the
+   provisioner's key.
 5. Never expose the `webapp` container's port to anything but the reverse proxy. The proxy authenticates itself and
    passes the verified client certificate in the `X-TinyPKI-Proxy` header; `webapp` trusts whoever knows that token.
 6. Removing a TinyPKI administrator revokes their certificates, and an administrator invitation is refused while

@@ -42,6 +42,9 @@ the defaults `9080` and `9443`) a browser no longer opens `http://TINYPKI_HOSTNA
 that check revocation aren't browsers and aren't affected. Don't serve anything else over plain HTTP under the same
 hostname.
 
+Redeeming invitations (`/public/api/redeem/*`) is limited to 30 requests per minute and client address; change it
+with `TINYPKI_REDEEM_RATE_LIMIT` in the `webapp` service's environment (`0` turns it off).
+
 To build the images from this repository instead of pulling them:
 ```
 docker compose -f compose.yml -f compose.build.yml up -d --build
@@ -59,14 +62,17 @@ TinyPKI's database and may only read the three Step CA tables it indexes.
 > Back up the `secrets` volume together with the `pgdata` and `step` volumes. Losing the master secret makes
 > the provisioner keys stored in TinyPKI unreadable.
 
+The `webapp` runs as an unprivileged user (uid 10001), which owns its secrets. The `secrets` service, running as
+root, also hands over secrets and the volume shared with Caddy that were created by earlier versions.
+
 To run TinyPKI outside of the bundle, see the variables documented in `webapp/app/config.py`
 (`TINYPKI_SECRET`, `TINYPKI_DATABASE_URL`, `STEPCA_URL`, `STEPCA_DATABASE_URL`, ...); every variable may also be
 read from a file with the `_FILE` suffix.
 
 ## Bootstrap
 
-TinyPKI prepares Step CA and itself on the first start, in the one-off `bootstrap` service, which is the only
-service that can read Step CA's admin password.
+TinyPKI prepares Step CA and itself on the first start, in the one-off `bootstrap` service. Apart from Step CA
+itself, it is the only service that can read Step CA's admin password; the `webapp` never sees it.
 The password of Step CA's first JWK provisioner (`admin`, whose super admin is `step`) is used once to:
 
 1. create the JWK provisioner `tinypki`, with a certificate template and a maximum certificate duration of
@@ -91,7 +97,9 @@ docker compose run --rm bootstrap python3 -m app.cli bootstrap
 ### Certificate template
 
 Certificates issued through the `tinypki` provisioner take their subject from the CSR (it may be empty, e.g. for
-invitations in "simple DNS" mode) and their SANs from the invitation. They also carry `TINYPKI_CRL_URL` as the
+invitations in "simple DNS" mode) and their SANs from the invitation. TinyPKI only accepts a CSR whose subject is
+exactly the invitation's Common Name, or empty if it has none: whoever redeems an invitation can't add an
+organization or anything else. They also carry `TINYPKI_CRL_URL` as the
 CRL distribution point, but only if Step CA's CRL names the same URL as its Issuing Distribution Point
 (`STEPCA_CRL_IDP_URL`; both are set from the same hostname in the bundle). Otherwise bootstrap prints a
 warning and leaves the distribution point out, because relying parties reject a CRL whose distribution point
@@ -118,15 +126,19 @@ dashboard and the API when:
   isn't enough),
 * it is in TinyPKI's index of Step CA's database, not expired and not revoked.
 
-Revoking a certificate takes effect immediately; removing an administrator disables all of their certificates
-for TinyPKI without revoking them. The last administrator can't be removed.
+Revoking a certificate takes effect immediately. Removing an administrator revokes all of their valid certificates
+(reason "privilege withdrawn"), so they stop working everywhere and don't come back if the same name is invited
+again. The last administrator can't be removed.
 
 New administrators are added with administrator invitations: check "Grants access to the TinyPKI panel" when
 creating an invitation (`"grants_admin": true` in the API). Its identity (the Common Name, or else the first DNS or
-e-mail SAN) becomes an administrator. Regular invitations can't use an administrator's identity.
+e-mail SAN) becomes an administrator. Regular invitations can't use an administrator's identity. A name that isn't
+an administrator's yet can't be invited as one while valid certificates with that name exist (from a provisioner
+registered in TinyPKI): they would become administrator certificates at once. Revoke them first.
 
 TinyPKI never issues certificates for reserved names: its own Step CA admin (`tinypki-admin`) and the subjects of
-all Step CA admins (read from Step CA's admin API; `step` when TinyPKI doesn't manage a provisioner).
+all Step CA admins (read from Step CA's admin API; `step` when TinyPKI doesn't manage a provisioner). While that
+list can't be read, TinyPKI issues no certificates at all.
 
 To regain access, create an administrator invitation from the command line:
 ```

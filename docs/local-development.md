@@ -54,8 +54,9 @@ server's proxy takes care of that.
 ## End-to-end tests
 
 `tests/e2e/e2e.py` starts the bundle and the attach mode in their own compose projects (ports 19000-19445) and
-goes through installation, onboarding of the first administrator, sign-in, revocation, the CRL, doctor, backup and
-restore, and attaching to a separate Step CA. It needs Docker with Compose and `openssl`, and cleans up after itself:
+goes through installation, onboarding of the first administrator, sign-in, direct requests to the webapp without
+the reverse proxy, Step CA's configuration, administrators, revocation, the CRL, doctor, backup and restore, the
+rate limit, and attaching to a separate Step CA. It needs Docker with Compose and `openssl`, and cleans up after itself:
 
 ```
 python3 tests/e2e/e2e.py              # builds the images from this repository
@@ -63,5 +64,5 @@ python3 tests/e2e/e2e.py --only attach
 python3 tests/e2e/e2e.py --keep       # keep the containers on failure
 ```
 
-CI (`.github/workflows/ci.yml`) runs them on every push and pull request. Pushes to `master` then publish the images
-as `edge`; tags `vX.Y.Z` publish `X.Y.Z`, `X.Y`, `X` and `latest` (linux/amd64 and linux/arm64).
+CI (`.github/workflows/ci.yml`) runs them on pull requests, pushes to `master` and version tags. Pushes to `master`
+then publish the images as `edge` and `sha-<commit>`; tags `vX.Y.Z` publish `X.Y.Z`, `X.Y`, `X` and `latest` (linux/amd64 and linux/arm64).
