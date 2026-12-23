@@ -28,20 +28,19 @@ blueprint, and an invitation for the first administrator. Look for the box in th
 
 ```
 First administrator setup link:
-  1. Open https://tinypki.home:9443/code
+  1. Open https://tinypki.localhost:9443/code
   2. Enter the code: XXXX-XXXX-XXXX-XXXX-XXXX
 ```
 
 ## Configuration
 
-1. Execute the following to bind `tinypki.home` to localhost:
-   ```
-   sudo sh -c 'echo "127.0.0.1 tinypki.home" >> /etc/hosts'
-   ```
-2. Open https://tinypki.home:9443/code (accept the certificate warning for now), enter the code from the logs and
+`tinypki.localhost` works only on the machine that runs TinyPKI. Browsers resolve `*.localhost` names to it by
+themselves, so there is no need to edit `/etc/hosts`.
+
+1. Open https://tinypki.localhost:9443/code (accept the certificate warning for now), enter the code from the logs and
    follow the steps to obtain your administrator certificate (`CN=tinyadmin`).
-3. Download the root certificate from https://tinypki.home:9443/public/api/roots.pem and compare its SHA-256
+2. Download the root certificate from https://tinypki.localhost:9443/public/api/roots.pem and compare its SHA-256
    fingerprint with the one printed in the bootstrap box.
-4. Install the root certificate as a trusted CA and the administrator certificate as a client certificate
+3. Install the root certificate as a trusted CA and the administrator certificate as a client certificate
    in your browser/system.
-5. Visit https://tinypki.home:9443/ for the TinyPKI web dashboard.
+4. Visit https://tinypki.localhost:9443/ for the TinyPKI web dashboard.

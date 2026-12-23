@@ -15,7 +15,23 @@ TINYPKI_HTTPS_PORT=443
 TINYPKI_HTTP_PORT=80
 ```
 Everything else follows from it: TinyPKI's public URL, the CRL distribution point and Step CA's CRL Issuing
-Distribution Point, and the name Caddy obtains its certificate for. Defaults: `tinypki.home`, `9443` and `9080`.
+Distribution Point, and the name Caddy obtains its certificate for. Defaults: `tinypki.localhost`, `9443` and `9080`.
+
+### Hostname
+
+* `tinypki.localhost`, or any other name ending with `.localhost`, is for trying TinyPKI out on a single machine.
+  Browsers resolve these names to the machine they run on, without DNS or `/etc/hosts`, so other machines can't reach
+  TinyPKI under them. Step CA can't validate such names with ACME; TinyPKI issues Caddy's certificate through its own
+  provisioner instead and renews it 30 days before it expires.
+* For any other name, set up DNS (or `/etc/hosts`) so that it points to TinyPKI. Caddy obtains the certificate from
+  Step CA's ACME provisioner.
+
+Choose the hostname before issuing certificates: the CRL's URL is a part of every certificate. After changing it, run
+bootstrap by hand (see below), so that new certificates get the new URL.
+
+> [!NOTE]
+> The default used to be `tinypki.home`. To keep it in an existing installation, set `TINYPKI_HOSTNAME=tinypki.home`.
+
 
 The CRL is served over plain HTTP at `http://TINYPKI_HOSTNAME:TINYPKI_HTTP_PORT/public/api/crl`; every other HTTP
 request is redirected to HTTPS.
@@ -52,7 +68,8 @@ The password of Step CA's first JWK provisioner (`admin`, whose super admin is `
    (encrypted at rest); Step CA doesn't publish an encrypted copy of it;
 2. create a Step CA admin `tinypki-admin` of type `ADMIN` (not `SUPER_ADMIN`) bound to that provisioner, so that
    TinyPKI can manage provisioners later using short-lived certificates it issues to itself;
-3. make sure the ACME provisioner `acme` exists (Caddy uses it to obtain the dashboard's certificate);
+3. make sure the ACME provisioner `acme` exists (Caddy uses it to obtain the dashboard's certificate, unless the
+   hostname ends with `.localhost`);
 4. create the default blueprint and an administrator invitation for the first administrator (`tinyadmin` by
    default, see `TINYPKI_BOOTSTRAP_FIRST_ADMIN`).
 
@@ -76,15 +93,11 @@ doesn't match.
 
 ## Onboarding the first administrator
 
-1. Execute the following command to bind `tinypki.home` domain to localhost:
-   ```
-   echo "127.0.0.1 tinypki.home" >> /etc/hosts
-   ```
-2. Open the setup link from the logs, enter the code and obtain the administrator certificate.
-3. Download `https://tinypki.home:9443/public/api/roots.pem`, check its fingerprint against the logs and import it
+1. Open the setup link from the logs, enter the code and obtain the administrator certificate.
+2. Download `https://tinypki.localhost:9443/public/api/roots.pem`, check its fingerprint against the logs and import it
    as a trusted root CA in your system/browser.
-4. Import the administrator certificate as a client certificate in your system/browser.
-5. Visit `https://tinypki.home:9443` and select your client certificate.
+3. Import the administrator certificate as a client certificate in your system/browser.
+4. Visit `https://tinypki.localhost:9443` and select your client certificate.
 
 > [!TIP]
 > Your may need to restart the browser before your new certificates are correctly recognized.

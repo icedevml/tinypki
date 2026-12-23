@@ -10,7 +10,7 @@ Needs Docker with Compose (volume subpath support) and the `openssl` command. Us
 ports and networks, and removes everything it created when it's done.
 
 Bundle: fresh install with automatic bootstrap; first administrator onboarded through the printed invitation;
-sign-in through Caddy with and without a certificate; frontend and API routing; API used by the frontend;
+renewal of Caddy's certificate; sign-in through Caddy with and without a certificate; frontend and API routing; API used by the frontend;
 cross-site requests refused; regular user denied; immediate revocation of an administrator certificate; CRL over plain HTTP verified with openssl; reserved names refused;
 doctor; backup, `down -v`, restore, and the same administrator certificate working again.
 
@@ -35,7 +35,7 @@ from contextlib import contextmanager
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
-HOST = "tinypki.home"
+HOST = "tinypki.localhost"  # the default hostname; ATTACH_HOST covers ACME
 HTTPS_PORT = 19443
 HTTP_PORT = 19080
 STEPCA_PORT = 19000
@@ -184,12 +184,21 @@ def invitation_code(output: str) -> str:
     return m[-1]
 
 
+def server_serial(port: int, host: str) -> int:
+    ctx = ssl._create_unverified_context()
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+        with ctx.wrap_socket(sock, server_hostname=host) as tls:
+            pem = ssl.DER_cert_to_PEM_cert(tls.getpeercert(binary_form=True))
+    res = subprocess.run(["openssl", "x509", "-noout", "-serial"], input=pem, text=True, capture_output=True, check=True)
+    return int(res.stdout.strip().split("=")[1], 16)
+
+
 # --- bundle ---
 
 def test_bundle(args, workdir: str) -> None:
     backups = os.path.join(workdir, "backups")
     os.makedirs(backups)
-    env = {"TINYPKI_HOSTNAME": HOST, "TINYPKI_HTTPS_PORT": str(HTTPS_PORT), "TINYPKI_HTTP_PORT": str(HTTP_PORT),
+    env = {"TINYPKI_HOSTNAME": "", "TINYPKI_HTTPS_PORT": str(HTTPS_PORT), "TINYPKI_HTTP_PORT": str(HTTP_PORT),
            "STEPCA_PORT": str(STEPCA_PORT), "TINYPKI_BACKUP_DIR": backups}
     files = ["compose.yml"] + (["compose.build.yml"] if args.build else [])
     dc = Compose(BUNDLE_PROJECT, files, env)
@@ -217,6 +226,13 @@ def test_bundle(args, workdir: str) -> None:
             check(got.replace(":", "").lower() == fingerprint, "served root doesn't match the bootstrap fingerprint")
             https.cafile = root
             https.request("GET", "/public/healthz")  # Caddy's certificate now verified against the root
+
+        with step("bundle: Caddy reloads a renewed certificate"):
+            old = server_serial(HTTPS_PORT, HOST)
+            dc("exec", "-T", "webapp", "rm", "/run/tinypki/ca/server.pem")
+            dc("restart", "webapp")
+            wait_until(lambda: server_serial(HTTPS_PORT, HOST) != old, "Caddy to use the new certificate", timeout=120)
+            wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "TinyPKI after the restart")
 
         with step("bundle: first administrator signs in"):
             adm = redeem_client_side(https, workdir, code, "adm", "/CN=tinyadmin", "DNS:tinyadmin")
