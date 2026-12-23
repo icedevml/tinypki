@@ -11,15 +11,16 @@ nor getting a broader understanding of the TinyPKI ecosystem.
 
 1. Clone this repository:
    ```
-   git clone git@github.com:icedevml/tinypki.git
+   git clone https://github.com/icedevml/tinypki.git
+   cd tinypki
    ```
 
 2. Launch TinyPKI:
    ```
-   docker compose -f compose.yml -f compose.build.yml up --build
+   docker compose -f compose.yml -f compose.build.yml up -d --build
    ```
-   (once the images are published, `docker compose up` with just `compose.yml` is enough)
-   ```
+   This builds the images from the repository. Where published images are available (see the README),
+   `docker compose up -d` pulls them instead.
 
 All secrets are generated on the first start (the `secrets` service) and kept in the `secrets` volume. Then
 TinyPKI bootstraps itself (the `bootstrap` service): it creates its own JWK provisioner and Step CA admin, a default
