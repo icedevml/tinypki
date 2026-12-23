@@ -45,7 +45,9 @@ def setup_logging(json_logs: bool = False, log_level: str = "INFO"):
     if json_logs:
         log_renderer = structlog.processors.JSONRenderer()
     else:
-        log_renderer = structlog.dev.ConsoleRenderer()
+        log_renderer = structlog.dev.ConsoleRenderer(
+            # local variables may contain passwords and keys
+            exception_formatter=structlog.dev.RichTracebackFormatter(show_locals=False))
 
     formatter = structlog.stdlib.ProcessorFormatter(
         # These run ONLY on `logging` entries that do NOT originate within

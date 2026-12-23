@@ -5,6 +5,9 @@ import type {Certificate, Invitation} from "../api/types";
 import {certificateStatus, certificateTitle, flatten, invitationStatus} from "./certificates";
 import {generatePKCS12Password, normalizeRedeemCode, parseKeyAlgorithm} from "./redeem";
 import {sanProblem} from "./san";
+import {
+    cleanClaims, cleanTemplate, emptyPolicy, formatDuration, NEW_CLAIMS, provisionerUrl, refusedNames, withDefaults,
+} from "./stepca";
 
 const NOW = Date.UTC(2026, 5, 1);
 
@@ -88,4 +91,52 @@ describe("SANs", () => {
     it.each([
         ["dns", "exa mple.com"], ["dns", "-a.com"], ["email", "a@example"], ["ip", "example.com"], ["uri", "example"],
     ] as const)("rejects %s:%s", (type, value) => expect(sanProblem(type, value)).not.toBeNull());
+});
+
+describe("Step CA name policy", () => {
+    const x509 = (allow: string[], deny: string[] = [], ips: string[] = []) => {
+        const rules = emptyPolicy().x509;
+        return {...rules, allow: {...rules.allow, dns: allow, ips}, deny: {...rules.deny, dns: deny}};
+    };
+
+    it("allows everything without allow rules", () => {
+        expect(refusedNames(x509([]), ["step", "a.example.com"])).toEqual([]);
+        expect(refusedNames(x509([], ["step"]), ["step", "a.example.com"])).toEqual(["step"]);
+    });
+
+    it("needs a matching rule once there is any", () => {
+        expect(refusedNames(x509(["Step"]), ["step", "tinypki-admin"])).toEqual(["tinypki-admin"]);
+        expect(refusedNames(x509([], [], ["10.0.0.0/8"]), ["step"])).toEqual(["step"]);
+    });
+
+    it("matches exactly one label with a wildcard", () => {
+        expect(refusedNames(x509(["*.lan"]), ["a.lan", "a.b.lan", "lan"])).toEqual(["a.b.lan", "lan"]);
+    });
+});
+
+describe("Step CA provisioner settings", () => {
+    it("shows what empty ACME lists mean", () => {
+        const acme = withDefaults({
+            force_cn: false, require_eab: false, challenges: [], attestation_formats: ["TPM"], attestation_roots: "",
+            terms_of_service: null, website: null, caa_identities: [],
+        });
+        expect(acme.challenges).toEqual(["HTTP_01", "DNS_01", "TLS_ALPN_01"]);
+        expect(acme.attestation_formats).toEqual(["TPM"]);
+    });
+
+    it("sends emptied fields as inherited", () => {
+        const claims = cleanClaims({...NEW_CLAIMS, x509: {min: "", default: " 24h ", max: null}});
+        expect(claims.x509).toEqual({min: null, default: "24h", max: null});
+        expect(cleanTemplate({template: " ", data: ""})).toBeNull();
+        expect(cleanTemplate({template: "{}"})).toEqual({template: "{}", data: ""});
+    });
+
+    it("shortens durations", () => {
+        expect(["17760h0m0s", "24h", "5m0s", "1h30m0s", "30s", "0h10m0s"].map(formatDuration))
+            .toEqual(["17760h (740 days)", "24h", "5m", "1h30m", "30s", "0h10m"]);
+    });
+
+    it("escapes names in addresses", () => {
+        expect(provisionerUrl("My ACME @1")).toBe("/provisioners/My%20ACME%20%401");
+    });
 });

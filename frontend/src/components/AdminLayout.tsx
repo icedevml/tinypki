@@ -1,6 +1,6 @@
 import {
-    ApiOutlined, FileTextOutlined, KeyOutlined, MenuOutlined, SafetyCertificateOutlined, SafetyOutlined, UserAddOutlined,
-    UserOutlined,
+    ApiOutlined, FileTextOutlined, FilterOutlined, KeyOutlined, MenuOutlined, SafetyCertificateOutlined, SafetyOutlined,
+    TeamOutlined, UserAddOutlined, UserOutlined,
 } from "@ant-design/icons";
 import {Alert, Button, Flex, Layout, Menu, Result, Spin, theme, Typography} from "antd";
 import {Suspense, useState} from "react";
@@ -18,8 +18,14 @@ const MENU = [
     {
         key: "configuration", type: "group" as const, label: "Configuration", children: [
             {key: "/blueprints", icon: <FileTextOutlined/>, label: <Link to="/blueprints">Blueprints</Link>},
-            {key: "/provisioners", icon: <KeyOutlined/>, label: <Link to="/provisioners">Provisioners</Link>},
             {key: "/admins", icon: <SafetyOutlined/>, label: <Link to="/admins">Administrators</Link>},
+        ],
+    },
+    {
+        key: "step-ca", type: "group" as const, label: "Step CA", children: [
+            {key: "/provisioners", icon: <KeyOutlined/>, label: <Link to="/provisioners">Provisioners</Link>},
+            {key: "/name-policy", icon: <FilterOutlined/>, label: <Link to="/name-policy">Name policy</Link>},
+            {key: "/step-admins", icon: <TeamOutlined/>, label: <Link to="/step-admins">CA administrators</Link>},
         ],
     },
     {

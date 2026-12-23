@@ -128,3 +128,145 @@ export interface RedeemInit {
     pkcs12_password: string | null;
     token: string;
 }
+
+/** Step CA's own configuration; see webapp/app/routers/api_step_ca.py. */
+export interface StepCAStatus {
+    version: string;
+    managed: boolean;
+    ssh_enabled: boolean;
+    url: string;
+}
+
+export type ProvisionerType = "JWK" | "ACME";
+
+export interface StepProvisioner {
+    name: string;
+    /** ProvisionerType, or another type that TinyPKI only lists. */
+    type: string;
+    in_step_ca: boolean;
+    registered: boolean;
+    is_default: boolean;
+    is_own: boolean;
+    max_duration: string | null;
+    step_admins: string[];
+}
+
+export interface Durations {
+    min: string | null;
+    default: string | null;
+    max: string | null;
+}
+
+export interface Claims {
+    x509: Durations;
+    disable_renewal: boolean;
+    allow_renewal_after_expiry: boolean;
+    disable_smallstep_extensions: boolean;
+    ssh_enabled: boolean;
+    ssh_user: Durations;
+    ssh_host: Durations;
+}
+
+export interface Template {
+    template: string;
+    data: string;
+}
+
+export interface ACMESettings {
+    force_cn: boolean;
+    require_eab: boolean;
+    challenges: string[];
+    attestation_formats: string[];
+    attestation_roots: string;
+    terms_of_service: string | null;
+    website: string | null;
+    caa_identities: string[];
+}
+
+export interface ProvisionerSettings {
+    name: string;
+    claims: Claims | null;
+    x509_template: Template | null;
+    ssh_template: Template | null;
+    acme: ACMESettings | null;
+}
+
+export type ProvisionerKey =
+    | { mode: "generate"; password: string | null }
+    | { mode: "import"; public_key: string; encrypted_key: string }
+    | { mode: "unpublish" };
+
+export interface ProvisionerCreate extends Partial<ProvisionerSettings> {
+    name: string;
+    type: ProvisionerType;
+    key?: ProvisionerKey;
+    register_in_tinypki?: boolean;
+}
+
+export interface Webhook {
+    name: string;
+    url: string;
+    kind: string;
+    cert_type: "ALL" | "X509" | "SSH";
+    disable_tls_client_auth: boolean;
+    auth: "none" | "bearer" | "basic";
+    username: string | null;
+}
+
+export type WebhookAuth =
+    | { type: "none" }
+    | { type: "bearer"; token: string }
+    | { type: "basic"; username: string; password: string };
+
+export interface WebhookSettings {
+    url: string;
+    kind: string;
+    cert_type: string;
+    disable_tls_client_auth: boolean;
+    /** null keeps the current credentials. */
+    auth: WebhookAuth | null;
+}
+
+export interface StepProvisionerDetails extends StepProvisioner, ProvisionerSettings {
+    type: ProvisionerType;
+    jwk: { key_id: string | null; algorithm: string; public_key: string; has_encrypted_key: boolean } | null;
+    webhooks: Webhook[];
+    /** The key can't be changed in TinyPKI. */
+    key_locked: boolean;
+    used_by_proxy: boolean;
+}
+
+export interface NameRules<Names> {
+    allow: Names;
+    deny: Names;
+}
+
+export interface NamePolicy {
+    x509: NameRules<Record<"dns" | "ips" | "emails" | "uris" | "common_names", string[]>>
+        & { allow_wildcard_names: boolean };
+    ssh: {
+        host: NameRules<Record<"dns" | "ips" | "principals", string[]>>;
+        user: NameRules<Record<"emails" | "principals", string[]>>;
+    };
+}
+
+export interface NamePolicyResponse {
+    policy: NamePolicy | null;
+    required_names: { name: string; reason: "STEP_ADMIN" | "PANEL" }[];
+}
+
+export type StepAdminType = "ADMIN" | "SUPER_ADMIN";
+
+export interface StepAdmin {
+    id: string;
+    subject: string;
+    provisioner: string | null;
+    type: StepAdminType;
+    is_own: boolean;
+}
+
+export interface SuperAdminLogin {
+    subject: string;
+    provisioner: string;
+    password: string;
+}

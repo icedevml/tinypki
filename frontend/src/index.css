@@ -20,3 +20,18 @@ html, body, #root {
     height: 56px;
     padding: 0 8px;
 }
+
+/* fields of forms that aren't in a drawer */
+.form-narrow {
+    max-width: 760px;
+}
+
+.form-narrow > .ant-form-item:last-child {
+    margin-bottom: 0;
+}
+
+.form-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    column-gap: 16px;
+}

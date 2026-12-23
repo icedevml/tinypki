@@ -24,8 +24,8 @@ docker run --rm -v /path/to/steppath:/home/step \
 
 The `stepca` role needs `CREATEDB`, because Step CA issues `CREATE DATABASE` on every start.
 
-Remote provisioner management (`"enableAdmin": true` in `ca.json`) is needed for the managed bootstrap. Without
-it, see "Without remote provisioner management" below.
+Remote provisioner management (`"enableAdmin": true` in `ca.json`) is needed for the managed bootstrap and
+for configuring Step CA in the panel. Without it, see "Without remote provisioner management" below.
 
 ## 2. Database access for TinyPKI
 

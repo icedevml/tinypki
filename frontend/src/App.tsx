@@ -9,8 +9,11 @@ const Blueprints = lazy(() => import("./pages/Blueprints"));
 const CertificateDetails = lazy(() => import("./pages/CertificateDetails"));
 const Certificates = lazy(() => import("./pages/Certificates"));
 const Invitations = lazy(() => import("./pages/Invitations"));
+const NamePolicy = lazy(() => import("./pages/NamePolicy"));
+const ProvisionerDetails = lazy(() => import("./pages/ProvisionerDetails"));
 const Provisioners = lazy(() => import("./pages/Provisioners"));
 const Redeem = lazy(() => import("./pages/Redeem"));
+const StepAdmins = lazy(() => import("./pages/StepAdmins"));
 
 const NotFound = () => (
     <Result status="404" title="Page not found"
@@ -30,6 +33,9 @@ export function App() {
                     <Route path="/invitations" element={<Invitations/>}/>
                     <Route path="/blueprints" element={<Blueprints/>}/>
                     <Route path="/provisioners" element={<Provisioners/>}/>
+                    <Route path="/provisioners/:name" element={<ProvisionerDetails/>}/>
+                    <Route path="/name-policy" element={<NamePolicy/>}/>
+                    <Route path="/step-admins" element={<StepAdmins/>}/>
                     <Route path="/admins" element={<Admins/>}/>
                     <Route path="*" element={<NotFound/>}/>
                 </Route>

@@ -3,7 +3,8 @@ import {keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClien
 import {request} from "./client";
 import type {
     Admin, Blueprint, BlueprintSettings, Certificate, CertificateList, CreatedInvitation, IndexStatus, Invitation,
-    InvitationCreate, Me, Provisioner,
+    InvitationCreate, Me, NamePolicy, NamePolicyResponse, Provisioner, ProvisionerCreate, ProvisionerKey, ProvisionerSettings,
+    StepAdmin, StepAdminType, StepCAStatus, StepProvisioner, StepProvisionerDetails, SuperAdminLogin, WebhookSettings,
 } from "./types";
 
 const REFRESH_INTERVAL_MS = 15_000;
@@ -135,4 +136,105 @@ export const useDeleteProvisioner = () => useApiMutation(
 export const useRemoveAdmin = () => useApiMutation(
     (identity: string) => request<void>("DELETE", `/api/admins/${enc(identity)}`),
     ["admins"],
+);
+
+// --- Step CA's configuration ---
+
+const STEP_CA = "/api/step-ca";
+const provisionerPath = (name: string) => `${STEP_CA}/provisioners/${enc(name)}`;
+
+export const useStepCA = () => useQuery({
+    queryKey: ["step-ca"],
+    queryFn: () => request<StepCAStatus>("GET", STEP_CA),
+});
+
+/** All provisioners of Step CA, not only those registered in TinyPKI. */
+export const useStepProvisioners = () => useQuery({
+    queryKey: ["provisioners", "step-ca"],
+    queryFn: async () =>
+        (await request<{ provisioners: StepProvisioner[] }>("GET", `${STEP_CA}/provisioners`)).provisioners,
+});
+
+export const useStepProvisioner = (name: string) => useQuery({
+    queryKey: ["provisioners", "step-ca", name],
+    queryFn: () => request<StepProvisionerDetails>("GET", provisionerPath(name)),
+});
+
+export const useCreateStepProvisioner = () => useApiMutation(
+    (body: ProvisionerCreate) => request<StepProvisionerDetails>("POST", `${STEP_CA}/provisioners`, body),
+    ["provisioners"],
+);
+
+export const useUpdateStepProvisioner = () => useApiMutation(
+    ({name, body}: { name: string; body: ProvisionerSettings & { key?: ProvisionerKey } }) =>
+        request<StepProvisionerDetails>("PUT", provisionerPath(name), body),
+    ["provisioners"],
+);
+
+export const useDeleteStepProvisioner = () => useApiMutation(
+    (name: string) => request<void>("DELETE", provisionerPath(name)),
+    ["provisioners"],
+);
+
+/** Returns the signing secret of a new webhook. */
+export const useSaveWebhook = () => useApiMutation(
+    async ({provisioner, name, isNew, settings}: {
+        provisioner: string; name: string; isNew: boolean; settings: WebhookSettings;
+    }) => {
+        const path = `${provisionerPath(provisioner)}/webhooks`;
+
+        if (isNew) {
+            return (await request<{ secret: string }>("POST", path, {name, ...settings})).secret;
+        }
+
+        await request<void>("PUT", `${path}/${enc(name)}`, settings);
+        return null;
+    },
+    ["provisioners"],
+);
+
+export const useDeleteWebhook = () => useApiMutation(
+    ({provisioner, name}: { provisioner: string; name: string }) =>
+        request<void>("DELETE", `${provisionerPath(provisioner)}/webhooks/${enc(name)}`),
+    ["provisioners"],
+);
+
+export const useNamePolicy = () => useQuery({
+    queryKey: ["name-policy"],
+    queryFn: () => request<NamePolicyResponse>("GET", `${STEP_CA}/policy`),
+});
+
+export const useSaveNamePolicy = () => useApiMutation(
+    (policy: NamePolicy) => request<NamePolicyResponse>("PUT", `${STEP_CA}/policy`, policy),
+    ["name-policy"],
+);
+
+export const useDeleteNamePolicy = () => useApiMutation(
+    () => request<void>("DELETE", `${STEP_CA}/policy`),
+    ["name-policy"],
+);
+
+export const useStepAdmins = () => useQuery({
+    queryKey: ["step-admins"],
+    queryFn: async () => (await request<{ admins: StepAdmin[] }>("GET", `${STEP_CA}/admins`)).admins,
+});
+
+export type StepAdminChange =
+    | { action: "add"; subject: string; provisioner: string; type: StepAdminType }
+    | { action: "type"; admin: StepAdmin; type: StepAdminType }
+    | { action: "remove"; admin: StepAdmin };
+
+export const useChangeStepAdmin = () => useApiMutation(
+    ({change, login}: { change: StepAdminChange; login: SuperAdminLogin }) => {
+        if (change.action === "add") {
+            const {subject, provisioner, type} = change;
+            return request<unknown>("POST", `${STEP_CA}/admins`, {subject, provisioner, type, login});
+        }
+
+        const path = `${STEP_CA}/admins/${enc(change.admin.id)}`;
+        return change.action === "type"
+            ? request<unknown>("POST", `${path}/type`, {type: change.type, login})
+            : request<unknown>("POST", `${path}/remove`, {login});
+    },
+    ["step-admins", "provisioners", "name-policy"],
 );

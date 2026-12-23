@@ -1,111 +1,84 @@
-import {DeleteOutlined, PlusOutlined} from "@ant-design/icons";
-import {
-    Alert, App, Button, Card, Checkbox, Drawer, Flex, Form, Input, Table, type TableColumnsType, Tag, Tooltip, Typography,
-} from "antd";
+import {LoginOutlined, PlusOutlined} from "@ant-design/icons";
+import {Button, Card, Flex, Table, type TableColumnsType, Tag, Tooltip} from "antd";
 import {useState} from "react";
+import {Link} from "react-router";
 
-import {useCreateProvisioner, useDeleteProvisioner, useProvisioners} from "../api/queries";
-import type {Provisioner} from "../api/types";
-import {ConfirmModal} from "../components/ConfirmModal";
+import {useStepCA, useStepProvisioners} from "../api/queries";
+import type {StepProvisioner} from "../api/types";
+import {NotManaged} from "../components/ManagedOnly";
 import {Page, QueryError} from "../components/Page";
-import {TimeText} from "../components/TimeText";
-
-function ProvisionerForm({isFirst, onSaved}: { isFirst: boolean; onSaved: () => void }) {
-    const {message} = App.useApp();
-    const create = useCreateProvisioner();
-
-    const submit = async (values: { name: string; password: string; make_default: boolean }) => {
-        try {
-            await create.mutateAsync({...values, name: values.name.trim()});
-            message.success("Provisioner added");
-            onSaved();
-        } catch {
-            // shown below the form
-        }
-    };
-
-    return (
-        <Form layout="vertical" onFinish={submit} initialValues={{make_default: isFirst}}>
-            <Form.Item name="name" label="Name" rules={[{required: true, whitespace: true}]}
-                       extra="A JWK provisioner that already exists in Step CA.">
-                <Input autoComplete="off"/>
-            </Form.Item>
-            <Form.Item name="password" label="Password" rules={[{required: true}]}
-                       extra="Decrypts the provisioner's key. TinyPKI stores the key, encrypted, and not the password.">
-                <Input.Password autoComplete="new-password"/>
-            </Form.Item>
-            <Form.Item name="make_default" valuePropName="checked"
-                       extra={isFirst ? "The first provisioner is always the default one." : "Used to revoke certificates."}>
-                <Checkbox disabled={isFirst}>Make it the default provisioner</Checkbox>
-            </Form.Item>
-            <Flex vertical gap={16}>
-                {create.error && <Alert type="error" showIcon title={create.error.message}/>}
-                <Button type="primary" htmlType="submit" loading={create.isPending} block>Add provisioner</Button>
-            </Flex>
-        </Form>
-    );
-}
+import {CreateProvisionerDrawer, RegisterProvisionerDrawer} from "../components/ProvisionerForms";
+import {ForgetProvisionerButton} from "../components/ForgetProvisioner";
+import {Empty, Tags} from "../components/Tags";
+import {formatDuration, provisionerUrl} from "../lib/stepca";
 
 export default function Provisioners() {
-    const {message} = App.useApp();
-    const {data, error, isPending, refetch} = useProvisioners();
-    const deleteProvisioner = useDeleteProvisioner();
-    const [adding, setAdding] = useState(false);
-    const [deleting, setDeleting] = useState<Provisioner | null>(null);
+    const {data, error, isPending, refetch} = useStepProvisioners();
+    const {data: stepCA} = useStepCA();
+    const managed = stepCA?.managed ?? false;
+    const [drawer, setDrawer] = useState<"create" | "register" | null>(null);
 
-    const columns: TableColumnsType<Provisioner> = [
+    const columns: TableColumnsType<StepProvisioner> = [
         {
             title: "Name", dataIndex: "name", sorter: (a, b) => a.name.localeCompare(b.name),
-            render: (name: string, o) => <Flex gap={8}>{name}{o.is_default && <Tag color="processing">Default</Tag>}</Flex>,
+            render: (name: string, o) =>
+                managed && o.in_step_ca && (o.type === "JWK" || o.type === "ACME")
+                    ? <Link to={provisionerUrl(name)}>{name}</Link> : name,
         },
-        {title: "Registered", dataIndex: "registered_at", render: (value: string) => <TimeText value={value}/>},
+        {title: "Type", dataIndex: "type", render: (type: string) => <Tag>{type}</Tag>},
+        {
+            title: "In TinyPKI", key: "registered",
+            render: (_, o) => (
+                <Flex gap={4} wrap>
+                    {o.registered ? <Tag color="success">In use</Tag> : <Empty/>}
+                    {o.is_default && <Tooltip title="Used to revoke certificates"><Tag color="processing">Default</Tag></Tooltip>}
+                    {!o.in_step_ca && <Tag color="error">Missing in Step CA</Tag>}
+                </Flex>
+            ),
+        },
+        {
+            title: "Longest certificate", dataIndex: "max_duration",
+            render: (value: string | null) => value ? formatDuration(value) : "CA's default",
+        },
+        ...(managed ? [{
+            title: "CA administrators", dataIndex: "step_admins", render: (value: string[]) => <Tags values={value}/>,
+        }] : []),
         {
             key: "actions", width: 60,
-            render: (_, o) => (
-                <Tooltip title="Delete">
-                    <Button type="text" danger icon={<DeleteOutlined/>} aria-label={`Delete ${o.name}`}
-                            onClick={() => setDeleting(o)}/>
-                </Tooltip>
-            ),
+            // elsewhere it's on the provisioner's own page
+            render: (_, o) => o.registered && (!managed || !o.in_step_ca) && <ForgetProvisionerButton provisioner={o} compact/>,
         },
     ];
 
     return (
         <Page
             title="Provisioners"
-            description="JWK provisioners of Step CA whose keys TinyPKI holds, encrypted in its database. TinyPKI needs at least one to issue and revoke certificates."
+            description="Ways in which Step CA issues certificates. TinyPKI itself needs at least one JWK provisioner whose key it holds, to issue and revoke certificates."
             actions={
-                <Button type="primary" icon={<PlusOutlined/>} disabled={!data} onClick={() => setAdding(true)}>
-                    Add provisioner
-                </Button>
+                <>
+                    <Button icon={<LoginOutlined/>} disabled={!data} onClick={() => setDrawer("register")}>
+                        Use existing in TinyPKI
+                    </Button>
+                    {managed && (
+                        <Button type="primary" icon={<PlusOutlined/>} onClick={() => setDrawer("create")}>
+                            Create provisioner
+                        </Button>
+                    )}
+                </>
             }
         >
             <QueryError error={error} onRetry={() => void refetch()}/>
+            {stepCA && !managed && <NotManaged/>}
             <Card styles={{body: {padding: 0}}}>
-                <Table size="middle" rowKey="name" columns={columns} dataSource={data} loading={isPending} scroll={{x: 480}}
-                       pagination={false} locale={{emptyText: "No provisioners."}}/>
+                <Table size="middle" rowKey={(o) => `${o.type}/${o.name}`} columns={columns} dataSource={data}
+                       loading={isPending} scroll={{x: 640}} pagination={false} locale={{emptyText: "No provisioners."}}/>
             </Card>
-            <Drawer open={adding} size={440} destroyOnHidden title="Add provisioner" onClose={() => setAdding(false)}>
-                <ProvisionerForm isFirst={data?.length === 0} onSaved={() => setAdding(false)}/>
-            </Drawer>
-            {deleting && (
-                <ConfirmModal
-                    open
-                    title={`Delete provisioner ${deleting.name}?`}
-                    okText="Delete"
-                    expected={deleting.name}
-                    onClose={() => setDeleting(null)}
-                    onConfirm={async () => {
-                        await deleteProvisioner.mutateAsync(deleting.name);
-                        message.success("Provisioner deleted");
-                    }}
-                >
-                    <Typography.Paragraph>
-                        TinyPKI will forget the provisioner's key. The provisioner itself stays in Step CA. Client
-                        certificates issued through it will no longer sign in to this panel.
-                    </Typography.Paragraph>
-                </ConfirmModal>
-            )}
+            <CreateProvisionerDrawer open={drawer === "create"} onClose={() => setDrawer(null)}/>
+            <RegisterProvisionerDrawer
+                open={drawer === "register"} onClose={() => setDrawer(null)}
+                isFirst={!data?.some((o) => o.registered)}
+                names={(data ?? []).filter((o) => o.type === "JWK" && !o.registered).map((o) => o.name)}
+            />
         </Page>
     );
 }

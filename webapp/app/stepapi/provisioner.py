@@ -24,14 +24,15 @@ def decrypt_jwk(token: str, password: str) -> dict:
     try:
         jwetoken.deserialize(token, key=JWK.from_password(password))
     except JWException:
-        app_logger.exception("Failed to decode JWT.")
+        app_logger.warning("Failed to decrypt a provisioner key: wrong password?")
         raise HTTPException(401, "Invalid token.")
 
     return json.loads(jwetoken.payload)
 
 
-async def get_provisioner_record(provisioner_name: str) -> dict | None:
-    cursor = None
+async def list_public_provisioners() -> list[dict]:
+    """All provisioners as Step CA publishes them, without their ids and secrets; needs no authentication."""
+    provisioners, cursor = [], None
 
     async with httpx.AsyncClient(verify=await get_step_ca_verify()) as client:
         while True:
@@ -40,14 +41,29 @@ async def get_provisioner_record(provisioner_name: str) -> dict | None:
             res.raise_for_status()
 
             out = res.json()
-            for provisioner in out["provisioners"]:
-                if provisioner.get("type") == "JWK" and provisioner.get("name") == provisioner_name:
-                    return provisioner
-
+            provisioners.extend(out["provisioners"] or [])
             cursor = out["nextCursor"]
 
             if not cursor:
-                break
+                return provisioners
+
+
+async def get_provisioner_record(provisioner_name: str) -> dict | None:
+    for provisioner in await list_public_provisioners():
+        if provisioner.get("type") == "JWK" and provisioner.get("name") == provisioner_name:
+            return provisioner
+
+    return None
+
+
+def encrypt_jwk(key: JWK, password: str) -> str:
+    """The provisioner's private key encrypted with a password, in the format Step CLI expects."""
+    token = jwe.JWE(
+        key.export_private().encode("utf-8"),
+        recipient=JWK.from_password(password),
+        protected={"alg": "PBES2-HS256+A128KW", "enc": "A256GCM", "cty": "jwk+json", "p2c": 600000},
+    )
+    return token.serialize(compact=True)
 
 
 async def get_provisioner_jwk(provisioner_name: str, *, password: str | None = None,
