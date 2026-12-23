@@ -172,6 +172,25 @@ export interface Template {
     data: string;
 }
 
+export type CertificateUsage = "server" | "client";
+
+/** Certificate settings that don't need a template to be written. */
+export interface SimpleX509Template {
+    usages: CertificateUsage[];
+    /** With any of these, only the Common Name is taken from the CSR's subject. */
+    organization: string | null;
+    organizational_unit: string | null;
+    country: string | null;
+    crl_url: string | null;
+}
+
+export interface CRLStatus {
+    available: boolean;
+    url: string | null;
+    /** If there are any, certificates have to point to one of them. */
+    idp_urls: string[];
+}
+
 export interface ACMESettings {
     force_cn: boolean;
     require_eab: boolean;
@@ -227,7 +246,22 @@ export interface WebhookSettings {
     auth: WebhookAuth | null;
 }
 
+export interface ProvisionerUpdate extends ProvisionerSettings {
+    key?: ProvisionerKey;
+    /** Instead of x509_template. */
+    x509_simple?: SimpleX509Template | null;
+    /** The one the settings are based on; the update is refused if it's outdated. */
+    revision?: string;
+}
+
 export interface StepProvisionerDetails extends StepProvisioner, ProvisionerSettings {
+    revision: string;
+    /** null: the template was written by hand, here or with any other tool. */
+    x509_simple: SimpleX509Template | null;
+    /** Can't be removed from the simple settings. */
+    required_usages: CertificateUsage[];
+    x509_base_template: string;
+    ssh_base_template: string;
     type: ProvisionerType;
     jwk: { key_id: string | null; algorithm: string; public_key: string; has_encrypted_key: boolean } | null;
     webhooks: Webhook[];

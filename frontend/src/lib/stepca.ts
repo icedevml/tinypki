@@ -1,4 +1,6 @@
-import type {ACMESettings, Claims, Durations, NamePolicy, Template} from "../api/types";
+import type {
+    ACMESettings, CertificateUsage, Claims, CRLStatus, Durations, NamePolicy, SimpleX509Template, Template,
+} from "../api/types";
 
 export const CHALLENGES = [
     {value: "HTTP_01", label: "http-01"},
@@ -95,4 +97,35 @@ export function formatDuration(value: string): string {
     const short = value.replace(/^(\d+h)0m0s$/, "$1").replace(/^((?:\d+h)?\d+m)0s$/, "$1");
     const hours = /^(\d+)h$/.exec(short)?.[1];
     return hours && Number(hours) >= 48 && Number(hours) % 24 === 0 ? `${short} (${Number(hours) / 24} days)` : short;
+}
+
+export const USAGES: { value: CertificateUsage; label: string }[] = [
+    {value: "server", label: "Server"}, {value: "client", label: "Client"},
+];
+
+/** Form values as the API expects them. */
+export const cleanSimple = (s: Partial<SimpleX509Template> | undefined): SimpleX509Template => ({
+    usages: USAGES.map((u) => u.value).filter((u) => s?.usages?.includes(u)),
+    organization: text(s?.organization),
+    organizational_unit: text(s?.organizational_unit),
+    country: text(s?.country)?.toUpperCase() ?? null,
+    crl_url: text(s?.crl_url),
+});
+
+/** The template that simple settings stand for; the same as in webapp/app/internal/x509_template.py. */
+export function renderTemplate(base: string, s: SimpleX509Template): string {
+    const fixed = ([["organization", s.organization], ["organizationalUnit", s.organizational_unit], ["country", s.country]])
+        .filter(([, value]) => value).map(([key, value]) => `, "${key}": ${JSON.stringify(value)}`).join("");
+    const usages = s.usages.map((u) => `"${u}Auth"`).join(", ");
+    const crl = s.crl_url ? `,\n\t"crlDistributionPoints": [${JSON.stringify(s.crl_url)}]` : "";
+
+    return base
+        .replace(/"subject": \{\{ toJson (\S+) }}/, (all, source: string) =>
+            fixed ? `"subject": {"commonName": {{ toJson ${source}.CommonName }}${fixed}}` : all)
+        .replace(/"extKeyUsage": \[.*]/, () => `"extKeyUsage": [${usages}]${crl}`);
+}
+
+/** Whether clients would refuse the CRL, because it names other addresses than certificates do. */
+export function crlMismatch(certificates: string, crl: CRLStatus | undefined): boolean {
+    return !!crl?.idp_urls.length && !crl.idp_urls.some((url) => certificates.includes(url));
 }

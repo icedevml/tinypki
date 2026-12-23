@@ -6,7 +6,8 @@ import {certificateStatus, certificateTitle, flatten, invitationStatus} from "./
 import {generatePKCS12Password, normalizeRedeemCode, parseKeyAlgorithm} from "./redeem";
 import {sanProblem} from "./san";
 import {
-    cleanClaims, cleanTemplate, emptyPolicy, formatDuration, NEW_CLAIMS, provisionerUrl, refusedNames, withDefaults,
+    cleanClaims, cleanSimple, cleanTemplate, crlMismatch, emptyPolicy, formatDuration, NEW_CLAIMS, provisionerUrl, refusedNames,
+    renderTemplate, withDefaults,
 } from "./stepca";
 
 const NOW = Date.UTC(2026, 5, 1);
@@ -129,6 +130,22 @@ describe("Step CA provisioner settings", () => {
         expect(claims.x509).toEqual({min: null, default: "24h", max: null});
         expect(cleanTemplate({template: " ", data: ""})).toBeNull();
         expect(cleanTemplate({template: "{}"})).toEqual({template: "{}", data: ""});
+    });
+
+    it("generates templates from simple settings", () => {
+        const base = '{\n\t"subject": {{ toJson .Subject }},\n\t"extKeyUsage": ["serverAuth", "clientAuth"]\n}';
+        expect(renderTemplate(base, cleanSimple({usages: ["client", "server"], organization: " ", crl_url: ""}))).toBe(base);
+        expect(renderTemplate(base, cleanSimple({
+            usages: ["client"], organization: 'Żółw "$&"', country: "pl", crl_url: "http://a/$&crl",
+        }))).toBe('{\n\t"subject": {"commonName": {{ toJson .Subject.CommonName }}, "organization": "Żółw \\"$&\\"", '
+            + '"country": "PL"},\n\t"extKeyUsage": ["clientAuth"],\n\t"crlDistributionPoints": ["http://a/$&crl"]\n}');
+    });
+
+    it("notices a CRL that is published elsewhere", () => {
+        const crl = {available: true, url: "http://a/crl", idp_urls: ["http://a/crl"]};
+        expect(crlMismatch("http://b/crl", crl)).toBe(true);
+        expect(crlMismatch('["http://a/crl"]', crl)).toBe(false);
+        expect(crlMismatch("http://b/crl", {...crl, idp_urls: []})).toBe(false);
     });
 
     it("shortens durations", () => {

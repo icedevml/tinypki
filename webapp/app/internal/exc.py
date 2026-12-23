@@ -34,6 +34,7 @@ class TinyPKIErrorReason(Enum):
     STEPCA_NOT_MANAGED = "TinyPKI doesn't manage this Step CA. Enable remote provisioner management and run TinyPKI's bootstrap in the managed mode."
     STEPCA_LOGIN_FAILED = "Unable to act as this Step CA super administrator: wrong provisioner, password or subject."
     STEPCA_CHANGE_REVERTED = "The change was reverted, because it would lock TinyPKI out of Step CA."
+    PROVISIONER_CHANGED = "The provisioner has been changed in the meantime. Reload it and try again."
     PROVISIONER_IN_USE = "TinyPKI or a Step CA administrator depends on this provisioner."
     UNSUPPORTED_PROVISIONER = "Only JWK and ACME provisioners can be managed in TinyPKI."
     UNACCEPTABLE_CERT_DURATION = "The specified certificate validity duration is unacceptable by the selected JWK provisioner's policy."

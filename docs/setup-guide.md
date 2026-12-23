@@ -198,6 +198,24 @@ provisioner used by a Step CA super admin can only be changed with Step CLI.
 > Also avoid `step ca admin update`: until its next restart, Step CA then miscounts its super admins and may refuse to
 > remove any of them, or let you remove the last one. The panel removes and adds the admin instead.
 
+### Certificate templates
+
+Except for `tinypki`, provisioners use Step CA's default X.509 template, whose certificates don't say where the CRL is.
+The simple view of a provisioner's template sets:
+
+- whether certificates are for servers, clients or both. What TinyPKI itself needs, such as clients for `tinypki`,
+  can't be turned off;
+- an organization, organizational unit and country for every certificate. If any of them is set, only the Common Name is
+  taken from the CSR's subject, and everything else in it is ignored;
+- the address of the CRL.
+
+It applies to new certificates; renewed ones keep what they had. The advanced view edits the template itself, starting
+with the current one.
+
+TinyPKI offers the simple view as long as the template is exactly one that it would write itself. Once it has been
+edited, in the advanced view or with any other tool, only the advanced view is left; clearing the template returns to Step
+CA's default one. Settings changed elsewhere after the page was opened are never overwritten.
+
 ### What isn't available
 
 * External Account Binding keys, and name policies of single provisioners or ACME accounts: open source Step CA answers

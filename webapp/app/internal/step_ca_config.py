@@ -7,7 +7,9 @@ policies of single provisioners and ACME accounts. A policy sent inside a provis
 memory until the CA restarts, so it isn't offered either.
 """
 import base64
+import hashlib
 import json
+import re
 from typing import Annotated, Any, Literal, Optional
 from urllib.parse import urlsplit
 
@@ -19,6 +21,7 @@ from jwcrypto.jwk import JWK
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints, model_validator
 
 from .duration import parse_go_duration
+from .x509_template import STEP_DEFAULT, STEP_SUBJECT, recognize, render
 from .validators import GoDuration, NonEmptyStr
 
 ACMEChallenge = Literal["HTTP_01", "DNS_01", "TLS_ALPN_01", "DEVICE_ATTEST_01"]
@@ -169,6 +172,91 @@ def template_to_step(template: Optional[Template]) -> Optional[dict]:
     }
 
 
+def _crl_url(value: str) -> str:
+    # it becomes a part of a Go template
+    if not re.fullmatch(r"[!-~]+", value) or re.search(r'["\\\\<>`{}|^]', value):
+        raise ValueError("the address contains characters that aren't allowed in a URL")
+
+    return _http_url(value)
+
+
+def _fixed_name(value: str) -> str:
+    # it becomes a part of a Go template
+    if "{{" in value or not value.isprintable():
+        raise ValueError("the value contains characters that aren't allowed here")
+
+    return value
+
+
+FixedName = Annotated[str, StringConstraints(strip_whitespace=True, max_length=64), AfterValidator(_fixed_name)]
+CertificateUsage = Literal["server", "client"]
+
+
+class SimpleX509Template(BaseModel):
+    """What can be set without writing a template."""
+    usages: list[CertificateUsage] = Field(default=["server", "client"], min_length=1,
+                                           description="Extended key usage: TLS server and client authentication")
+    organization: Optional[FixedName] = Field(
+        default=None, description="Put into every certificate. With any of these fields, only the Common Name is taken "
+                                  "from the CSR's subject")
+    organizational_unit: Optional[FixedName] = None
+    country: Optional[Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True,
+                                                       pattern=r"^([A-Za-z]{2})?$")]] = None
+    crl_url: Optional[Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(_crl_url)]] = Field(
+        default=None, description="CRL distribution point put into certificates")
+
+
+def simple_template_from_step(data: Optional[dict]) -> Optional[SimpleX509Template]:
+    """None if the template isn't one that TinyPKI writes."""
+    template = template_from_step(data)
+
+    if not template or not (template.template or template.data):
+        return SimpleX509Template()
+
+    if template.data.strip() or not (recognized := recognize(template.template)):
+        return None
+
+    return SimpleX509Template.model_construct(**recognized[1])
+
+
+def _subject_source(data: Optional[dict]) -> str:
+    recognized = recognize(template_from_step(data).template) if data else None
+    return recognized[0] if recognized else STEP_SUBJECT
+
+
+def base_template(data: Optional[dict]) -> str:
+    """What a template made from simple settings, or written by hand from scratch, starts with."""
+    return render(_subject_source(data))
+
+
+def simple_template_to_step(simple: SimpleX509Template, old: Optional[dict]) -> Optional[dict]:
+    return x509_template_to_step(Template(template=render(_subject_source(old), **simple.model_dump())))
+
+
+def x509_template_to_step(template: Optional[Template]) -> Optional[dict]:
+    # nothing is stored for Step CA's own default, so that it stays the default
+    if template and template.template == STEP_DEFAULT and not template.data.strip():
+        return None
+
+    return template_to_step(template)
+
+
+DEFAULT_SSH_TEMPLATE = """{
+	"type": {{ toJson .Type }},
+	"keyId": {{ toJson .KeyID }},
+	"principals": {{ toJson .Principals }},
+	"extensions": {{ toJson .Extensions }},
+	"criticalOptions": {{ toJson .CriticalOptions }}
+}"""
+
+
+def ssh_template_to_step(template: Optional[Template]) -> Optional[dict]:
+    if template and template.template == DEFAULT_SSH_TEMPLATE and not template.data.strip():
+        return None
+
+    return template_to_step(template)
+
+
 # --- ACME ---
 
 def _pem_bundle(value: str) -> str:
@@ -225,6 +313,18 @@ def acme_to_step(acme: ACMESettings) -> dict:
         "website": acme.website or "",
         "caaIdentities": acme.caa_identities,
     }
+
+
+def settings_revision(record: dict) -> str:
+    """
+    Changes whenever something that an update of the provisioner's settings would overwrite does, but not with different
+    ways of storing the same settings.
+    """
+    acme = (record.get("details") or {}).get("ACME")
+    models = [claims_from_step(record.get("claims")), template_from_step(record.get("x509Template")),
+              template_from_step(record.get("sshTemplate")), acme_from_step(acme) if acme is not None else None]
+    settings = [record["name"], *(m.model_dump() if m else None for m in models)]
+    return hashlib.sha256(json.dumps(settings, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
 # --- JWK ---

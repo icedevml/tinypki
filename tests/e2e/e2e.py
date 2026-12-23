@@ -374,6 +374,68 @@ def test_bundle(args, workdir: str) -> None:
             ca("DELETE", "/provisioners/admin", 409)
             ca("PUT", "/provisioners/admin", 409, name="admin", key={"mode": "generate", "password": password})
 
+        with step("bundle: simple certificate settings and templates written by hand"):
+            crl_url = f"http://{HOST}:{HTTP_PORT}/public/api/crl"
+            crl = ca("GET", "/crl")
+            check(crl == {"available": True, "url": crl_url, "idp_urls": [crl_url]}, f"CRL: {crl}")
+            default = {"usages": ["server", "client"], "organization": None, "organizational_unit": None, "country": None,
+                       "crl_url": None}
+            own = ca("GET", "/provisioners/tinypki")
+            check(own["x509_simple"] == {**default, "crl_url": crl_url}, f"bootstrap's template: {own}")
+            check(own["required_usages"] == ["server", "client"], f"required usages: {own}")
+
+            # TinyPKI needs its own provisioner for signing in; other parts of the CSR's subject give way to fixed ones
+            own_path, keep = "/provisioners/tinypki", {"name": "tinypki", "claims": own["claims"]}
+            ca("PUT", own_path, 409, **keep, x509_simple={"usages": ["server"]})
+            ca("PUT", own_path, **keep, x509_simple={"crl_url": crl_url, "organization": "Fixed"})
+            code = https.json("POST", "/api/invitations/default", cert=adm, body={
+                "subject_mode": "DEFAULT", "invitation_validity_days": 1,
+                "req_default": {"subject_common_name": "fixed-name", "subject_alt_names": ["dns:fixed.e2e.lan"]},
+            })["redeem_code"]
+            fixed = redeem_client_side(https, workdir, code, "fixed", "/CN=fixed-name/O=Mine/L=Here", "DNS:fixed.e2e.lan")
+            subject = openssl("x509", "-in", fixed[0], "-noout", "-subject", "-nameopt", "RFC2253").strip()
+            check(subject == "subject=CN=fixed-name,O=Fixed", f"fixed subject: {subject}")
+            restored = ca("PUT", own_path, **keep, x509_simple={"crl_url": crl_url})
+            check(restored["x509_template"] == own["x509_template"], "TinyPKI's template must be restored")
+
+            path = "/provisioners/templates"
+            new = ca("POST", "/provisioners", 201, name="templates", type="JWK", key={"mode": "generate", "password": password})
+            check(new["x509_template"] is None and new["x509_simple"] == default, f"new provisioner: {new}")
+            ca("PUT", path, 422, name="templates", x509_simple={"crl_url": 'http://a/{{ "x" }}'})
+            ca("PUT", path, 422, name="templates", x509_simple={"organization": '{{ "x" }}'})
+            ca("PUT", path, 422, name="templates", x509_simple={"usages": []})
+            settings = {"usages": ["client"], "organization": 'Żółw "A" \\ <&>', "organizational_unit": "IT, \"country\": \"X\"",
+                        "country": "pl", "crl_url": crl_url}
+            simple = ca("PUT", path, name="templates", x509_simple=settings, revision=new["revision"])
+            check(simple["x509_simple"] == {**settings, "country": "PL"}, f"simple settings: {simple}")
+            ca("PUT", path, 409, name="templates", x509_simple={"crl_url": None}, revision=new["revision"])  # outdated
+            dc("exec", "-T", "ca", "sh", "-c", issue.replace("--provisioner devices", "--provisioner templates"), "sh", password)
+            text = dc("exec", "-T", "ca", "step", "certificate", "inspect", "/tmp/x.crt").stdout
+            check(crl_url in text and "Client Authentication" in text and "Server Authentication" not in text
+                  and "CN=x.lan" in text and "C=PL" in text and "Żółw" in text, f"certificate: {text}")
+
+            # Step CA's default template is the one shown as a start for writing another
+            base = new["x509_base_template"]
+            same = ca("PUT", path, name="templates", x509_template={"template": base})
+            check(same["x509_template"] is None and same["x509_simple"] == default, f"default template: {same}")
+
+            # changed with another tool: not simple any more, and not overwritten by simple settings
+            step_ca = ("umask 077; step ca certificate step /tmp/s.crt /tmp/s.key --force --provisioner admin "
+                         "--provisioner-password-file /run/secrets/ca/password --not-after 10m "
+                         "--ca-url https://localhost:9000 --root /home/step/certs/root_ca.crt && "
+                         "printf %s \"$1\" > /tmp/t.tpl && step ca provisioner update templates --x509-template /tmp/t.tpl "
+                         "--admin-cert /tmp/s.crt --admin-key /tmp/s.key "
+                         "--ca-url https://localhost:9000 --root /home/step/certs/root_ca.crt")
+            before = same["revision"]
+            dc("exec", "-T", "ca", "sh", "-c", step_ca, "sh", base.replace('"serverAuth"', '"codeSigning"'))
+            changed = ca("GET", path)
+            check(changed["x509_simple"] is None and changed["revision"] != before, f"changed by Step CLI: {changed}")
+            check('"codeSigning"' in changed["x509_template"]["template"], f"template: {changed}")
+            ca("PUT", path, 409, name="templates", x509_simple={"crl_url": crl_url})
+            ca("PUT", path, 409, name="templates", x509_template=None, revision=before)
+            check(ca("GET", path) == changed, "the template must be unchanged")
+            ca("DELETE", path, 204)
+
         with step("bundle: name policy and Step CA's administrators"):
             required = [n["name"] for n in ca("GET", "/policy")["required_names"]]
             check(set(required) == {"step", "tinypki-admin", HOST}, f"required names: {required}")
