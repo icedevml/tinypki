@@ -11,8 +11,12 @@ minimized hassle.
 * Detailed view for each X.509 Certificate with the ability to revoke it;
 * Invitations - generate a one-time code that other person/device could redeem for a certificate using a simple
   in-browser key generation and certificate collection process;
-* Administrators - sign in with client certificates issued through TinyPKI, onboarded with administrator invitations;
-  revocation takes effect immediately;
+* Additional verification - an invitation can also require a one-time code sent by e-mail or SMS, or signing in with an
+  account at GitHub, Google, Keycloak or any other OpenID Connect or OAuth 2.0 provider;
+* Self-service - people who sign in with such a provider, and meet the conditions you set, get certificates without an
+  invitation;
+* Administrators and operators - sign in with client certificates issued through TinyPKI; operators only invite people and
+  revoke certificates; revocation takes effect immediately;
 * Step CA configuration - manage JWK and ACME provisioners, webhooks, the name policy and Step CA's administrators;
 * Bootstrap - TinyPKI sets up its own provisioner and Step CA admin and prints a setup link for the first administrator;
 
@@ -24,9 +28,14 @@ a separate application that uses only the public JSON API served by the backend 
 ```
 curl -O https://raw.githubusercontent.com/icedevml/tinypki/master/compose.yml
 echo "TINYPKI_HOSTNAME=pki.example.lan" > .env
+echo "TINYPKI_CA_NAME=Example Ltd" >> .env
 docker compose up -d
 docker compose logs bootstrap
 ```
+
+`TINYPKI_CA_NAME` is the name that people see in certificates ("Example Ltd Root CA"). Choose it now: it can't be changed
+once the CA exists. TinyPKI listens on ports 80 and 443; see the
+[Setup Guide](docs/setup-guide.md#configuration) to change that.
 
 The last command prints the setup link and code for the first administrator. See the [Demo Guide](docs/demo-guide.md)
 for the details. Images are published to `ghcr.io/icedevml/tinypki`, `ghcr.io/icedevml/tinypki-frontend` and

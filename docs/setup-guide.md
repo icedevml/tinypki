@@ -7,15 +7,39 @@
 
 ## Configuration
 
-The whole bundle is a single `compose.yml`. Its only setting is the hostname (and optionally the ports) in `.env`
-next to it:
+The whole bundle is a single `compose.yml`. Its settings are in `.env` next to it; two of them matter from the start:
 ```
 TINYPKI_HOSTNAME=pki.example.lan
-TINYPKI_HTTPS_PORT=443
-TINYPKI_HTTP_PORT=80
+TINYPKI_CA_NAME=Example Ltd
 ```
-Everything else follows from it: TinyPKI's public URL, the CRL distribution point and Step CA's CRL Issuing
-Distribution Point, and the name Caddy obtains its certificate for. Defaults: `tinypki.localhost`, `9443` and `9080`.
+TinyPKI's public URL, the CRL distribution point and Step CA's CRL Issuing Distribution Point, and the name Caddy obtains
+its certificate for follow from the hostname. The rest is optional:
+
+| Variable | Default | |
+|---|---|---|
+| `TINYPKI_HOSTNAME` | `tinypki.localhost` | see [Hostname](#hostname) |
+| `TINYPKI_CA_NAME` | `TinyPKI` | see [Name of the CA](#name-of-the-ca) |
+| `TINYPKI_HTTPS_PORT`, `TINYPKI_HTTP_PORT` | `443`, `80` | see [Ports](#ports) |
+| `TINYPKI_PUBLIC_ACME`, `TINYPKI_PUBLIC_ACME_EMAIL` | | see [Caddy's certificate](#caddys-certificate) |
+| `TINYPKI_LANDING_URL` | | see [Certificates without access to the panel](#certificates-without-access-to-the-panel) |
+| `TINYPKI_SMTP_...`, `TINYPKI_TWILIO_...` | | see [Verifying invited people](#verifying-invited-people) |
+
+### Name of the CA
+
+`TINYPKI_CA_NAME` becomes a part of the CA's certificates: `Example Ltd Root CA` and `Example Ltd Intermediate CA`. It is
+used only when the CA is created, on the first start. Afterwards it can't be changed without replacing the CA and every
+certificate; `ca` then logs a warning if the variable has another value.
+
+### Ports
+
+> [!IMPORTANT]
+> The defaults used to be `9443` and `9080`. If your installation used them, add them to `.env` **before upgrading**:
+> ```
+> TINYPKI_HTTPS_PORT=9443
+> TINYPKI_HTTP_PORT=9080
+> ```
+> The CRL's address, with its port, is a part of every certificate that has been issued, and people have bookmarked the
+> address of the panel.
 
 ### Hostname
 
@@ -23,8 +47,8 @@ Distribution Point, and the name Caddy obtains its certificate for. Defaults: `t
   Browsers resolve these names to the machine they run on, without DNS or `/etc/hosts`, so other machines can't reach
   TinyPKI under them. Step CA can't validate such names with ACME; TinyPKI issues Caddy's certificate through its own
   provisioner instead and renews it 30 days before it expires.
-* For any other name, set up DNS (or `/etc/hosts`) so that it points to TinyPKI. Caddy obtains the certificate from
-  Step CA's ACME provisioner.
+* For any other name, set up DNS (or `/etc/hosts`) so that it points to TinyPKI. Caddy obtains the certificate with
+  ACME, see below.
 
 Choose the hostname before issuing certificates: the CRL's URL is a part of every certificate. After changing it, run
 bootstrap by hand (see below), so that new certificates get the new URL.
@@ -32,13 +56,33 @@ bootstrap by hand (see below), so that new certificates get the new URL.
 > [!NOTE]
 > The default used to be `tinypki.home`. To keep it in an existing installation, set `TINYPKI_HOSTNAME=tinypki.home`.
 
+### Caddy's certificate
+
+By default, the panel's own certificate is from your CA, so people see a warning until they trust its root. If TinyPKI can
+be reached from the Internet, a public CA can issue this one certificate instead:
+```
+TINYPKI_PUBLIC_ACME=letsencrypt
+TINYPKI_PUBLIC_ACME_EMAIL=pki@example.com
+```
+`TINYPKI_PUBLIC_ACME` can also be the `https://` address of another CA's ACME directory. The e-mail address is optional.
+
+* The hostname has to be in public DNS, and port 80 or 443 of that address has to lead to Caddy: public CAs connect to
+  these two ports only.
+* Names in certificates of public CAs are published in Certificate Transparency logs, so everybody can learn your
+  hostname.
+* There is no fallback. If the public CA refuses, Caddy has no certificate and the panel can't be opened; the reason is in
+  `docker compose logs caddy`. Remove the variable to return to your own CA.
+* Only the panel's certificate changes. The ones TinyPKI issues, and what Caddy accepts for signing in, are still from your
+  CA. Names ending with `.localhost` can't have a public certificate.
+
+### Plain HTTP
 
 The CRL is served over plain HTTP at `http://TINYPKI_HOSTNAME:TINYPKI_HTTP_PORT/public/api/crl`; every other HTTP
 request is redirected to HTTPS.
 
 TinyPKI always sends `Strict-Transport-Security`: after their first visit, browsers use HTTPS for this hostname only
 and don't offer to ignore certificate errors. With the standard ports that changes nothing. With other ports (like
-the defaults `9080` and `9443`) a browser no longer opens `http://TINYPKI_HOSTNAME:9080/...`, not even the CRL; clients
+`9080` and `9443`) a browser no longer opens `http://TINYPKI_HOSTNAME:9080/...`, not even the CRL; clients
 that check revocation aren't browsers and aren't affected. Don't serve anything else over plain HTTP under the same
 hostname.
 
@@ -111,20 +155,28 @@ doesn't match.
 ## Onboarding the first administrator
 
 1. Open the setup link from the logs, enter the code and obtain the administrator certificate.
-2. Download `https://tinypki.localhost:9443/public/api/roots.pem`, check its fingerprint against the logs and import it
+2. Download `https://tinypki.localhost/public/api/roots.pem`, check its fingerprint against the logs and import it
    as a trusted root CA in your system/browser.
 3. Import the administrator certificate as a client certificate in your system/browser.
-4. Visit `https://tinypki.localhost:9443` and select your client certificate.
+4. Visit `https://tinypki.localhost` and select your client certificate.
 
 > [!TIP]
-> Your may need to restart the browser before your new certificates are correctly recognized.
+> Browsers remember that no certificate was chosen before. If yours doesn't ask for the new one, restart it (close all
+> windows) or try a private (incognito) window.
 
-## Administrators
+## Panel users
 
-Administrators are managed on the "Administrators" page (and `/api/admins`). A client certificate signs in to the
-dashboard and the API when:
+Panel users are managed on the "Panel users" page (and `/api/admins`). There are two roles:
 
-* its Common Name, a DNS SAN or an e-mail SAN equals an administrator's identity,
+* **Administrators** can do everything, including Step CA's configuration.
+* **Operators** do the everyday work. They see all certificates, invitations and accounts, invite people with the blueprints
+  marked "Operators can invite people with it" (new blueprints aren't), and revoke certificates and block accounts. They
+  can't revoke certificates of panel users, invite new ones, or see and change any configuration.
+
+The API enforces this; the panel only hides what an operator can't use. A role can be changed on the same page and applies at
+once, also to certificates issued before. A client certificate signs in to the panel and the API when:
+
+* its Common Name, a DNS SAN or an e-mail SAN equals a panel user's identity,
 * it was issued through a provisioner that is allowed for signing in, by default only `tinypki` (the same name from
   any other provisioner of the CA isn't enough, also if it's registered in TinyPKI),
 * it is in TinyPKI's index of Step CA's database, not expired and not revoked.
@@ -136,12 +188,13 @@ revocations could be missing from the index. Removing an administrator revokes a
 works any more, also if the same name is invited again. The last administrator with a valid certificate can't be removed. Deleting an administrator invitation that
 wasn't redeemed also removes its identity, unless a valid certificate or another pending invitation stands for it.
 
-Who becomes an administrator depends on the blueprint. Everyone invited with a blueprint "for administrators of this
-panel" (`"grants_admin": true` in the API), such as `admin`, which bootstrap creates, is one: the invitation's identity
-(the Common Name, or else the first DNS or e-mail SAN) can sign in. Everyone invited with any other blueprint is a regular
-user, so create at least one more blueprint for them. Changing this setting of a blueprint applies to new invitations
-only. Regular invitations can't use an administrator's identity. A name that isn't
-an administrator's yet can't be invited as one while valid certificates with that name exist (from a provisioner
+Who becomes a panel user depends on the blueprint's setting "Access to this panel" (`grants_role` in the API: `ADMIN`,
+`OPERATOR` or `null`). Everyone invited with a blueprint that has a role there, such as `admin`, which bootstrap creates, gets
+it: the invitation's identity (the Common Name, or else the first DNS or e-mail SAN) can sign in. Everyone invited with any
+other blueprint is a regular user, so create at least one more blueprint for them, and one with the role "Operator" if you
+need it. Changing this setting of a blueprint applies to new invitations only. Somebody who already has the other role can't
+be invited; change their role instead. Regular invitations can't use a panel user's identity. A name that isn't
+a panel user's yet can't be invited as one while valid certificates with that name exist (from a provisioner
 allowed for signing in): they would become administrator certificates at once. Revoke them first.
 
 Which provisioners are allowed for signing in is changed on the provisioner's page ("Allow signing in", or
@@ -156,7 +209,7 @@ Administrators with certificates from other provisioners need new ones, or that 
 
 Before blueprints had this setting, it was chosen for each invitation. The upgrade leaves existing blueprints (also the
 one named `default`) for regular users and adds the blueprint `admin` for administrators. Administrators and invitations
-stay as they are. In the API, `grants_admin` moved from invitations to blueprints, and `not_after_days` and
+stay as they are. In the API, `grants_role` of blueprints replaces `grants_admin`, and `not_after_days` and
 `invitation_validity_days` became `not_after` and `invitation_validity`, with a unit: `12h`, `90d`, `1y`. Requests with
 the old fields are refused.
 
@@ -171,6 +224,107 @@ docker compose exec webapp python -m app.cli admin-link tinyadmin
 It uses a blueprint for administrators, and creates one if there is none. If their provisioners aren't allowed for
 signing in, allow one first with
 `python -m app.cli allow-sign-in <provisioner>`.
+
+### Certificates without access to the panel
+
+Somebody who opens the panel with a valid certificate that isn't a panel user's sees that their certificate works. With
+`TINYPKI_LANDING_URL=https://intranet.example.com` in `.env`, there is also a button that takes them there. All other
+endpoints of the API still refuse them; revoked and expired certificates are errors.
+
+## Verifying invited people
+
+By default, whoever has the invitation code gets the certificate. An invitation can require more, in any combination:
+
+* **a code sent by e-mail** to an address you enter,
+* **a code sent by SMS** to a number you enter,
+* **signing in** with an [identity provider](#identity-providers), with any account, or only with the one that has a given
+  username or e-mail address.
+
+The recipient sees only a part of the address or number. Codes have 6 digits, work for 10 minutes and allow 5 attempts; one
+can be sent per minute, and 10 per day, to one address. What has been confirmed counts only in the browser that did it, for 30
+minutes. If the identity provider vouches for the same e-mail address, no code is sent to it.
+
+E-mail needs an SMTP server, in `.env`:
+```
+TINYPKI_SMTP_HOST=smtp.example.com
+TINYPKI_SMTP_FROM=pki@example.com
+TINYPKI_SMTP_USERNAME=pki@example.com
+TINYPKI_SMTP_PASSWORD=...
+```
+`TINYPKI_SMTP_SECURITY` is `starttls` (default, port 587), `tls` (port 465) or `none` (port 25; only for a server on the same
+host or network); `TINYPKI_SMTP_PORT` changes the port. The server's certificate has to be from a public CA or from this
+Step CA.
+
+SMS are sent through [Twilio](https://www.twilio.com/docs/messaging):
+```
+TINYPKI_TWILIO_ACCOUNT_SID=AC...
+TINYPKI_TWILIO_AUTH_TOKEN=...
+TINYPKI_TWILIO_FROM=+15005550006
+```
+`TINYPKI_TWILIO_FROM` is a number you have there, or the SID of a messaging service (`MG...`).
+
+Run `docker compose up -d` after changing `.env`, and `doctor --deep` to check the connection to the SMTP server. If a
+message can't be sent, the reason is in `docker compose logs webapp`.
+
+## Identity providers
+
+People can prove who they are with an account elsewhere: at any OpenID Connect provider (Google, Microsoft Entra ID,
+Keycloak, Authentik, ...), or at a service that only has OAuth 2.0, such as GitHub. Add it on the "Identity providers" page.
+The form is filled in for the best known ones; you need to:
+
+1. register an application at the provider, with the redirect URI that the form shows,
+2. enter its client ID and secret (stored encrypted with TinyPKI's master secret),
+3. press "Test signing in" on the list. It shows what the provider sent and what TinyPKI made of it, and issues nothing.
+
+A provider never gives access to the panel. It is used by invitations that require signing in, and by blueprints available
+without an invitation.
+
+### Mapping
+
+Each provider names its data differently. The mapping says where the attributes are, with
+[JMESPath](https://jmespath.org/tutorial.html) expressions:
+
+| Attribute | |
+|---|---|
+| `id` | Identifies the account; it must never change or pass to another person. OpenID Connect: always the claim `sub` |
+| `username`, `name`, `email` | Can be used in certificates and conditions |
+| `email_verified` | The provider vouches for the address. If it's anything but true, TinyPKI sends a code to it before it counts |
+| `groups` | A list, for conditions |
+| others | Any name you choose, for conditions |
+
+With OpenID Connect, the expressions are applied to the claims of the ID token and of the userinfo endpoint. With OAuth 2.0,
+you enter the addresses to read the user's data from, each with a name, and the expressions start with these names: for GitHub,
+`user.login`, or `emails[?primary].email | [0]`.
+
+### Certificates without an invitation
+
+A blueprint that is "Available without an invitation" gives certificates to people who sign in at
+`https://TINYPKI_HOSTNAME/code` with the provider chosen there:
+
+* **Conditions** limit who gets one: an attribute has to be one of the given values (for lists such as `groups`, any element),
+  or the e-mail address has to be in one of the given domains. All conditions have to be met.
+
+  > [!CAUTION]
+  > Without conditions, *everybody* with an account at the provider gets a certificate. That's fine for your own Keycloak;
+  > for GitHub or Google it's the whole world.
+* **Names** in the certificate come from the account: `{username}`, `{email}`, `{name}` or `{id}`, also inside a longer name such
+  as `dns:{username}.example.com`. E-mail addresses are confirmed with a code unless the provider vouches for them.
+* A name can't be used if it's reserved, a panel user's, or in a valid certificate or a pending invitation of somebody else.
+* An account can have 3 valid certificates of the blueprint by default.
+
+Such a blueprint can't give access to the panel. Invitations with it work as with any other.
+
+### Accounts
+
+The "Accounts" page lists everybody who got a certificate by signing in, with their valid certificates.
+
+> [!IMPORTANT]
+> Deleting or disabling somebody's account at the provider doesn't affect certificates they already have, and neither does
+> removing them from a group. Block the account in TinyPKI: that revokes all certificates it obtained and prevents new ones.
+> A short validity (e.g. 30 days) limits how long a forgotten certificate works.
+
+Changing a provider's issuer (or, with OAuth 2.0, its authorization URL) makes all of its accounts new ones, because ids are
+only unique within one provider.
 
 ## Using an existing JWK provisioner instead
 

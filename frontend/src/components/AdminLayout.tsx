@@ -1,6 +1,6 @@
 import {
-    ApiOutlined, FileTextOutlined, FilterOutlined, KeyOutlined, MenuOutlined, SafetyCertificateOutlined, SafetyOutlined,
-    TeamOutlined, UserAddOutlined, UserOutlined,
+    ApiOutlined, FileTextOutlined, FilterOutlined, IdcardOutlined, KeyOutlined, LoginOutlined, MenuOutlined,
+    SafetyCertificateOutlined, SafetyOutlined, TeamOutlined, UserAddOutlined, UserOutlined,
 } from "@ant-design/icons";
 import {Alert, Button, Flex, Layout, Menu, Result, Spin, theme, Typography} from "antd";
 import {Suspense, useState} from "react";
@@ -8,21 +8,29 @@ import {Link, Outlet, useLocation} from "react-router";
 
 import {ApiError} from "../api/client";
 import {useMe} from "../api/queries";
+import type {Me} from "../api/types";
 import {Brand} from "./Brand";
+import {ROLES} from "./Tags";
 import {IndexAlerts} from "./IndexAlerts";
 import {ThemeSwitch} from "./ThemeSwitch";
 
+/** Operators only see what isn't marked with adminOnly; the API refuses the rest. */
 const MENU = [
     {key: "/certificates", icon: <SafetyCertificateOutlined/>, label: <Link to="/certificates">Certificates</Link>},
     {key: "/invitations", icon: <UserAddOutlined/>, label: <Link to="/invitations">Invitations</Link>},
+    {key: "/accounts", icon: <IdcardOutlined/>, label: <Link to="/accounts">Accounts</Link>},
     {
-        key: "configuration", type: "group" as const, label: "Configuration", children: [
+        key: "configuration", adminOnly: true, type: "group" as const, label: "Configuration", children: [
             {key: "/blueprints", icon: <FileTextOutlined/>, label: <Link to="/blueprints">Blueprints</Link>},
-            {key: "/admins", icon: <SafetyOutlined/>, label: <Link to="/admins">Administrators</Link>},
+            {
+                key: "/identity-providers", icon: <LoginOutlined/>,
+                label: <Link to="/identity-providers">Identity providers</Link>,
+            },
+            {key: "/admins", icon: <SafetyOutlined/>, label: <Link to="/admins">Panel users</Link>},
         ],
     },
     {
-        key: "step-ca", type: "group" as const, label: "Step CA", children: [
+        key: "step-ca", adminOnly: true, type: "group" as const, label: "Step CA", children: [
             {key: "/provisioners", icon: <KeyOutlined/>, label: <Link to="/provisioners">Provisioners</Link>},
             {key: "/name-policy", icon: <FilterOutlined/>, label: <Link to="/name-policy">Name policy</Link>},
             {key: "/step-admins", icon: <TeamOutlined/>, label: <Link to="/step-admins">CA administrators</Link>},
@@ -40,6 +48,7 @@ const MENU = [
 
 function SignInProblem({error, onRetry}: { error: Error; onRetry: () => void }) {
     const refused = error instanceof ApiError && (error.status === 401 || error.status === 403);
+    const noCertificate = error instanceof ApiError && error.code === "AUTH_NO_CLIENT_CERT";
 
     return (
         <Layout style={{minHeight: "100%"}}>
@@ -51,8 +60,39 @@ function SignInProblem({error, onRetry}: { error: Error; onRetry: () => void }) 
                     <Button key="retry" onClick={onRetry}>Try again</Button>,
                     refused && <Link key="code" to="/code"><Button type="primary">Redeem an invitation</Button></Link>,
                 ]}
+            >
+                {noCertificate && (
+                    <Alert type="info" showIcon title="Have you just installed your certificate?"
+                           description="Restart the browser: close all of its windows and open this page again. If that doesn't help, try a private (incognito) window. Browsers remember that no certificate was chosen before."/>
+                )}
+            </Result>
+        </Layout>
+    );
+}
+
+/** The certificate is fine, it's just not for this panel. */
+function SignedIn({me}: { me: Me }) {
+    return (
+        <Layout style={{minHeight: "100%"}}>
+            <title>Signed in · TinyPKI</title>
+            <Result
+                status="success"
+                title="Your certificate works"
+                subTitle={<>You're signed in as <strong>{me.identity}</strong> and can use the services that accept your
+                    certificate.</>}
+                extra={me.landing_url && <Button type="primary" size="large" href={me.landing_url}>Continue</Button>}
             />
         </Layout>
+    );
+}
+
+/** Pages that operators can't use, e.g. opened from a link. */
+export function AdminOnly() {
+    const {data: me} = useMe();
+
+    return me?.role === "ADMIN" ? <Outlet/> : (
+        <Result status="403" title="Only for administrators" subTitle="You're an operator of this panel."
+                extra={<Link to="/certificates"><Button type="primary">Go to certificates</Button></Link>}/>
     );
 }
 
@@ -68,6 +108,13 @@ export function AdminLayout() {
         return error ? <SignInProblem error={error} onRetry={() => void refetch()}/> : <Spin fullscreen/>;
     }
 
+    if (!me.role) {
+        return <SignedIn me={me}/>;
+    }
+
+    const menu = MENU.filter((item) => me.role === "ADMIN" || !("adminOnly" in item))
+        .map((item) => "adminOnly" in item ? {...item, adminOnly: undefined} : item);
+
     return (
         <Layout style={{minHeight: "100%"}}>
             <Layout.Sider breakpoint="lg" onBreakpoint={setNarrow} collapsed={narrow && !menuOpen} trigger={null}
@@ -77,14 +124,17 @@ export function AdminLayout() {
                 <Flex vertical justify="space-between" style={{height: "100%", overflowY: "auto"}}>
                     <div>
                         <div style={{padding: "20px 24px 12px"}}>{!narrow && <Brand/>}</div>
-                        <Menu mode="inline" items={MENU} selectedKeys={[`/${pathname.split("/")[1]}`]}
+                        <Menu mode="inline" items={menu} selectedKeys={[`/${pathname.split("/")[1]}`]}
                               onClick={() => setMenuOpen(false)}
                               style={{borderInlineEnd: 0, background: "transparent"}}/>
                     </div>
                     <Flex vertical gap={12} style={{padding: "16px 24px"}}>
                         <Flex gap={8} align="center">
                             <UserOutlined/>
-                            <Typography.Text ellipsis={{tooltip: true}}>{me.identity}</Typography.Text>
+                            <Flex vertical style={{minWidth: 0}}>
+                                <Typography.Text ellipsis={{tooltip: true}}>{me.identity}</Typography.Text>
+                                <Typography.Text type="secondary" style={{fontSize: 12}}>{ROLES[me.role].label}</Typography.Text>
+                            </Flex>
                         </Flex>
                         <ThemeSwitch/>
                     </Flex>

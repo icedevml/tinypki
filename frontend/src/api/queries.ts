@@ -2,8 +2,9 @@ import {keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClien
 
 import {request} from "./client";
 import type {
-    Admin, Blueprint, BlueprintSettings, CertificateDetails, CertificateList, CreatedInvitation, CRLStatus, IndexStatus,
-    Invitation, InvitationCreate, Me, NamePolicy, NamePolicyResponse, Provisioner, ProvisionerCreate, ProvisionerUpdate,
+    Account, Admin, Blueprint, BlueprintSettings, CertificateDetails, CertificateList, CreatedInvitation, CRLStatus,
+    IdentityProvider, IdentityProviderSettings, IdentityProviderTest, IndexStatus, Invitation, InvitationCreate,
+    InvitationOptions, Me, NamePolicy, NamePolicyResponse, PanelRole, Provisioner, ProvisionerCreate, ProvisionerUpdate,
     StepAdmin, StepAdminType, StepCAStatus, StepProvisioner, StepProvisionerDetails, SuperAdminLogin, WebhookSettings,
 } from "./types";
 
@@ -80,6 +81,33 @@ export const useAdmins = () => useQuery({
     queryFn: async () => (await request<{ admins: Admin[] }>("GET", "/api/admins")).admins,
 });
 
+export const useInvitationOptions = () => useQuery({
+    queryKey: ["invitation-options"],
+    queryFn: () => request<InvitationOptions>("GET", "/api/invitation-options"),
+});
+
+export const useIdentityProviders = () => useQuery({
+    queryKey: ["identity-providers"],
+    queryFn: () => request<{ redirect_uri: string; providers: IdentityProvider[] }>("GET", "/api/identity-providers"),
+});
+
+/** The result of the test that the browser has just come back from. */
+export const useIdentityProviderTest = (enabled: boolean) => useQuery({
+    queryKey: ["identity-provider-test"],
+    queryFn: () => request<IdentityProviderTest>("GET", "/api/identity-provider-test"),
+    enabled,
+});
+
+/** Page size of GET /api/accounts. */
+export const ACCOUNTS_PER_PAGE = 100;
+
+export const useAccounts = ({search, page}: { search: string; page: number }) => useQuery({
+    queryKey: ["accounts", search, page],
+    queryFn: () => request<{ count: number; accounts: Account[] }>(
+        "GET", `/api/accounts?${new URLSearchParams({search, page_no: String(page)})}`),
+    placeholderData: keepPreviousData,
+});
+
 /** A mutation that refreshes the given lists once it succeeds. */
 function useApiMutation<Variables, Result>(run: (variables: Variables) => Promise<Result>, refresh: string[]) {
     const client = useQueryClient();
@@ -96,7 +124,7 @@ function useApiMutation<Variables, Result>(run: (variables: Variables) => Promis
 
 export const useRevokeCertificate = () => useApiMutation(
     (body: { serial_no: string; reason: string }) => request("POST", "/api/x509/revoke", body),
-    ["certificate", "certificates", "admins"],
+    ["certificate", "certificates", "admins", "accounts"],
 );
 
 export const useCreateInvitation = () => useApiMutation(
@@ -138,6 +166,39 @@ export const useSetSignIn = () => useApiMutation(
     ({name, allowed}: { name: string; allowed: boolean }) =>
         request<void>("PUT", `/api/provisioners/${enc(name)}/sign-in`, {allowed}),
     ["provisioners", "admins"],
+);
+
+export const useSetRole = () => useApiMutation(
+    ({identity, role}: { identity: string; role: PanelRole }) =>
+        request<void>("PUT", `/api/admins/${enc(identity)}/role`, {role}),
+    ["admins", "me"],
+);
+
+export const useSaveIdentityProvider = () => useApiMutation(
+    ({name, isNew, settings}: {
+        name: string; isNew: boolean; settings: IdentityProviderSettings & { client_secret: string | null };
+    }) => isNew
+        ? request<IdentityProvider>("POST", "/api/identity-providers", {name, ...settings})
+        : request<IdentityProvider>("PUT", `/api/identity-providers/${enc(name)}`, settings),
+    ["identity-providers", "invitation-options"],
+);
+
+export const useDeleteIdentityProvider = () => useApiMutation(
+    (name: string) => request<void>("DELETE", `/api/identity-providers/${enc(name)}`),
+    ["identity-providers", "invitation-options"],
+);
+
+/** Returns the address to open. */
+export const useTestIdentityProvider = () => useApiMutation(
+    async (name: string) =>
+        (await request<{ url: string }>("POST", `/api/identity-providers/${enc(name)}/test`)).url,
+    [],
+);
+
+export const useSetAccountBlocked = () => useApiMutation(
+    ({id, blocked}: { id: number; blocked: boolean }) =>
+        request<void>("POST", `/api/accounts/${id}/${blocked ? "block" : "unblock"}`),
+    ["accounts", "certificate", "certificates", "invitations", "admins"],
 );
 
 export const useRemoveAdmin = () => useApiMutation(

@@ -59,7 +59,8 @@ Then:
 docker compose -f compose.attach.yml up -d
 ```
 
-TinyPKI starts indexing all existing certificates right away.
+TinyPKI starts indexing all existing certificates right away. The optional settings are the same as in the bundle, see the
+[Setup Guide](setup-guide.md#configuration), except for `TINYPKI_CA_NAME`: your CA already has a name.
 
 ## 4. Bootstrap (once)
 

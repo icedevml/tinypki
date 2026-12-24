@@ -1,12 +1,12 @@
 import {DeleteOutlined, PlusOutlined} from "@ant-design/icons";
-import {Alert, Button, Descriptions, Drawer, Flex, Form, Input, Select, Space, Typography} from "antd";
+import {Alert, Button, Card, Descriptions, Drawer, Flex, Form, Input, Select, Space, Typography} from "antd";
 import {useState} from "react";
 
-import {useBlueprints, useCreateInvitation} from "../api/queries";
+import {useBlueprints, useCreateInvitation, useInvitationOptions} from "../api/queries";
 import type {Blueprint, CreatedInvitation, InvitationCreate} from "../api/types";
 import {SAN_PLACEHOLDERS, SAN_TYPES, sanProblem, type SanType} from "../lib/san";
 import {DurationInput} from "./DurationInput";
-import {Tags} from "./Tags";
+import {ROLES, Tags} from "./Tags";
 import {TimeText} from "./TimeText";
 
 interface FormValues {
@@ -16,6 +16,11 @@ interface FormValues {
     sans?: { type: SanType; value: string }[];
     invitation_validity: string;
     not_after: string;
+    verify_email?: string;
+    verify_phone?: string;
+    sign_in_provider?: string;
+    sign_in_by?: "anybody" | "username" | "email";
+    sign_in_account?: string;
 }
 
 const DEFAULT_SANS: FormValues["sans"] = [{type: "dns", value: ""}];
@@ -31,7 +36,15 @@ const sanRule = (type: SanType) => ({
 });
 
 function buildRequest(blueprint: Blueprint, values: FormValues): InvitationCreate {
+    const account = values.sign_in_account?.trim() || null;
     const common = {
+        verify_email: values.verify_email?.trim() || null,
+        verify_phone: values.verify_phone?.trim() || null,
+        sign_in: values.sign_in_provider ? {
+            provider: values.sign_in_provider,
+            username: values.sign_in_by === "username" ? account : null,
+            email: values.sign_in_by === "email" ? account : null,
+        } : null,
         subject_mode: blueprint.subject_mode,
         not_after: values.not_after,
         invitation_validity: values.invitation_validity,
@@ -113,6 +126,58 @@ function SubjectFields({blueprint}: { blueprint: Blueprint }) {
     );
 }
 
+/** What the recipient needs besides the code. Nothing is shown when the server has none of it configured. */
+function VerificationFields() {
+    const {data: options} = useInvitationOptions();
+    const form = Form.useFormInstance<FormValues>();
+    const provider = Form.useWatch("sign_in_provider", form);
+    const by = Form.useWatch("sign_in_by", form) ?? "anybody";
+
+    if (!options || !(options.email || options.phone || options.identity_providers.length)) {
+        return null;
+    }
+
+    return (
+        <Card size="small" title="Additional verification" style={{marginBottom: 24}}>
+            <Typography.Paragraph type="secondary">
+                Optional: without it, the code alone is enough to get the certificate.
+            </Typography.Paragraph>
+            {options.email && (
+                <Form.Item name="verify_email" label="Send a one-time code by e-mail to" rules={[sanRule("email")]}>
+                    <Input placeholder={SAN_PLACEHOLDERS.email} autoComplete="off"/>
+                </Form.Item>
+            )}
+            {options.phone && (
+                <Form.Item name="verify_phone" label="Send a one-time code by SMS to"
+                           rules={[{pattern: /^\s*\+[\d\s().-]+$/, message: "Enter the number with its country code, e.g. +48 123 456 789"}]}>
+                    <Input placeholder="+48 123 456 789" autoComplete="off"/>
+                </Form.Item>
+            )}
+            {options.identity_providers.length > 0 && (
+                <Form.Item name="sign_in_provider" label="Require signing in with">
+                    <Select allowClear placeholder="Not required"
+                            options={options.identity_providers.map((value) => ({value, label: value}))}/>
+                </Form.Item>
+            )}
+            {provider && <>
+                <Form.Item name="sign_in_by" label="Whose account" initialValue="anybody">
+                    <Select options={[
+                        {value: "anybody", label: "Any account"},
+                        {value: "username", label: "The one with this username"},
+                        {value: "email", label: "The one with this e-mail address"},
+                    ]}/>
+                </Form.Item>
+                {by !== "anybody" && (
+                    <Form.Item key={by} name="sign_in_account" label={by === "email" ? "E-mail address" : "Username"}
+                               rules={[{required: true, whitespace: true}, ...(by === "email" ? [sanRule("email")] : [])]}>
+                        <Input autoComplete="off"/>
+                    </Form.Item>
+                )}
+            </>}
+        </Card>
+    );
+}
+
 function InvitationForm({blueprints, onCreated}: {
     /** The first one is selected. */
     blueprints: Blueprint[];
@@ -143,15 +208,17 @@ function InvitationForm({blueprints, onCreated}: {
             <Form.Item name="blueprint" label="Blueprint" rules={[{required: true}]}
                        extra={`${blueprint.key_algorithm}, key generated `
                            + (blueprint.keygen_flow === "CLIENT_SIDE" ? "in the user's browser" : "on the server")}>
-                <Select options={blueprints.map(({name, grants_admin}) => (
-                    {value: name, label: grants_admin ? `${name} (administrators)` : name}))}
+                <Select options={blueprints.map(({name, grants_role}) => (
+                    {value: name, label: grants_role ? `${name} (panel: ${ROLES[grants_role].label.toLowerCase()})` : name}))}
                         onChange={(name) => form.setFieldsValue(defaults(blueprints.find((o) => o.name === name)!))}/>
             </Form.Item>
-            {blueprint.grants_admin && (
-                <Alert type="warning" showIcon style={{marginBottom: 24}} title="This invitation is for an administrator"
-                       description="Its identity (the common name, or else the first DNS or e-mail name) becomes a TinyPKI administrator, and the issued certificate can sign in to this panel."/>
+            {blueprint.grants_role && (
+                <Alert type="warning" showIcon style={{marginBottom: 24}}
+                       title={`This invitation is for an ${ROLES[blueprint.grants_role].label.toLowerCase()} of this panel`}
+                       description="Its identity is the common name, or else the first DNS or e-mail name. The issued certificate can sign in to this panel."/>
             )}
             <SubjectFields blueprint={blueprint}/>
+            <VerificationFields/>
             <Form.Item name="invitation_validity" label="Invitation validity" rules={[{required: true}]}
                        extra="How long the user can redeem this invitation.">
                 <DurationInput/>
@@ -175,7 +242,7 @@ function InvitationResult({invitation}: { invitation: CreatedInvitation }) {
         <Space orientation="vertical" size="large" style={{width: "100%"}}>
             <Alert type="warning" showIcon title="The code is shown only once"
                    description="Send the code and the address to the user. They will use them to obtain their certificate."/>
-            {invitation.grants_admin && (
+            {invitation.grants_role && (
                 <Alert type="warning" showIcon title="This invitation grants access to the TinyPKI panel"/>
             )}
             <Descriptions column={1} bordered size="small" layout="vertical" items={[
@@ -195,21 +262,22 @@ function InvitationResult({invitation}: { invitation: CreatedInvitation }) {
     );
 }
 
-export function InvitationDrawer({open, admin = false, onClose}: {
+export function InvitationDrawer({open, panel = false, onClose}: {
     open: boolean;
-    admin?: boolean;
+    /** Only blueprints that give access to the panel. */
+    panel?: boolean;
     onClose: () => void;
 }) {
     const {data: blueprints} = useBlueprints();
     const [created, setCreated] = useState<CreatedInvitation | null>(null);
-    const forAdmins = blueprints?.filter((o) => o.grants_admin) ?? [];
-    const forUsers = blueprints?.filter((o) => !o.grants_admin) ?? [];
-    const choices = admin ? forAdmins : [...forUsers, ...forAdmins];
+    const forPanel = blueprints?.filter((o) => o.grants_role) ?? [];
+    const others = blueprints?.filter((o) => !o.grants_role) ?? [];
+    const choices = panel ? forPanel : [...others, ...forPanel];
 
     return (
         <Drawer
             open={open}
-            title={created ? "Invitation created" : admin ? "Invite an administrator" : "New invitation"}
+            title={created ? "Invitation created" : panel ? "Invite a panel user" : "New invitation"}
             size={480}
             destroyOnHidden
             // the code can't be displayed again: don't lose it to a stray click

@@ -1,0 +1,424 @@
+"""
+The way to a certificate that needs more than an invitation code: signing in with an identity provider, and confirming
+an e-mail address or a phone number with a one-time code.
+
+What has been proven is kept in the database (dbmodels' Enrollment) and belongs to one browser, which holds the key to
+it in a cookie. It never counts for anybody else who has the same invitation code. When nothing is missing any more,
+the browser gets the same token as with an ordinary invitation (redeem_logic.create_api_redeem_token).
+"""
+import hashlib
+import hmac
+import secrets
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
+import structlog
+from fastapi import Request, Response
+from sqlalchemy import delete, func, update
+from sqlmodel import Session, select
+
+from .admins import invitation_identities
+from .exc import TinyPKIError, TinyPKIErrorReason
+from .identity import IdentityError, Profile, authorization_request, fetch_user_data, map_profile
+from .invitation_logic import create_invitation
+from .messages import send_code
+from .self_service import SelfService, cancel_pending, check_available, check_not_blocked, find_account, save_account
+from ..config import LOG_NAME, derive_key
+from ..dbmodels.tinypki import (Enrollment, EnrollmentKind, IdentityProvider, InvitationStatus, TinyBlueprint, TinyInvitation,
+                                VerificationCode)
+
+logger = structlog.stdlib.get_logger(LOG_NAME)
+
+# the prefix makes browsers accept it only from this host, over HTTPS
+COOKIE = "__Host-tinypki-enrollment"
+LIFETIME = timedelta(minutes=30)
+# how long a certificate can be collected after the last step of the self-service
+SELF_SERVICE_VALIDITY = "15m"
+
+CODE_LIFETIME = timedelta(minutes=10)
+CODE_INTERVAL = timedelta(minutes=1)
+CODES_PER_DAY = 10
+CODE_ATTEMPTS = 5
+
+_CODE_KEY = derive_key("verification-code/v1")
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+# --- the cookie ---
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def start_enrollment(session: Session, response: Response, kind: EnrollmentKind, **fields) -> Enrollment:
+    now = utc_now()
+    session.exec(delete(Enrollment).where(Enrollment.expires_at < now))
+    session.exec(delete(VerificationCode).where(VerificationCode.created_at < now - timedelta(days=1)))
+
+    token = secrets.token_urlsafe(32)
+    enrollment = Enrollment(id=_hash(token), kind=kind, expires_at=now + LIFETIME, **fields)
+    session.add(enrollment)
+    session.commit()
+    session.refresh(enrollment)
+    # Lax: it has to arrive with the redirect from the identity provider, but never with another website's requests
+    response.set_cookie(COOKIE, token, max_age=int(LIFETIME.total_seconds()), path="/", secure=True, httponly=True,
+                        samesite="lax")
+    return enrollment
+
+
+def find_enrollment(session: Session, request: Request) -> Optional[Enrollment]:
+    token = request.cookies.get(COOKIE)
+    enrollment = session.get(Enrollment, _hash(token)) if token else None
+    return enrollment if enrollment and enrollment.expires_at > utc_now() else None
+
+
+def get_enrollment(session: Session, request: Request, *kinds: EnrollmentKind) -> Enrollment:
+    enrollment = find_enrollment(session, request)
+
+    if not enrollment or enrollment.kind not in kinds:
+        raise TinyPKIError(403, TinyPKIErrorReason.ENROLLMENT_EXPIRED)
+
+    return enrollment
+
+
+def end_enrollment(session: Session, request: Request, response: Response) -> None:
+    if enrollment := find_enrollment(session, request):
+        session.delete(enrollment)
+        session.commit()
+
+    response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+
+
+def enrollment_profile(enrollment: Enrollment) -> Optional[Profile]:
+    return Profile(**enrollment.profile) if enrollment.profile and enrollment.kind is not EnrollmentKind.TEST else None
+
+
+def enrollment_invitation(session: Session, enrollment: Enrollment) -> TinyInvitation:
+    invitation = session.get(TinyInvitation, enrollment.invitation_id)
+
+    if invitation.status is not InvitationStatus.OPENED or invitation.expires_at <= utc_now():
+        raise TinyPKIError(403, TinyPKIErrorReason.REDEEM_CODE_EXPIRED)
+
+    return invitation
+
+
+# --- what is still missing ---
+
+@dataclass
+class Step:
+    """provider is given for signing in, destination (email:<address> or phone:<number>) for confirming with a code"""
+    provider: Optional[str] = None
+    destination: Optional[str] = None
+
+    @property
+    def id(self) -> str:
+        """How the browser refers to a destination, which it may not know in full."""
+        return hashlib.sha256((self.destination or "").encode("utf-8")).hexdigest()[:16]
+
+    @property
+    def type(self) -> str:
+        return "SIGN_IN" if self.provider else self.destination.partition(":")[0].upper()
+
+    @property
+    def hint(self) -> Optional[str]:
+        """Enough to recognize the address, without telling it to somebody who only has the code."""
+        if not self.destination:
+            return None
+
+        channel, _, value = self.destination.partition(":")
+
+        if channel == "phone":
+            return f"{value[:3]} ••• {value[-3:]}"
+
+        user, _, domain = value.rpartition("@")
+        return f"{user[0]}•••@{domain}"
+
+
+def needs_enrollment(invitation: TinyInvitation) -> bool:
+    return bool(invitation.verify_email or invitation.verify_phone or invitation.sign_in)
+
+
+def _is_proven(enrollment: Enrollment, profile: Optional[Profile], destination: str) -> bool:
+    return destination in enrollment.verified \
+        or bool(profile and profile.email_verified and destination == f"email:{profile.email}")
+
+
+def invitation_steps(enrollment: Enrollment, invitation: TinyInvitation) -> list[Step]:
+    profile = enrollment_profile(enrollment)
+    sign_in = invitation.sign_in or {}
+    destinations = [f"email:{e.lower()}" for e in (sign_in.get("email"), invitation.verify_email) if e]
+
+    if invitation.verify_phone:
+        destinations.append(f"phone:{invitation.verify_phone}")
+
+    steps = [Step(provider=sign_in["provider"])] if sign_in and not profile else []
+    return steps + [Step(destination=d) for d in dict.fromkeys(destinations) if not _is_proven(enrollment, profile, d)]
+
+
+def self_service_steps(enrollment: Enrollment, settings: SelfService) -> list[Step]:
+    profile = enrollment_profile(enrollment)
+    email = f"email:{profile.email}"
+    return [Step(destination=email)] if settings.uses_email() and not _is_proven(enrollment, profile, email) else []
+
+
+@dataclass
+class Offer:
+    """A certificate that the account can get on its own."""
+    blueprint: TinyBlueprint
+    settings: SelfService
+    steps: list[Step]
+    common_name: Optional[str] = None
+    subject_alt_names: list[str] = ()
+    # why the account can't get it at the moment
+    problem: Optional[str] = None
+
+
+def self_service_blueprints(session: Session, provider: Optional[str] = None) -> list[tuple[TinyBlueprint, SelfService]]:
+    blueprints = session.exec(select(TinyBlueprint).order_by(TinyBlueprint.name)).all()
+    found = [(b, SelfService(**b.self_service)) for b in blueprints if b.self_service]
+    return [(b, s) for b, s in found if provider in (None, s.provider)]
+
+
+def self_service_offers(session: Session, enrollment: Enrollment) -> list[Offer]:
+    profile, offers = enrollment_profile(enrollment), []
+    account = find_account(session, profile)
+    check_not_blocked(account)
+
+    for blueprint, settings in self_service_blueprints(session, enrollment.provider_name):
+        if not settings.is_eligible(profile):
+            continue
+
+        offer = Offer(blueprint, settings, self_service_steps(enrollment, settings))
+        offers.append(offer)
+
+        try:
+            offer.common_name, offer.subject_alt_names = settings.names(profile)
+
+            # whether a name is taken is told only to somebody whose name it is
+            if not offer.steps:
+                check_available(session, account, blueprint.name, settings, offer.common_name, offer.subject_alt_names,
+                                utc_now())
+        except TinyPKIError as e:
+            offer.problem = e.message
+
+    return offers
+
+
+# --- signing in ---
+
+async def begin_sign_in(session: Session, enrollment: Enrollment, *, choose_account: bool = False) -> str:
+    """The identity provider's address to send the browser to."""
+    provider = session.get(IdentityProvider, enrollment.provider_name)
+
+    if not provider:
+        raise TinyPKIError(404, TinyPKIErrorReason.NO_SUCH_IDENTITY_PROVIDER)
+
+    state = {name: secrets.token_urlsafe(32) for name in ("state", "nonce", "verifier")}
+
+    try:
+        url = await authorization_request(provider, **state, choose_account=choose_account)
+    except IdentityError as e:
+        logger.warning("Unable to start signing in with an identity provider", provider=provider.name, error=str(e))
+        raise TinyPKIError(502, TinyPKIErrorReason.SIGN_IN_FAILED, f"{TinyPKIErrorReason.SIGN_IN_FAILED.value} {e}")
+
+    enrollment.sign_in_state, enrollment.error = state, None
+    enrollment.profile = enrollment.raw = None
+    session.add(enrollment)
+    session.commit()
+    return url
+
+
+def _check_invited_account(invitation: TinyInvitation, profile: Profile) -> None:
+    username, email = (invitation.sign_in.get(k) for k in ("username", "email"))
+
+    if (username and username.lower() != (profile.username or "").lower()) or (email and email.lower() != profile.email):
+        account = profile.username or profile.email or profile.id
+        raise TinyPKIError(403, TinyPKIErrorReason.ACCOUNT_REFUSED, f"{TinyPKIErrorReason.ACCOUNT_REFUSED.value}: {account}.")
+
+
+async def finish_sign_in(session: Session, enrollment: Enrollment, *, state: Optional[str], code: Optional[str],
+                         error: Optional[str], issuer: Optional[str]) -> None:
+    """Handles the browser's return from the identity provider. What went wrong is left in enrollment.error."""
+    expected = enrollment.sign_in_state
+
+    if not expected or not hmac.compare_digest(expected["state"].encode("utf-8"), (state or "").encode("utf-8")):
+        # not an answer to what this browser asked for; the sign-in under way, if any, goes on
+        raise TinyPKIError(400, TinyPKIErrorReason.ENROLLMENT_EXPIRED)
+
+    # every answer is used once
+    enrollment.sign_in_state = None
+    session.add(enrollment)
+    session.commit()
+    provider = session.get(IdentityProvider, enrollment.provider_name)
+
+    try:
+        if not provider:
+            raise IdentityError(TinyPKIErrorReason.NO_SUCH_IDENTITY_PROVIDER.value)
+        if error or not code:
+            raise IdentityError(f"The provider answered: {(error or 'no authorization code')[:300]}.")
+        if issuer and provider.issuer and issuer != provider.issuer:
+            raise IdentityError("The answer came from another provider.")
+
+        data = await fetch_user_data(provider, code=code, nonce=expected["nonce"], verifier=expected["verifier"])
+
+        if enrollment.kind is EnrollmentKind.TEST:
+            enrollment.raw = data
+
+        profile = map_profile(provider, data)
+
+        if enrollment.kind is not EnrollmentKind.TEST:
+            check_not_blocked(find_account(session, profile))
+        if enrollment.kind is EnrollmentKind.INVITATION:
+            _check_invited_account(enrollment_invitation(session, enrollment), profile)
+
+        enrollment.profile = profile.model_dump()
+        logger.info("Signed in with an identity provider", provider=provider.name, purpose=enrollment.kind.value,
+                    subject=profile.id, username=profile.username)
+    except IdentityError as e:
+        logger.warning("Signing in with an identity provider failed", provider=enrollment.provider_name, error=str(e))
+        enrollment.error = str(e)
+    except TinyPKIError as e:
+        enrollment.error = e.message
+
+    session.add(enrollment)
+    session.commit()
+
+
+# --- one-time codes ---
+
+def _code_hash(enrollment: Enrollment, destination: str, code: str) -> str:
+    return hmac.new(_CODE_KEY, f"{enrollment.id}\n{destination}\n{code}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _missing_steps(session: Session, enrollment: Enrollment) -> list[Step]:
+    """All steps with codes that this enrollment may need."""
+    if enrollment.kind is EnrollmentKind.INVITATION:
+        steps = invitation_steps(enrollment, enrollment_invitation(session, enrollment))
+        # first signing in: it may make a code unnecessary, and shows whether it's the right person at all
+        return [] if any(s.provider for s in steps) else steps
+
+    if not enrollment.profile:
+        return []
+
+    return [step for offer in self_service_offers(session, enrollment) for step in offer.steps]
+
+
+def _find_step(session: Session, enrollment: Enrollment, step_id: str) -> str:
+    for step in _missing_steps(session, enrollment):
+        if step.id == step_id:
+            return step.destination
+
+    raise TinyPKIError(404, TinyPKIErrorReason.OBJECT_NOT_FOUND)
+
+
+async def send_verification_code(session: Session, enrollment: Enrollment, step_id: str) -> None:
+    destination, now = _find_step(session, enrollment, step_id), utc_now()
+
+    # counted for the destination, whoever asks: nobody should be flooded with messages, and every code is a chance to guess
+    count, last = session.exec(select(func.count(), func.max(VerificationCode.created_at)).where(
+        VerificationCode.destination == destination, VerificationCode.created_at > now - timedelta(days=1))).one()
+
+    if last and now - last < CODE_INTERVAL:
+        wait = int((CODE_INTERVAL - (now - last)).total_seconds()) + 1
+        raise TinyPKIError(429, TinyPKIErrorReason.CODE_TOO_SOON, headers={"Retry-After": str(wait)})
+    if count >= CODES_PER_DAY:
+        raise TinyPKIError(429, TinyPKIErrorReason.CODE_LIMIT)
+
+    code = f"{secrets.randbelow(1_000_000):06}"
+    # only the newest code works
+    session.exec(update(VerificationCode).where(
+        VerificationCode.enrollment_id == enrollment.id, VerificationCode.destination == destination,
+        VerificationCode.expires_at > now).values(expires_at=now))
+    stored = VerificationCode(enrollment_id=enrollment.id, destination=destination, created_at=now,
+                              code_hash=_code_hash(enrollment, destination, code), expires_at=now + CODE_LIFETIME)
+    session.add(stored)
+    session.commit()
+
+    try:
+        await send_code(destination, code, int(CODE_LIFETIME.total_seconds() // 60))
+    except TinyPKIError:
+        # it can be tried again at once
+        session.delete(stored)
+        session.commit()
+        raise
+
+
+def check_verification_code(session: Session, enrollment: Enrollment, step_id: str, code: str) -> None:
+    destination, now = _find_step(session, enrollment, step_id), utc_now()
+    # counting the attempt and reading the code is one operation, so that parallel requests don't get more attempts
+    stored = session.exec(
+        update(VerificationCode)
+        .where(VerificationCode.enrollment_id == enrollment.id, VerificationCode.destination == destination,
+               VerificationCode.expires_at > now, VerificationCode.attempts < CODE_ATTEMPTS)
+        .values(attempts=VerificationCode.attempts + 1)
+        .returning(VerificationCode.id, VerificationCode.code_hash)).first()
+    session.commit()
+
+    if not stored:
+        raise TinyPKIError(400, TinyPKIErrorReason.CODE_EXPIRED)
+    if not hmac.compare_digest(stored.code_hash, _code_hash(enrollment, destination, code)):
+        raise TinyPKIError(400, TinyPKIErrorReason.CODE_WRONG)
+
+    session.exec(update(VerificationCode).where(VerificationCode.id == stored.id).values(expires_at=now))
+    session.refresh(enrollment)
+    enrollment.verified = [*enrollment.verified, destination]
+    session.add(enrollment)
+    session.commit()
+
+
+# --- the end ---
+
+def complete_invitation(session: Session, enrollment: Enrollment) -> tuple[TinyInvitation, Optional[int]]:
+    """The invitation to redeem and the id of the account that signed in."""
+    invitation = enrollment_invitation(session, enrollment)
+
+    if invitation_steps(enrollment, invitation):
+        raise TinyPKIError(403, TinyPKIErrorReason.STEPS_MISSING)
+
+    profile = enrollment_profile(enrollment)
+
+    if not profile:
+        return invitation, None
+
+    return invitation, save_account(session, profile, enrollment.provider_name, utc_now()).id
+
+
+async def complete_self_service(session: Session, enrollment: Enrollment, blueprint_name: str) -> TinyInvitation:
+    """Creates the invitation that the account redeems right away."""
+    profile = enrollment_profile(enrollment)
+    found = [(b, s) for b, s in self_service_blueprints(session, enrollment.provider_name) if b.name == blueprint_name]
+
+    if not profile or not found or not found[0][1].is_eligible(profile):
+        raise TinyPKIError(403, TinyPKIErrorReason.NOT_ELIGIBLE)
+
+    blueprint, settings = found[0]
+
+    if self_service_steps(enrollment, settings):
+        raise TinyPKIError(403, TinyPKIErrorReason.STEPS_MISSING)
+
+    cn, sans = settings.names(profile)
+    check_available(session, find_account(session, profile), blueprint.name, settings, cn, sans, utc_now())
+    account_id = save_account(session, profile, enrollment.provider_name, utc_now()).id
+
+    def before_adding() -> None:
+        # Again, because time has passed since the check above. TinyPKI is a single process and nothing here waits, so
+        # two requests can't both find the last certificate or the name available.
+        account = find_account(session, profile)
+        check_not_blocked(account)
+        cancel_pending(session, account_id, blueprint_name=blueprint_name)
+        check_available(session, account, blueprint_name, settings, cn, sans, utc_now())
+
+    invitation, _ = await create_invitation(
+        session, blueprint, blueprint.not_after, cn, sans, invitation_validity=SELF_SERVICE_VALIDITY,
+        before_adding=before_adding, account_id=account_id, self_service=True)
+    invitation.status = InvitationStatus.OPENED
+    session.add(invitation)
+    session.commit()
+    session.refresh(invitation)
+    logger.info("Certificate requested without an invitation", blueprint=blueprint_name, account_id=account_id,
+                names=invitation_identities(cn, sans))
+    return invitation

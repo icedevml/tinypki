@@ -7,7 +7,10 @@ The reverse proxy terminates TLS and verifies the certificate chain. TinyPKI the
   - it was issued by a provisioner that is allowed for signing in, by default only TinyPKI's own (a certificate with
     the same name from any other provisioner of the same CA isn't enough, also if it's registered in TinyPKI),
   - it allows client authentication,
-  - its CN, a DNS SAN or an e-mail SAN is a registered administrator.
+  - its CN, a DNS SAN or an e-mail SAN is a registered panel user (an administrator or an operator).
+
+The last condition and the one about provisioners only decide about the access to the panel. A certificate that fails just
+these is still valid, for other services, and its owner is told so instead of getting an error (GET /api/me).
 
 Revocation takes effect as soon as it is indexed (immediately when revoked through TinyPKI); no CRL is involved.
 While the index isn't up to date, revocations may be missing from it, so nobody can sign in.
@@ -25,6 +28,7 @@ from sqlmodel import Session
 from .admins import allows_client_auth, cert_identities, find_admin, sign_in_provisioners
 from .exc import TinyPKIError, TinyPKIErrorReason
 from ..dbmodels.index import Certificate, Revocation
+from ..dbmodels.tinypki import AdminRole
 from ..dependencies import engine
 from ..indexer import indexer
 
@@ -34,9 +38,13 @@ class ClientIdentity:
     identity: str
     common_name: Optional[str]
     serial_no: str
+    # None: no access to the panel, because of `refusal`
+    role: Optional[AdminRole] = None
+    refusal: Optional[TinyPKIError] = None
 
     def as_state(self) -> dict:
-        return {"identity": self.identity, "Common Name": self.common_name, "serial_no": self.serial_no}
+        return {"identity": self.identity, "Common Name": self.common_name, "serial_no": self.serial_no,
+                "role": self.role}
 
 
 def _check(cert: x509.Certificate) -> ClientIdentity:
@@ -56,20 +64,22 @@ def _check(cert: x509.Certificate) -> ClientIdentity:
         if not (indexed.time_not_before <= now <= indexed.time_not_after):
             raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_EXPIRED)
 
-        if indexed.provisioner_name not in sign_in_provisioners(session):
-            raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_FOREIGN_PROVISIONER)
-
         if not allows_client_auth(cert):
             raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_INVALID)
 
-        identity = find_admin(session, cert_identities(cert))
+        cn = next((a.value for a in cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)), None)
+        admin = refusal = None
 
-    cn = next((a.value for a in cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)), None)
+        if indexed.provisioner_name not in sign_in_provisioners(session):
+            refusal = TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_FOREIGN_PROVISIONER)
+        elif not (admin := find_admin(session, cert_identities(cert))):
+            refusal = TinyPKIError(403, TinyPKIErrorReason.AUTH_NOT_ADMIN)
 
-    if not identity:
-        raise TinyPKIError(403, TinyPKIErrorReason.AUTH_NOT_ADMIN)
+        if admin:
+            return ClientIdentity(identity=admin.identity, common_name=cn, serial_no=serial, role=admin.role)
 
-    return ClientIdentity(identity=identity, common_name=cn, serial_no=serial)
+        name = cn or next((san.partition(":")[2] for san in indexed.subject_alt_names or []), None) or serial
+        return ClientIdentity(identity=name, common_name=cn, serial_no=serial, refusal=refusal)
 
 
 async def authenticate_client_cert(cert_der: bytes) -> ClientIdentity:

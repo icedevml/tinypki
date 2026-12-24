@@ -1,6 +1,6 @@
 /** Collecting a certificate with an invitation code: key and CSR generation in the browser, PKCS#12 packaging. */
 import {request} from "../api/client";
-import type {RedeemInit} from "../api/types";
+import type {Enrollment, RedeemInit} from "../api/types";
 
 type KeyAlgorithm = (RsaHashedKeyGenParams & { saltLength: number })
     | (EcKeyGenParams & { hash: string })
@@ -130,6 +130,32 @@ export function normalizeRedeemCode(value: string): string {
 
 export const initRedeem = (code: string) =>
     request<RedeemInit>("POST", "/public/api/redeem/init", {redeem_code: code});
+
+const REDEEM = "/public/api/redeem";
+
+export const getEnrollment = () => request<Enrollment>("GET", `${REDEEM}/session`);
+export const endEnrollment = () => request<void>("DELETE", `${REDEEM}/session`);
+export const getSelfServiceProviders = async () =>
+    (await request<{ providers: string[] }>("GET", `${REDEEM}/providers`)).providers;
+export const sendCode = (step: string) => request<void>("POST", `${REDEEM}/send-code`, {step});
+export const verifyCode = (step: string, code: string) => request<void>("POST", `${REDEEM}/verify-code`, {step, code});
+/** Once there's nothing left to be confirmed. */
+export const startRedeem = (blueprint?: string) => request<RedeemInit>("POST", `${REDEEM}/start`, {blueprint});
+
+/** Where the browser goes to sign in; without a provider, for the invitation that is being redeemed. */
+export function signInUrl(provider: string | null, chooseAccount = false): string {
+    const query = new URLSearchParams();
+
+    if (provider !== null) {
+        query.set("provider", provider);
+    }
+
+    if (chooseAccount) {
+        query.set("choose_account", "true");
+    }
+
+    return `${REDEEM}/sign-in?${query}`;
+}
 
 export interface IssuedBundle {
     pkcs12B64: string;

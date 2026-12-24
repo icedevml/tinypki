@@ -1,25 +1,36 @@
 import {DeleteOutlined, PlusOutlined} from "@ant-design/icons";
-import {Alert, App, Button, Card, Flex, Input, Table, type TableColumnsType, Tooltip, Typography} from "antd";
+import {Alert, App, Button, Card, Flex, Input, Table, type TableColumnsType, Tag, Tooltip, Typography} from "antd";
 import {useMemo, useState} from "react";
 import {Link} from "react-router";
 
-import {useBlueprints, useDeleteInvitation, useInvitations} from "../api/queries";
+import {useBlueprints, useDeleteInvitation, useInvitations, useMe} from "../api/queries";
 import type {Invitation} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
 import {InvitationDrawer} from "../components/InvitationDrawer";
 import {Page, QueryError} from "../components/Page";
-import {AdminTag, Empty, StatusTag, Tags} from "../components/Tags";
+import {Empty, RoleTag, StatusTag, Tags} from "../components/Tags";
 import {TimeText} from "../components/TimeText";
 import {invitationStatus} from "../lib/certificates";
 import {formatDuration} from "../lib/duration";
 
 const STATUSES = ["Created", "Opened", "Issued", "Expired", "Locked", "Failed", "Deleted"];
 
+/** What the recipient needs besides the code. */
+function requirements({verify_email, verify_phone, sign_in}: Invitation): string[] {
+    return [
+        ...(verify_email ? [`Code sent to ${verify_email}`] : []),
+        ...(verify_phone ? [`Code sent to ${verify_phone}`] : []),
+        ...(sign_in ? [`${sign_in.provider} account ${sign_in.username ?? sign_in.email ?? "(any)"}`] : []),
+    ];
+}
+
 const invitationName = (o: Invitation) => o.subject_common_name ?? o.subject_alt_names[0] ?? `#${o.id}`;
 
 export default function Invitations() {
     const {message} = App.useApp();
     const {data: blueprints} = useBlueprints();
+    const {data: me} = useMe();
+    const isAdmin = me?.role === "ADMIN";
     const {data, error, isPending, refetch, hasNextPage, fetchNextPage, isFetchingNextPage} = useInvitations();
     const deleteInvitation = useDeleteInvitation();
     const [creating, setCreating] = useState(false);
@@ -42,7 +53,7 @@ export default function Invitations() {
             render: (name: string | null, o) => (
                 <Flex gap={6} wrap align="center">
                     {name ?? <Empty/>}
-                    {o.grants_admin && <AdminTag/>}
+                    <RoleTag role={o.grants_role}/>
                 </Flex>
             ),
         },
@@ -72,6 +83,28 @@ export default function Invitations() {
             onFilter: (value, o) => o.blueprint_name === value,
         },
         {
+            title: "Created by", key: "created_by", width: 190,
+            render: (_, o) => {
+                const extra = requirements(o);
+
+                return (
+                    <Flex vertical align="flex-start" gap={4}>
+                        {o.self_service
+                            ? <Tooltip title="The account got it by signing in, without an invitation">
+                                <Tag color="purple" style={{margin: 0}}>Self-service</Tag>
+                            </Tooltip>
+                            : o.created_by ?? <Empty/>}
+                        {o.account && <Typography.Text type="secondary" title="Who signed in to redeem it">{o.account}</Typography.Text>}
+                        {extra.length > 0 && (
+                            <Tooltip title={extra.map((line) => <div key={line}>{line}</div>)}>
+                                <Tag style={{margin: 0}}>Extra verification</Tag>
+                            </Tooltip>
+                        )}
+                    </Flex>
+                );
+            },
+        },
+        {
             title: "Certificate",
             dataIndex: "serial_no",
             width: 160,
@@ -83,7 +116,7 @@ export default function Invitations() {
             key: "actions",
             width: 60,
             fixed: "right",
-            render: (_, o) => (o.status === "CREATED" || o.status === "OPENED") && (
+            render: (_, o) => (o.status === "CREATED" || o.status === "OPENED") && (isAdmin || !o.grants_role) && (
                 <Tooltip title="Delete">
                     <Button type="text" danger icon={<DeleteOutlined/>} aria-label={`Delete invitation ${o.id}`}
                             onClick={() => setDeleting(o)}/>
@@ -106,8 +139,11 @@ export default function Invitations() {
             </>}
         >
             {blueprints?.length === 0 && (
-                <Alert type="warning" showIcon title="Create a blueprint first"
-                       description={<>Invitations are based on <Link to="/blueprints">blueprints</Link>.</>}/>
+                isAdmin
+                    ? <Alert type="warning" showIcon title="Create a blueprint first"
+                             description={<>Invitations are based on <Link to="/blueprints">blueprints</Link>.</>}/>
+                    : <Alert type="info" showIcon title="You can't invite anybody yet"
+                             description="An administrator has to make a blueprint available to operators."/>
             )}
             <QueryError error={error} onRetry={() => void refetch()}/>
             <Card styles={{body: {padding: 0}}}>
@@ -117,7 +153,7 @@ export default function Invitations() {
                     columns={columns}
                     dataSource={rows}
                     loading={isPending}
-                    scroll={{x: 1180}}
+                    scroll={{x: 1370}}
                     locale={{emptyText: "No invitations."}}
                     pagination={{defaultPageSize: 25, hideOnSinglePage: true, style: {padding: "0 16px"}}}
                     expandable={rows?.some((o) => o.error_message) ? {

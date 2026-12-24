@@ -1,22 +1,220 @@
-import {DownloadOutlined} from "@ant-design/icons";
-import {Alert, Button, Card, Descriptions, Flex, Form, Input, Layout, Steps, Typography} from "antd";
-import {type ReactNode, useState} from "react";
+import {DownloadOutlined, LoginOutlined} from "@ant-design/icons";
+import {Alert, Button, Card, Descriptions, Divider, Flex, Form, Input, Layout, Skeleton, Steps, Typography} from "antd";
+import {type ReactNode, useEffect, useState} from "react";
+import {useSearchParams} from "react-router";
 
-import type {RedeemInit} from "../api/types";
+import type {Enrollment, EnrollmentStep, Offer, RedeemInit} from "../api/types";
 import {Brand} from "../components/Brand";
 import {Tags} from "../components/Tags";
 import {ThemeSwitch} from "../components/ThemeSwitch";
 import {formatDuration} from "../lib/duration";
-import {downloadBundle, initRedeem, type IssuedBundle, normalizeRedeemCode, redeem} from "../lib/redeem";
+import {
+    downloadBundle, endEnrollment, getEnrollment, getSelfServiceProviders, initRedeem, type IssuedBundle, normalizeRedeemCode,
+    redeem, sendCode, signInUrl, startRedeem, verifyCode,
+} from "../lib/redeem";
 
 type Stage =
-    | { name: "code" }
+    | { name: "loading" | "code" }
+    | { name: "confirm"; enrollment: Enrollment }
     | { name: "request"; init: RedeemInit }
     | { name: "password" | "verify" | "download"; bundle: IssuedBundle };
 
-const STEP: Record<Stage["name"], number> = {code: 0, request: 1, password: 2, verify: 2, download: 3};
+const STEP: Record<Stage["name"], number> = {loading: 0, code: 0, confirm: 0, request: 1, password: 2, verify: 2, download: 3};
 
-function CodeStep({onDone}: { onDone: (init: RedeemInit) => void }) {
+/** For people who get a certificate without an invitation. */
+function SelfServiceButtons() {
+    const [providers, setProviders] = useState<string[]>([]);
+
+    useEffect(() => {
+        // the form for the code works without them
+        getSelfServiceProviders().then(setProviders, () => undefined);
+    }, []);
+
+    return providers.length > 0 && (
+        <Flex vertical gap={12}>
+            <Divider plain style={{margin: 0}}>or, without a code</Divider>
+            {providers.map((name) => (
+                <Button key={name} size="large" icon={<LoginOutlined/>} href={signInUrl(name)} block>Sign in with {name}</Button>
+            ))}
+        </Flex>
+    );
+}
+
+/** A one-time code sent by e-mail or SMS. */
+function CodeConfirmation({step, onDone}: { step: EnrollmentStep; onDone: () => Promise<void> }) {
+    const [sent, setSent] = useState(false);
+    const [error, setError] = useState<Error | null>(null);
+    const [busy, setBusy] = useState(false);
+    const [form] = Form.useForm<{ code: string }>();
+
+    const run = async (action: () => Promise<unknown>) => {
+        setBusy(true);
+        setError(null);
+
+        try {
+            await action();
+        } catch (e) {
+            setError(e as Error);
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const send = () => run(async () => {
+        await sendCode(step.id);
+        form.resetFields();
+        setSent(true);
+    });
+
+    return (
+        <Form form={form} layout="vertical" requiredMark={false}
+              onFinish={({code}) => run(async () => {
+                  await verifyCode(step.id, code);
+                  await onDone();
+              })}>
+            <Flex vertical gap={16}>
+                <Typography.Text>
+                    {sent ? "Enter the code sent to " : `Confirm your ${step.type === "EMAIL" ? "e-mail address" : "phone number"}: `}
+                    <strong>{step.hint}</strong>
+                </Typography.Text>
+                {sent && (
+                    <Form.Item name="code" style={{margin: 0}} normalize={(value: string) => value.replace(/\D/g, "").slice(0, 6)}
+                               rules={[{required: true, len: 6, message: "The code has 6 digits"}]} validateTrigger="onSubmit">
+                        <Input className="mono" size="large" inputMode="numeric" autoComplete="one-time-code" autoFocus
+                               aria-label="Code" placeholder="123456"/>
+                    </Form.Item>
+                )}
+                {error && <Alert type="error" showIcon title={error.message}/>}
+                {sent
+                    ? <Flex vertical gap={8}>
+                        <Button type="primary" size="large" htmlType="submit" loading={busy} block>Confirm</Button>
+                        <Button type="link" disabled={busy} onClick={() => void send()} block>Send another code</Button>
+                    </Flex>
+                    : <Button type="primary" size="large" loading={busy} onClick={() => void send()} block>
+                        {step.type === "EMAIL" ? "Send a code by e-mail" : "Send a code by SMS"}
+                    </Button>}
+            </Flex>
+        </Form>
+    );
+}
+
+function OfferCard({offer, onChoose}: { offer: Offer; onChoose: (offer: Offer) => Promise<void> }) {
+    const [error, setError] = useState<Error | null>(null);
+    const [busy, setBusy] = useState(false);
+
+    const choose = async () => {
+        setBusy(true);
+        setError(null);
+
+        try {
+            await onChoose(offer);
+        } catch (e) {
+            setError(e as Error);
+            setBusy(false);
+        }
+    };
+
+    return (
+        <Card size="small" title={offer.blueprint}>
+            <Flex vertical gap={12}>
+                {(offer.common_name || offer.subject_alt_names.length > 0) && (
+                    <Descriptions column={1} size="small" items={[
+                        ...(offer.common_name ? [{key: "cn", label: "Name", children: offer.common_name}] : []),
+                        ...(offer.subject_alt_names.length
+                            ? [{key: "sans", label: "Alternative names", children: <Tags values={offer.subject_alt_names}/>}] : []),
+                        {key: "validity", label: "Validity", children: formatDuration(offer.not_after)},
+                    ]}/>
+                )}
+                {(offer.problem || error) && <Alert type="warning" showIcon title={error?.message ?? offer.problem}/>}
+                {!offer.problem && (
+                    <Button type="primary" loading={busy} onClick={() => void choose()} block>Get this certificate</Button>
+                )}
+            </Flex>
+        </Card>
+    );
+}
+
+/** Signing in with an identity provider and confirming addresses, for an invitation or instead of one. */
+function ConfirmStep({enrollment, reload, onDone, onRestart}: {
+    enrollment: Enrollment;
+    reload: () => Promise<void>;
+    onDone: (init: RedeemInit) => void;
+    onRestart: () => void;
+}) {
+    const [confirming, setConfirming] = useState<string | null>(null);
+    const {account, provider, error, offers} = enrollment;
+    const isInvitation = enrollment.kind === "INVITATION";
+    // the steps of a self-service certificate begin once it has been chosen
+    const chosen = offers.find((o) => o.blueprint === confirming);
+    const step = (isInvitation ? enrollment.steps : chosen?.steps ?? [])[0];
+    const [failure, setFailure] = useState<Error | null>(null);
+    const ready = isInvitation ? !step : !!chosen && !step && !chosen.problem;
+
+    useEffect(() => {
+        let current = true;
+
+        if (ready) {
+            startRedeem(isInvitation ? undefined : confirming!).then(
+                (init) => current && onDone(init), (e: Error) => current && setFailure(e));
+        }
+
+        return () => {
+            current = false;
+        };
+        // onDone only changes the page's state
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [ready, isInvitation, confirming]);
+
+    const signIn = (label: string, chooseAccount: boolean) => (
+        <Button type="primary" size="large" icon={<LoginOutlined/>} block
+                href={signInUrl(isInvitation ? null : provider, chooseAccount)}>{label}</Button>
+    );
+
+    let content: ReactNode;
+
+    if (failure) {
+        content = <Alert type="error" showIcon title={failure.message}/>;
+    } else if (error) {
+        content = signIn(`Sign in with ${provider} again`, true);
+    } else if (step?.type === "SIGN_IN") {
+        content = <>
+            <Typography.Text>This invitation requires signing in with your {step.provider} account.</Typography.Text>
+            {signIn(`Sign in with ${step.provider}`, false)}
+        </>;
+    } else if (step) {
+        content = <CodeConfirmation key={step.id} step={step} onDone={reload}/>;
+    } else if (ready) {
+        content = <Skeleton active/>;
+    } else if (!isInvitation && !account) {
+        // came back without finishing
+        content = signIn(`Sign in with ${provider}`, false);
+    } else if (!offers.length) {
+        content = <>
+            <Alert type="warning" showIcon title="There's no certificate for this account"
+                   description={`Your ${provider} account doesn't meet the conditions. If you have an invitation code, start over and enter it.`}/>
+            {signIn("Use another account", true)}
+        </>;
+    } else {
+        content = offers.map((offer) => (
+            <OfferCard key={offer.blueprint} offer={offer} onChoose={async ({blueprint}) => setConfirming(blueprint)}/>
+        ));
+    }
+
+    return (
+        <Flex vertical gap={20}>
+            {error && <Alert type="error" showIcon title={error}/>}
+            {account && (
+                <Typography.Text type="secondary">
+                    Signed in with {provider} as <strong>{account.username ?? account.email ?? account.name}</strong>
+                </Typography.Text>
+            )}
+            {content}
+            <Button type="link" onClick={onRestart} block>Start over</Button>
+        </Flex>
+    );
+}
+
+function CodeStep({notice, onDone}: { notice: string | null; onDone: (init: RedeemInit) => Promise<void> }) {
     const [error, setError] = useState<Error | null>(null);
     const [busy, setBusy] = useState(false);
 
@@ -25,14 +223,15 @@ function CodeStep({onDone}: { onDone: (init: RedeemInit) => void }) {
         setError(null);
 
         try {
-            onDone(await initRedeem(code));
+            await onDone(await initRedeem(code));
         } catch (e) {
             setError(e as Error);
             setBusy(false);
         }
     };
 
-    return (
+    return <>
+        {notice && <Alert type="warning" showIcon title={notice}/>}
         <Form layout="vertical" onFinish={submit} requiredMark={false}>
             <Form.Item name="code" label="Invitation code" normalize={normalizeRedeemCode} rules={[
                 {required: true, message: "Enter the code you received"},
@@ -46,7 +245,8 @@ function CodeStep({onDone}: { onDone: (init: RedeemInit) => void }) {
                 <Button type="primary" size="large" htmlType="submit" loading={busy} block>Continue</Button>
             </Flex>
         </Form>
-    );
+        <SelfServiceButtons/>
+    </>;
 }
 
 function RequestStep({init, onDone}: { init: RedeemInit; onDone: (bundle: IssuedBundle) => void }) {
@@ -138,17 +338,60 @@ function DownloadStep({bundle}: { bundle: IssuedBundle }) {
                     }}>
                 {downloaded ? "Download again" : "Download certificate"}
             </Button>
+            {downloaded && (
+                <Typography.Text type="secondary">
+                    If websites don't ask for the certificate after it has been installed, restart the browser or try a
+                    private (incognito) window.
+                </Typography.Text>
+            )}
         </Flex>
     );
 }
 
 export default function Redeem() {
-    const [stage, setStage] = useState<Stage>({name: "code"});
+    const [stage, setStage] = useState<Stage>({name: "loading"});
+    const [params, setParams] = useSearchParams();
+    const [notice] = useState(params.get("sign-in") === "expired"
+        ? "Signing in took too long or was started in another browser. Try again." : null);
     let content: ReactNode;
 
+    const reload = async () => {
+        const enrollment = await getEnrollment();
+        setStage(enrollment.active ? {name: "confirm", enrollment} : {name: "code"});
+    };
+
+    useEffect(() => {
+        if (params.has("sign-in")) {
+            setParams({}, {replace: true});
+        }
+
+        // continues after the redirect from an identity provider
+        reload().catch(() => setStage({name: "code"}));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    const restart = async () => {
+        // the cookie expires by itself if this fails
+        await endEnrollment().catch(() => undefined);
+        setStage({name: "code"});
+    };
+
     switch (stage.name) {
+        case "loading":
+            content = <Skeleton active/>;
+            break;
         case "code":
-            content = <CodeStep onDone={(init) => setStage({name: "request", init})}/>;
+            content = <CodeStep notice={notice} onDone={async (init) => {
+                if (init.steps.length) {
+                    await reload();
+                } else {
+                    setStage({name: "request", init});
+                }
+            }}/>;
+            break;
+        case "confirm":
+            content = <ConfirmStep enrollment={stage.enrollment} reload={reload} onRestart={() => void restart()}
+                                   onDone={(init) => setStage({name: "request", init})}/>;
             break;
         case "request":
             content = <RequestStep init={stage.init} onDone={(bundle) => setStage({name: "password", bundle})}/>;

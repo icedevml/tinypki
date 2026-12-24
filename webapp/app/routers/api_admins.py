@@ -6,9 +6,10 @@ from fastapi import APIRouter, Depends, Path, Request
 from pydantic import BaseModel, Field
 from sqlmodel import Session
 
+from ..dbmodels.tinypki import AdminRole
 from ..dependencies import get_session
 from ..internal.admins import (list_admins, remove_admin, admin_certificates, certificates_by_identity,
-                               get_removable_admin)
+                               get_removable_admin, set_role)
 from ..internal.api_examples import errors
 from ..internal.exc import NoDefaultProvisioner, RevokeReqStalledError, TinyPKIError, TinyPKIErrorReason
 from ..internal.invitation_logic import cancel_admin_invitations
@@ -21,6 +22,8 @@ router = APIRouter()
 
 class AdminOut(BaseModel):
     identity: str = Field(examples=["tinyadmin"])
+    role: AdminRole = Field(examples=[AdminRole.ADMIN], description="ADMIN: everything; OPERATOR: only certificates and "
+                                                                    "invitations")
     created_at: datetime = Field(examples=["2026-01-05T09:12:44.302118"])
     created_by: Optional[str] = Field(examples=[None], description="Administrator who created the invitation; "
                                                                    "null for the one created by bootstrap")
@@ -33,9 +36,9 @@ class ListAdminsResponse(BaseModel):
     admins: list[AdminOut]
 
 
-@router.get("/api/admins", summary="List TinyPKI administrators")
+@router.get("/api/admins", summary="List panel users")
 def route_api_list_admins(session: Session = Depends(get_session)) -> ListAdminsResponse:
-    """New administrators are added with invitations whose blueprint has `grants_admin: true`."""
+    """New ones are added with invitations whose blueprint has a `grants_role`."""
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     admins = list_admins(session)
     certificates = certificates_by_identity(session, [a.identity for a in admins], now)
@@ -43,6 +46,7 @@ def route_api_list_admins(session: Session = Depends(get_session)) -> ListAdmins
     return ListAdminsResponse(admins=[
         AdminOut(
             identity=a.identity,
+            role=a.role,
             created_at=a.created_at,
             created_by=a.created_by,
             valid_certificates=[c.serial_no for c in certificates[a.identity]],
@@ -51,7 +55,24 @@ def route_api_list_admins(session: Session = Depends(get_session)) -> ListAdmins
     ])
 
 
-@router.delete("/api/admins/{identity:path}", status_code=204, summary="Remove a TinyPKI administrator",
+class RoleRequest(BaseModel):
+    role: AdminRole = Field(examples=[AdminRole.OPERATOR])
+
+
+@router.put("/api/admins/{identity:path}/role", status_code=204, summary="Change the role of a panel user",
+            responses=errors((400, TinyPKIErrorReason.LAST_ADMIN), (404, TinyPKIErrorReason.OBJECT_NOT_FOUND)))
+def route_api_set_role(identity: Annotated[str, Path(examples=["anna-admin"])], body: RoleRequest, request: Request,
+                       session: Session = Depends(get_session)):
+    """
+    Takes effect at once, also for certificates issued before. The last administrator with a valid certificate can't
+    become an operator.
+    """
+    admin = set_role(session, identity, body.role, datetime.now(timezone.utc).replace(tzinfo=None))
+    app_logger.info("Role of a panel user changed", identity=admin.identity, role=admin.role.value,
+                    by=request.state.auth_client_cert["identity"])
+
+
+@router.delete("/api/admins/{identity:path}", status_code=204, summary="Remove a panel user",
                responses=errors(
                    (400, TinyPKIErrorReason.LAST_ADMIN),
                    (404, TinyPKIErrorReason.OBJECT_NOT_FOUND),
@@ -63,7 +84,7 @@ async def route_api_remove_admin(identity: Annotated[str, Path(examples=["anna-a
                                  request: Request, session: Session = Depends(get_session)):
     """
     Their valid certificates are revoked (reason: privilegeWithdrawn), so that they can't come back to life if the
-    same name is invited again. Administrator invitations with their name that haven't been redeemed are deleted for the
+    same name is invited again. Invitations to the panel with their name that haven't been redeemed are deleted for the
     same reason. The last administrator with a valid certificate can't be removed.
     """
     now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -89,6 +110,6 @@ async def route_api_remove_admin(identity: Annotated[str, Path(examples=["anna-a
             raise TinyPKIError(502, TinyPKIErrorReason.REVOKE_GENERIC_ERR)
 
     remove_admin(session, admin.identity, now)
-    app_logger.info("Administrator removed", identity=admin.identity, revoked_certificates=serials,
+    app_logger.info("Panel user removed", identity=admin.identity, revoked_certificates=serials,
                     deleted_invitations=cancelled,
                     by=request.state.auth_client_cert["identity"])

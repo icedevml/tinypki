@@ -32,7 +32,7 @@ from sqlmodel import Session, select
 
 from .config import (STEPCA_URL, TINYPKI_STEP_ADMIN_SUBJECT, TINYPKI_PUBLIC_URL, TINYPKI_MANAGED_PROVISIONER, TINYPKI_CRL_URL,
                      LOG_NAME)
-from .dbmodels.tinypki import TinyBlueprint, TinyJWKProvisioner, KeygenFlow, SubjectMode
+from .dbmodels.tinypki import AdminRole, TinyBlueprint, TinyJWKProvisioner, KeygenFlow, SubjectMode
 from .dependencies import engine
 from .internal.admins import sign_in_provisioners
 from .internal.duration import shorter_duration
@@ -288,7 +288,7 @@ def _create_admin_blueprint(session: Session, provisioner_name: str) -> TinyBlue
         key_algorithm=DEFAULT_KEY_ALGORITHM,
         keygen_flow=KeygenFlow.CLIENT_SIDE,
         subject_mode=SubjectMode.DEFAULT,
-        grants_admin=True,
+        grants_role=AdminRole.ADMIN,
     )
     session.add(blueprint)
     session.commit()
@@ -297,7 +297,7 @@ def _create_admin_blueprint(session: Session, provisioner_name: str) -> TinyBlue
 
 
 def _admin_blueprints(session: Session) -> list[TinyBlueprint]:
-    return list(session.exec(select(TinyBlueprint).where(TinyBlueprint.grants_admin == True)  # noqa: E712
+    return list(session.exec(select(TinyBlueprint).where(TinyBlueprint.grants_role == AdminRole.ADMIN)
                              .order_by(TinyBlueprint.name)).all())
 
 

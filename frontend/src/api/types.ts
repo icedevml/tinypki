@@ -5,10 +5,16 @@ export type InvitationStatus = "CREATED" | "OPENED" | "LOCKED" | "EXCEPTION" | "
 /** Timestamps are in UTC, without a time zone designator; see lib/time.ts. */
 export type Timestamp = string;
 
+/** OPERATOR: only certificates, invitations and accounts. */
+export type PanelRole = "ADMIN" | "OPERATOR";
+
 export interface Me {
     identity: string;
     common_name: string | null;
     serial_no: string | null;
+    /** null: the certificate is valid, but doesn't give access to the panel. */
+    role: PanelRole | null;
+    landing_url: string | null;
     is_debug: boolean;
 }
 
@@ -74,6 +80,21 @@ export interface CertificateList {
 /** E.g. 12h, 90d or 1y; see lib/duration.ts. */
 export type Duration = string;
 
+export interface Condition {
+    attribute: string;
+    operator: "ONE_OF" | "EMAIL_DOMAIN";
+    values: string[];
+}
+
+/** Certificates without an invitation; see webapp/app/internal/self_service.py. */
+export interface SelfService {
+    provider: string;
+    conditions: Condition[];
+    common_name: string | null;
+    subject_alt_names: string[];
+    max_certificates: number;
+}
+
 export interface BlueprintSettings {
     provisioner_name: string;
     not_before: string;
@@ -82,8 +103,10 @@ export interface BlueprintSettings {
     key_algorithm: string;
     keygen_flow: KeygenFlow;
     subject_mode: SubjectMode;
-    /** Whoever is invited with it becomes an administrator of TinyPKI. */
-    grants_admin: boolean;
+    /** Whoever is invited with it becomes a panel user with this role. */
+    grants_role: PanelRole | null;
+    available_to_operators: boolean;
+    self_service: SelfService | null;
 }
 
 export interface Blueprint extends BlueprintSettings {
@@ -99,9 +122,23 @@ export interface Provisioner {
 
 export interface Admin {
     identity: string;
+    role: PanelRole;
     created_at: Timestamp;
     created_by: string | null;
     valid_certificates: string[];
+}
+
+export interface RequiredSignIn {
+    provider: string;
+    username: string | null;
+    email: string | null;
+}
+
+/** What invitations can require besides their code. */
+export interface InvitationOptions {
+    identity_providers: string[];
+    email: boolean;
+    phone: boolean;
 }
 
 export interface Invitation {
@@ -110,7 +147,13 @@ export interface Invitation {
     subject_common_name: string | null;
     subject_alt_names: string[];
     not_after: Duration;
-    grants_admin: boolean;
+    grants_role: PanelRole | null;
+    created_by: string | null;
+    verify_email: string | null;
+    verify_phone: string | null;
+    sign_in: RequiredSignIn | null;
+    self_service: boolean;
+    account: string | null;
     status: InvitationStatus;
     created_at: Timestamp;
     expires_at: Timestamp;
@@ -126,18 +169,88 @@ export interface InvitationCreate {
     req_default?: { subject_common_name: string; subject_alt_names: string[] };
     not_after: Duration;
     invitation_validity: Duration;
+    verify_email: string | null;
+    verify_phone: string | null;
+    sign_in: RequiredSignIn | null;
 }
 
 export interface CreatedInvitation {
     id: number;
     subject_common_name: string | null;
     subject_alt_names: string[];
-    grants_admin: boolean;
+    grants_role: PanelRole | null;
     redeem_code: string;
     expires_at: Timestamp;
 }
 
+export interface EnrollmentStep {
+    type: "SIGN_IN" | "EMAIL" | "PHONE";
+    id: string;
+    provider: string | null;
+    hint: string | null;
+}
+
+export interface Offer {
+    blueprint: string;
+    common_name: string | null;
+    subject_alt_names: string[];
+    not_after: Duration;
+    steps: EnrollmentStep[];
+    problem: string | null;
+}
+
+/** Progress of this browser towards a certificate; see webapp/app/internal/enrollment.py. */
+export interface Enrollment {
+    active: boolean;
+    kind: "INVITATION" | "SELF_SERVICE" | null;
+    provider: string | null;
+    account: { username: string | null; name: string | null; email: string | null } | null;
+    error: string | null;
+    steps: EnrollmentStep[];
+    offers: Offer[];
+}
+
+export type ProviderKind = "OIDC" | "OAUTH2";
+
+export interface IdentityProviderSettings {
+    kind: ProviderKind;
+    client_id: string;
+    scopes: string;
+    issuer: string | null;
+    authorization_url: string | null;
+    token_url: string | null;
+    data_urls: Record<string, string>;
+    /** Attribute -> JMESPath expression. */
+    mapping: Record<string, string>;
+}
+
+export interface IdentityProvider extends IdentityProviderSettings {
+    name: string;
+}
+
+export interface IdentityProviderTest {
+    provider: string;
+    error: string | null;
+    profile: Record<string, unknown> | null;
+    data: Record<string, unknown> | null;
+}
+
+export interface Account {
+    id: number;
+    provider_name: string;
+    subject: string;
+    username: string | null;
+    name: string | null;
+    email: string | null;
+    blocked: boolean;
+    created_at: Timestamp;
+    last_sign_in_at: Timestamp;
+    valid_certificates: string[];
+}
+
+/** The answer to an invitation code that is all the recipient needs. */
 export interface RedeemInit {
+    steps: EnrollmentStep[];
     requirements: {
         keygen_flow: KeygenFlow;
         key_algorithm: string;
