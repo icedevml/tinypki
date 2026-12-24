@@ -9,6 +9,7 @@ import {Link, Outlet, useLocation} from "react-router";
 import {ApiError} from "../api/client";
 import {useMe} from "../api/queries";
 import type {Me} from "../api/types";
+import {hasDownloadedCertificate} from "../lib/redeem";
 import {Brand} from "./Brand";
 import {ROLES} from "./Tags";
 import {IndexAlerts} from "./IndexAlerts";
@@ -61,7 +62,7 @@ function SignInProblem({error, onRetry}: { error: Error; onRetry: () => void }) 
                     refused && <Link key="code" to="/code"><Button type="primary">Redeem an invitation</Button></Link>,
                 ]}
             >
-                {noCertificate && (
+                {noCertificate && hasDownloadedCertificate() && (
                     <Alert type="info" showIcon title="Have you just installed your certificate?"
                            description="Restart the browser: close all of its windows and open this page again. If that doesn't help, try a private (incognito) window. Browsers remember that no certificate was chosen before."/>
                 )}

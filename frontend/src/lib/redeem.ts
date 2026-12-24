@@ -213,5 +213,23 @@ export function downloadFile(content: BlobPart, type: string, name: string): voi
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-export const downloadBundle = ({pkcs12B64}: IssuedBundle): void =>
+const DOWNLOADED_KEY = "tinypki-certificate-downloaded";
+
+export function downloadBundle({pkcs12B64}: IssuedBundle): void {
     downloadFile(Uint8Array.from(atob(pkcs12B64), (c) => c.charCodeAt(0)), "application/x-pkcs12", "bundle.p12");
+
+    try {
+        localStorage.setItem(DOWNLOADED_KEY, "true");
+    } catch {
+        // storage is blocked: only the hint in the panel is lost
+    }
+}
+
+/** Whether a certificate has been downloaded in this browser. */
+export function hasDownloadedCertificate(): boolean {
+    try {
+        return localStorage.getItem(DOWNLOADED_KEY) !== null;
+    } catch {
+        return false;
+    }
+}
