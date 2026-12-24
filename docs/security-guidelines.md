@@ -39,6 +39,9 @@
      second account while the first one has a valid certificate with it, but after that the name is free. Where it matters
      who somebody is, use `{email}` or `{id}`, which TinyPKI or the provider has verified.
    * Deleting an account at the provider doesn't revoke its certificates; block it in TinyPKI.
+
+   Revoke certificates when people leave, and review regularly who has access:
+   [Offboarding and access reviews](setup-guide.md#offboarding-and-access-reviews).
 9. SMS can be intercepted, and phone numbers taken over. A code by SMS protects against a leaked invitation, not against
    somebody determined; prefer signing in with an account that has two-factor authentication.
 10. The API documentation (`/public/docs`) and the panel load nothing from other hosts, so TinyPKI works without

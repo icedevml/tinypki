@@ -338,7 +338,11 @@ The "Accounts" page lists everybody who got a certificate by signing in, with th
 > [!IMPORTANT]
 > Deleting or disabling somebody's account at the provider doesn't affect certificates they already have, and neither does
 > removing them from a group. Block the account in TinyPKI: that revokes all certificates it obtained and prevents new ones.
-> A short validity (e.g. 30 days) limits how long a forgotten certificate works.
+> A short validity (e.g. 30 days) limits how long a forgotten certificate works. See
+> [Offboarding and access reviews](#offboarding-and-access-reviews).
+
+Changing a provider's issuer (or, with OAuth 2.0, its authorization URL) makes all of its accounts new ones, because ids are
+only unique within one provider.
 
 ### Ending access
 
@@ -350,8 +354,63 @@ The "Accounts" page lists everybody who got a certificate by signing in, with th
 
 Certificates of panel users are never revoked together with a provider: remove those people on the "Panel users" page.
 
-Changing a provider's issuer (or, with OAuth 2.0, its authorization URL) makes all of its accounts new ones, because ids are
-only unique within one provider.
+## Offboarding and access reviews
+
+> [!IMPORTANT]
+> A certificate works until it expires or is revoked, whatever happens to its owner in the meantime. TinyPKI doesn't find out
+> that somebody has left the company, an organization on GitHub or a group: it checks that only when they sign in to get a
+> certificate. **Make revoking certificates a part of your offboarding procedure.**
+
+When somebody leaves, or no longer needs access:
+
+1. **Panel users:** if they are one, remove them on that page. This revokes the certificates they could sign in to the panel with.
+2. **Accounts:** if they signed in with an identity provider, block their account; every account, if they have several. This
+   revokes all certificates it obtained and prevents new ones.
+3. **Invitations:** delete the ones for them that haven't been redeemed.
+4. **Certificates:** search for their name and e-mail address, and revoke what is left. Certificates from an invitation without
+   signing in don't belong to any account, so only this step finds them. Think of their devices and services too.
+
+Services that accept the certificates have to check the CRL (see [Plain HTTP](#plain-http) for its address) and refresh it
+regularly. Otherwise a revoked certificate still works there.
+
+### Automatic offboarding
+
+Whatever disables accounts in your organization can call TinyPKI's API as well. Invite the script with a blueprint for
+operators, whose access is enough for this, and convert its certificate:
+```
+openssl pkcs12 -in bundle.p12 -noenc -out offboarding.pem
+```
+This blocks the accounts with exactly this username at the provider; the search itself also finds parts of names:
+```
+TINYPKI=https://tinypki.example.com
+PROVIDER=GitHub
+USERNAME=janusz
+
+curl -fsS --cert offboarding.pem --cacert root_ca.crt -G "$TINYPKI/api/accounts" --data-urlencode "search=$USERNAME" |
+  jq -r --arg p "$PROVIDER" --arg u "$USERNAME" '.accounts[] | select(.provider_name == $p and .username == $u) | .id' |
+  while read -r id; do
+    curl -fsS --cert offboarding.pem --cacert root_ca.crt -X POST "$TINYPKI/api/accounts/$id/block"
+  done
+```
+Leave out `--cacert` if Caddy's certificate is from a public CA. Certificates that don't belong to an account can be found with
+`GET /api/x509/certs?search=` and revoked with `POST /api/x509/revoke`; all endpoints are described at `/public/docs`.
+An operator can't touch panel users, so remove those by hand. The script's own certificate expires as well: replace it in time.
+
+### Access reviews
+
+Offboarding gets forgotten sometimes, so compare who has access with who should have it regularly, e.g. every quarter:
+
+* the pages "Panel users", "Accounts" and "Certificates": does everybody there still need it?
+* the identity providers and the conditions of blueprints: do they still let in the right people?
+
+This lists the accounts with valid certificates, to be compared with the list of your people, by hand or by a script (100 per
+page; add `?page_no=2` and so on):
+```
+curl -fsS --cert offboarding.pem --cacert root_ca.crt "$TINYPKI/api/accounts" |
+  jq -r '.accounts[] | select(.valid_certificates != []) | [.id, .provider_name, .username, .email] | @tsv'
+```
+A short validity of certificates is a review of its own: whoever has to sign in again every 30 days gets no new certificate
+once they no longer meet the blueprint's conditions.
 
 ## Using an existing JWK provisioner instead
 
