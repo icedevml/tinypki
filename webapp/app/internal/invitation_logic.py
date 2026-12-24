@@ -1,12 +1,12 @@
 import datetime
-from typing import Optional
+from typing import Callable, Optional
 
 import psycopg2
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError, NoResultFound
 from sqlmodel import Session, and_, or_, select
 
-from ..dbmodels.tinypki import TinyInvitation, TinyBlueprint, InvitationStatus
+from ..dbmodels.tinypki import AdminRole, TinyInvitation, TinyBlueprint, InvitationStatus
 from ..internal.admins import admin_certificates, invitation_identities, find_admin, add_admin, forget_unused_admin, \
     list_serials, sign_in_provisioners
 from ..internal.reserved_names import is_reserved
@@ -23,17 +23,18 @@ from ..stepapi.provisioner import get_provisioner_record
 MAX_COMMON_NAME = 64
 
 
-async def check_invitation_names(session: Session, cn: Optional[str], sans: list[str], grants_admin: bool) -> list[str]:
+async def check_invitation_names(session: Session, cn: Optional[str], sans: list[str],
+                                 grants_role: Optional[AdminRole]) -> list[str]:
     """
-    Refuse reserved names, names of administrators in non-administrator invitations, and administrator
-    invitations without a usable identity. Returns the invitation's identities.
+    Refuse reserved names, names of panel users in invitations that aren't to the panel, and invitations to the panel
+    without a usable identity. Returns the invitation's identities.
     """
     if await is_reserved(cn, *[v.partition(":")[2] for v in sans]):
         raise TinyPKIError(400, TinyPKIErrorReason.NAME_RESERVED)
 
     identities = invitation_identities(cn, sans)
 
-    if grants_admin:
+    if grants_role:
         if not identities:
             raise TinyPKIError(400, TinyPKIErrorReason.ADMIN_INVITATION_WITHOUT_IDENTITY)
     elif find_admin(session, identities):
@@ -51,13 +52,16 @@ async def create_invitation(
         *,
         created_by: Optional[str] = None,
         invitation_validity: Optional[str] = None,
+        before_adding: Optional[Callable[[], None]] = None,
+        **details,
 ) -> tuple[TinyInvitation, str]:
     """
-    Returns (invitation_obj, plaintext_redeem_code). If the blueprint grants access to the panel, the
-    invitation's identity (its CN, or else the first DNS/e-mail SAN) is registered as a panel administrator.
-    The blueprint's invitation validity is used unless invitation_validity is given.
+    Returns (invitation_obj, plaintext_redeem_code). If the blueprint grants access to the panel, the invitation's
+    identity (its CN, or else the first DNS/e-mail SAN) is registered as a panel user.
+    The blueprint's invitation validity is used unless invitation_validity is given. `details` are other fields of
+    TinyInvitation. before_adding() can refuse the invitation; no other request is handled between it and adding.
     """
-    grants_admin = blueprint.grants_admin
+    grants_role = blueprint.grants_role
 
     if cn and len(cn) > MAX_COMMON_NAME:
         raise TinyPKIError(400, TinyPKIErrorReason.INVALID_REQUEST,
@@ -65,12 +69,17 @@ async def create_invitation(
 
     # a CSR with the same name twice is refused
     sans = list(dict.fromkeys(canonical_san(san) for san in sans))
-    identities = await check_invitation_names(session, cn, sans, grants_admin)
+    identities = await check_invitation_names(session, cn, sans, grants_role)
 
-    if grants_admin and blueprint.provisioner_name not in sign_in_provisioners(session):
+    if grants_role and blueprint.provisioner_name not in sign_in_provisioners(session):
         raise TinyPKIError(400, TinyPKIErrorReason.PROVISIONER_WITHOUT_SIGN_IN)
 
-    if grants_admin and not find_admin(session, identities[:1]):
+    user = find_admin(session, identities[:1]) if grants_role else None
+
+    if user and user.role is not grants_role:
+        raise TinyPKIError(409, TinyPKIErrorReason.PANEL_ROLE_DIFFERS)
+
+    if grants_role and not user:
         # Certificates are administrators by their name alone. Ones issued before the name became an administrator's
         # (to someone else, or to an administrator removed since) must not turn into administrator certificates.
         now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
@@ -102,6 +111,9 @@ async def create_invitation(
         raise TinyPKIError(400, TinyPKIErrorReason.UNACCEPTABLE_CERT_DURATION,
                            f"{TinyPKIErrorReason.UNACCEPTABLE_CERT_DURATION.value} It allows {shortest} to {longest}.")
 
+    if before_adding:
+        before_adding()
+
     obj = TinyInvitation(
         blueprint_name=blueprint.name,
         submit_nonce=make_submit_nonce(),
@@ -112,7 +124,9 @@ async def create_invitation(
         expires_at=expires_at,
         status=InvitationStatus.CREATED,
         serial_no=None,
-        grants_admin=grants_admin,
+        grants_role=grants_role,
+        created_by=created_by,
+        **details,
     )
 
     try:
@@ -124,19 +138,19 @@ async def create_invitation(
             raise TinyPKIError(400, TinyPKIErrorReason.INVITATION_ALREADY_CREATED)
         raise
 
-    if grants_admin:
-        add_admin(session, identities[0], created_by)
+    if grants_role:
+        add_admin(session, identities[0], grants_role, created_by)
 
     return obj, redeem_code
 
 
 def cancel_admin_invitations(session: Session, identity: str, now: datetime.datetime) -> list[int]:
     """
-    Delete the administrator invitations that could still be redeemed for a certificate with this name. Otherwise their
+    Delete the invitations to the panel that could still be redeemed for a certificate with this name. Otherwise their
     codes would give access to whoever has them as soon as the name becomes an administrator's again. Returns their ids.
     """
     pending = session.exec(select(TinyInvitation).where(
-        TinyInvitation.grants_admin == True,  # noqa: E712
+        TinyInvitation.grants_role.is_not(None),
         TinyInvitation.status.in_([InvitationStatus.CREATED, InvitationStatus.OPENED]),
     )).all()
     names = {i.id: invitation_identities(i.subject_common_name, i.subject_alt_names) for i in pending}
@@ -204,8 +218,8 @@ async def delete_invitation(
         # redeemed in the meantime
         raise TinyPKIError(400, TinyPKIErrorReason.UNABLE_TO_DELETE_RESOURCE_HAS_DEPENDENCIES)
 
-    if invitation.grants_admin:
-        # the name was registered as an administrator when the invitation was created
+    if invitation.grants_role:
+        # the name was registered as a panel user when the invitation was created
         identities = invitation_identities(invitation.subject_common_name, invitation.subject_alt_names)
         now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 

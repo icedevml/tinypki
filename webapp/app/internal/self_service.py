@@ -1,0 +1,236 @@
+"""
+Certificates without an invitation: a blueprint can be available to everybody who signs in with an identity provider,
+or to those of them who meet its conditions. The names in the certificate come from the account, never from the user.
+
+An issued certificate is recorded as an invitation that was created and redeemed by the account itself.
+"""
+import re
+from datetime import datetime
+from enum import Enum
+from typing import Optional
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+from sqlalchemy import update
+from sqlmodel import Session, or_, select
+
+from .admins import certificates_by_identity, invitation_identities
+from .exc import TinyPKIError, TinyPKIErrorReason
+from .identity import Profile
+from .validators import NonEmptyStr, validate_subject_alt_name
+from ..dbmodels.index import Certificate, Revocation
+from ..dbmodels.tinypki import Account, InvitationStatus, TinyInvitation
+
+TEMPLATE_ATTRIBUTES = ("id", "username", "name", "email")
+_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
+_NOT_REDEEMED = (InvitationStatus.CREATED, InvitationStatus.OPENED)
+
+
+class ConditionOperator(str, Enum):
+    # the attribute, or one of its values if it's a list, is one of the given ones
+    ONE_OF = "ONE_OF"
+    # the e-mail address belongs to one of the given domains
+    EMAIL_DOMAIN = "EMAIL_DOMAIN"
+
+
+class Condition(BaseModel):
+    attribute: str = Field(examples=["groups"], description="An attribute from the provider's mapping")
+    operator: ConditionOperator = Field(default=ConditionOperator.ONE_OF)
+    values: list[NonEmptyStr] = Field(min_length=1, examples=[["staff"]])
+
+    model_config = {"extra": "forbid"}
+
+    @model_validator(mode="after")
+    def check_operator(self):
+        if self.operator is ConditionOperator.EMAIL_DOMAIN and self.attribute != "email":
+            raise ValueError("EMAIL_DOMAIN is for the attribute \"email\"")
+        if self.attribute == "email_verified":
+            raise ValueError("addresses are always verified before they count; no condition is needed")
+
+        return self
+
+    def matches(self, profile: Profile) -> bool:
+        found = profile.values(self.attribute)
+
+        if self.operator is ConditionOperator.EMAIL_DOMAIN:
+            domains = {v.lower().removeprefix("@") for v in self.values}
+            return any(v.rpartition("@")[2].lower() in domains for v in found)
+
+        if self.attribute == "email":
+            return any(v in {w.lower() for w in self.values} for v in found)
+
+        return any(v in self.values for v in found)
+
+
+def _check_template(value: str) -> str:
+    unknown = [p for p in _PLACEHOLDER.findall(value) if p not in TEMPLATE_ATTRIBUTES]
+
+    if unknown or "{" in _PLACEHOLDER.sub("", value) or "}" in _PLACEHOLDER.sub("", value):
+        raise ValueError(f"only these can be in braces: {', '.join(TEMPLATE_ATTRIBUTES)}")
+    if not _PLACEHOLDER.search(value):
+        raise ValueError("the name would be the same for everybody; use e.g. {username} or {email}")
+
+    return value
+
+
+class SelfService(BaseModel):
+    provider: str = Field(examples=["GitHub"], description="Identity provider that people sign in with")
+    conditions: list[Condition] = Field(
+        default=[], description="All of them have to be met. Empty: everybody who can sign in with the provider gets "
+                                "a certificate, which is the whole world for public ones such as GitHub")
+    common_name: Optional[NonEmptyStr] = Field(
+        default=None, examples=["{username}"], description="With {id}, {username}, {name} or {email} of the account")
+    subject_alt_names: list[NonEmptyStr] = Field(
+        default=[], examples=[["email:{email}"]], description="The same, starting with dns: or email:")
+    max_certificates: int = Field(default=3, ge=1, le=100, examples=[3],
+                                  description="How many valid certificates one account can have")
+
+    model_config = {"extra": "forbid"}
+
+    @field_validator("common_name")
+    @classmethod
+    def check_common_name(cls, value: Optional[str]) -> Optional[str]:
+        return value and _check_template(value)
+
+    @field_validator("subject_alt_names")
+    @classmethod
+    def check_alt_names(cls, values: list[str]) -> list[str]:
+        for value in values:
+            # the types whose names TinyPKI can compare with the ones in other certificates
+            if not value.startswith(("dns:", "email:")):
+                raise ValueError(f"\"{value}\" must start with dns: or email:")
+            if value.startswith("email:") and value != "email:{email}":
+                # anything else would be an address that nobody has verified
+                raise ValueError("the only e-mail address that can be used is email:{email}")
+            _check_template(value)
+
+        return values
+
+    @model_validator(mode="after")
+    def check_names(self):
+        if not self.common_name and not self.subject_alt_names:
+            raise ValueError("a common name or an alternative name is required")
+
+        return self
+
+    def uses_email(self) -> bool:
+        templates = [self.common_name or "", *self.subject_alt_names]
+        return any("{email}" in t for t in templates) or any(c.attribute == "email" for c in self.conditions)
+
+    def is_eligible(self, profile: Profile) -> bool:
+        return (not self.uses_email() or bool(profile.email)) and all(c.matches(profile) for c in self.conditions)
+
+    def names(self, profile: Profile) -> tuple[Optional[str], list[str]]:
+        """CN and SANs for an account; an error if its data can't be used for them."""
+        def render(template: str) -> str:
+            def value(match: re.Match) -> str:
+                found = getattr(profile, match[1])
+
+                if not found:
+                    raise TinyPKIError(400, TinyPKIErrorReason.NOT_ELIGIBLE,
+                                       f"Your account has no {match[1]}, which this certificate would contain.")
+                return found
+
+            return _PLACEHOLDER.sub(value, template)
+
+        cn = render(self.common_name) if self.common_name else None
+        sans = [render(t) for t in self.subject_alt_names]
+
+        try:
+            sans = [validate_subject_alt_name(s) for s in sans]
+        except ValueError as e:
+            raise TinyPKIError(400, TinyPKIErrorReason.NOT_ELIGIBLE, f"Your account's data can't be used in a certificate: {e}.")
+
+        if any("*" in n for n in [cn or "", *sans]):
+            raise TinyPKIError(400, TinyPKIErrorReason.NOT_ELIGIBLE, "Your account's data can't be used in a certificate: \"*\".")
+
+        return cn, sans
+
+
+def find_account(session: Session, profile: Profile) -> Optional[Account]:
+    return session.exec(select(Account).where(Account.issuer == profile.issuer, Account.subject == profile.id)).first()
+
+
+def check_not_blocked(account: Optional[Account]) -> None:
+    if account and account.blocked:
+        raise TinyPKIError(403, TinyPKIErrorReason.ACCOUNT_BLOCKED)
+
+
+def save_account(session: Session, profile: Profile, provider_name: str, now: datetime) -> Account:
+    account = find_account(session, profile) or Account(issuer=profile.issuer, subject=profile.id, provider_name=provider_name)
+    check_not_blocked(account)
+    account.provider_name, account.last_sign_in_at = provider_name, now
+    account.username, account.name, account.email = profile.username, profile.name, profile.email
+    session.add(account)
+    session.commit()
+    session.refresh(account)
+    return account
+
+
+def account_certificates(session: Session, account_ids: list[int], now: datetime) -> dict[int, list[Certificate]]:
+    """Valid certificates of accounts, however they got them. Newest first."""
+    out = {i: [] for i in account_ids}
+
+    for account_id, cert in session.exec(
+            select(TinyInvitation.account_id, Certificate)
+            .join(Certificate, Certificate.serial_no == TinyInvitation.serial_no)
+            .outerjoin(Revocation, Revocation.serial_no == Certificate.serial_no)
+            .where(TinyInvitation.account_id.in_(account_ids), Revocation.serial_no.is_(None),
+                   Certificate.time_not_after > now)
+            .order_by(Certificate.time_not_before.desc())).all():
+        out[account_id].append(cert)
+
+    return out
+
+
+def cancel_pending(session: Session, account_id: int, *, blueprint_name: Optional[str] = None) -> None:
+    """Certificates that the account was about to get on its own."""
+    query = update(TinyInvitation).where(TinyInvitation.account_id == account_id, TinyInvitation.self_service,
+                                         TinyInvitation.status.in_(_NOT_REDEEMED))
+
+    if blueprint_name is not None:
+        query = query.where(TinyInvitation.blueprint_name == blueprint_name)
+
+    session.exec(query.values(status=InvitationStatus.DELETED))
+    session.commit()
+
+
+def check_available(session: Session, account: Optional[Account], blueprint_name: str, settings: SelfService,
+                    cn: Optional[str], sans: list[str], now: datetime) -> None:
+    """Refuse when the account has enough certificates, or when a name isn't its own."""
+    account_id = account.id if account else None
+
+    if account:
+        mine = session.exec(
+            select(TinyInvitation.serial_no, TinyInvitation.status, Certificate.time_not_after, Revocation.serial_no)
+            .outerjoin(Certificate, Certificate.serial_no == TinyInvitation.serial_no)
+            .outerjoin(Revocation, Revocation.serial_no == TinyInvitation.serial_no)
+            .where(TinyInvitation.account_id == account_id, TinyInvitation.blueprint_name == blueprint_name,
+                   TinyInvitation.self_service,
+                   or_(TinyInvitation.status == InvitationStatus.ISSUED,
+                       # being issued right now
+                       (TinyInvitation.status == InvitationStatus.LOCKED) & (TinyInvitation.expires_at > now)))).all()
+        # one that isn't in the index yet was issued a moment ago
+        count = sum(1 for _, _, until, revoked in mine if not revoked and (until is None or until > now))
+
+        if count >= settings.max_certificates:
+            raise TinyPKIError(400, TinyPKIErrorReason.CERTIFICATE_LIMIT)
+
+    # Services recognize people by the names in their certificates, so one name can't belong to two people. It doesn't
+    # matter which provisioner the other certificate is from.
+    names = invitation_identities(cn, sans)
+    certificates = {c.serial_no for certs in certificates_by_identity(session, names, now, any_provisioner=True).values()
+                    for c in certs}
+    own = set(session.exec(select(TinyInvitation.serial_no).where(
+        TinyInvitation.serial_no.in_(certificates), TinyInvitation.account_id == account_id)).all()) if account else set()
+
+    if certificates - own:
+        raise TinyPKIError(409, TinyPKIErrorReason.NAME_TAKEN)
+
+    pending = session.exec(select(TinyInvitation).where(
+        TinyInvitation.status.in_([*_NOT_REDEEMED, InvitationStatus.LOCKED]), TinyInvitation.expires_at > now)).all()
+
+    for invitation in pending:
+        if account and invitation.account_id == account_id:
+            continue
+        if set(names) & set(invitation_identities(invitation.subject_common_name, invitation.subject_alt_names)):
+            raise TinyPKIError(409, TinyPKIErrorReason.NAME_TAKEN)

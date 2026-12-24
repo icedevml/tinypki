@@ -46,10 +46,10 @@ async def _guard(report: Report, name: str, fn: Callable, hint: str = ""):
 
 async def run_doctor(*, deep: bool = False) -> Report:
     from .config import (STEPCA_URL, STEPCA_FINGERPRINT, TINYPKI_CRL_URL, TINYPKI_PUBLIC_URL,
-                         TINYPKI_MANAGED_PROVISIONER, TINYPKI_DATABASE_URL, STEPCA_DATABASE_URL)
+                         TINYPKI_MANAGED_PROVISIONER, TINYPKI_DATABASE_URL, STEPCA_DATABASE_URL, SMTP_HOST, SMTP_PORT, TWILIO_FROM)
     from .dependencies import engine, stepca_engine
     from .dbmodels.index import Certificate, Revocation, IndexErrorEntry
-    from .dbmodels.tinypki import TinyAdmin, TinyJWKProvisioner
+    from .dbmodels.tinypki import AdminRole, IdentityProvider, TinyAdmin, TinyJWKProvisioner
     from .indexer import SOURCE_TABLES
     from .internal.provisioner_store import decrypt_provisioner
     from .internal.settings import get_setting, SETTING_BOOTSTRAP, SETTING_STEPCA_ROOT
@@ -259,13 +259,45 @@ async def run_doctor(*, deep: bool = False) -> Report:
 
     # --- administrators ---
     with Session(engine) as session:
-        admins = session.exec(select(func.count()).select_from(TinyAdmin)).one()
+        admins, operators = (session.exec(select(func.count()).select_from(TinyAdmin).where(TinyAdmin.role == role)).one()
+                             for role in (AdminRole.ADMIN, AdminRole.OPERATOR))
+        providers = session.exec(select(IdentityProvider)).all()
 
     if admins:
-        r.add("Administrators", OK, f"{admins} registered")
+        r.add("Administrators", OK, f"{admins} registered" + (f", and {operators} operator(s)" if operators else ""))
     else:
         r.add("Administrators", WARN, "none yet", "Redeem the first administrator invitation, or create one with "
                                                   "`python -m app.cli admin-link <name>`.")
+
+    # --- identity providers, messages ---
+    for provider in providers:
+        async def client_secret(provider=provider):
+            from .internal.identity import decrypt_client_secret
+            decrypt_client_secret(provider)
+            r.add(f"Identity provider '{provider.name}'", OK, "client secret can be decrypted")
+
+        await _guard(r, f"Identity provider '{provider.name}'", client_secret)
+
+    if SMTP_HOST and deep:
+        async def smtp():
+            import asyncio
+            from .internal.messages import smtp_connect
+            from .internal.tls_trust import outbound_tls_context
+            context = await outbound_tls_context()
+
+            def connect():
+                with smtp_connect(context) as server:
+                    server.noop()
+
+            await asyncio.to_thread(connect)
+            r.add("E-mail", OK, f"{SMTP_HOST}:{SMTP_PORT} accepts the connection")
+
+        await _guard(r, "E-mail", smtp, "Check the TINYPKI_SMTP_... settings.")
+    elif SMTP_HOST:
+        r.add("E-mail", OK, f"{SMTP_HOST}:{SMTP_PORT} (not contacted without --deep)")
+
+    if TWILIO_FROM:
+        r.add("SMS", OK, f"Twilio, from {TWILIO_FROM} (not contacted)")
 
     if not TINYPKI_PUBLIC_URL:
         r.add("Public URL", WARN, "TINYPKI_PUBLIC_URL is not set", "Invitation links printed by the CLI are relative.")

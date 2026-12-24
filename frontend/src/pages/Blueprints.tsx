@@ -1,18 +1,23 @@
 import {DeleteOutlined, EditOutlined, PlusOutlined} from "@ant-design/icons";
 import {
-    Alert, App, Button, Card, Checkbox, Drawer, Flex, Form, Input, Radio, Select, Space, Table, type TableColumnsType,
-    Tag, Tooltip, Typography,
+    Alert, App, Button, Card, Checkbox, Drawer, Flex, Form, Input, InputNumber, Radio, Select, Space, Table,
+    type TableColumnsType, Tag, Tooltip, Typography,
 } from "antd";
 import {useState} from "react";
 import {Link} from "react-router";
 
-import {useBlueprints, useDeleteBlueprint, useKeyAlgorithms, useProvisioners, useSaveBlueprint} from "../api/queries";
-import type {Blueprint, SubjectMode} from "../api/types";
+import {
+    useBlueprints, useDeleteBlueprint, useIdentityProviders, useKeyAlgorithms, useProvisioners, useSaveBlueprint,
+} from "../api/queries";
+import type {Blueprint, PanelRole, SubjectMode} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
 import {DurationInput} from "../components/DurationInput";
 import {Page, QueryError} from "../components/Page";
-import {AdminTag} from "../components/Tags";
+import {ROLES, RoleTag} from "../components/Tags";
 import {formatDuration} from "../lib/duration";
+import {
+    conditionAttributes, EMAIL_DOMAIN, fromSelfServiceForm, NEW_SELF_SERVICE, type SelfServiceForm, toSelfServiceForm,
+} from "../lib/identityProviders";
 
 const SUBJECT_MODES: Record<SubjectMode, { label: string; description: string }> = {
     SIMPLE_EMAIL: {label: "E-mail", description: "Every certificate contains a single e-mail address"},
@@ -28,8 +33,89 @@ const NEW_BLUEPRINT = {
     not_after: "2y",
     keygen_flow: "CLIENT_SIDE",
     subject_mode: "SIMPLE_EMAIL",
-    grants_admin: false,
+    grants_role: null,
+    available_to_operators: false,
+    self_service: null,
 } as const;
+
+/** What the form has instead of the blueprint's fields of the same names. */
+type FormValues = Omit<Blueprint, "grants_role" | "self_service"> & {
+    grants_role: PanelRole | "NONE";
+    self_service_on: boolean;
+    self_service?: SelfServiceForm;
+};
+
+/** Certificates without an invitation. */
+function SelfServiceFields() {
+    const {data} = useIdentityProviders();
+    const form = Form.useFormInstance<FormValues>();
+    const settings = Form.useWatch("self_service", form);
+    const provider = data?.providers.find(({name}) => name === settings?.provider);
+
+    const attributes = conditionAttributes(provider?.mapping ?? {}).flatMap((name) => name === "email"
+        ? [{value: "email", label: "email"}, {value: EMAIL_DOMAIN, label: "email domain"}]
+        : [{value: name, label: name}]);
+
+    return (
+        <Card size="small" style={{marginBottom: 24}}>
+            <Form.Item name={["self_service", "provider"]} label="Identity provider"
+                       rules={[{required: true, message: "Choose an identity provider"}]}
+                       extra={data?.providers.length === 0
+                           && <>Add one on the page <Link to="/identity-providers">Identity providers</Link> first.</>}>
+                <Select options={data?.providers.map(({name}) => ({value: name, label: name}))}/>
+            </Form.Item>
+            <Form.Item label="Conditions" extra="All of them have to be met. Any of the values is enough for a condition.">
+                <Form.List name={["self_service", "conditions"]}>
+                    {(fields, {add, remove}) => (
+                        <Flex vertical gap={8}>
+                            {!fields.length && (
+                                <Alert type="warning" showIcon
+                                       title={`Everybody who can sign in with ${provider?.name ?? "the provider"} gets a certificate`}
+                                       description="With public services such as GitHub or Google, that's the whole world."/>
+                            )}
+                            {fields.map(({key, name}) => (
+                                <Flex key={key} gap={8} align="flex-start">
+                                    <Form.Item name={[name, "attribute"]} style={{width: 140, margin: 0}}
+                                               rules={[{required: true, message: "Choose an attribute"}]}>
+                                        <Select aria-label="Attribute" options={attributes}/>
+                                    </Form.Item>
+                                    <Form.Item name={[name, "values"]} style={{flex: 1, margin: 0}}
+                                               rules={[{required: true, message: "Enter a value"}]}>
+                                        <Select mode="tags" open={false} suffixIcon={null} aria-label="Values"
+                                                placeholder="is one of… (Enter adds a value)"/>
+                                    </Form.Item>
+                                    <Button type="text" icon={<DeleteOutlined/>} aria-label="Remove condition"
+                                            onClick={() => remove(name)}/>
+                                </Flex>
+                            ))}
+                            <Button type="dashed" icon={<PlusOutlined/>} onClick={() => add({values: []})}>Add condition</Button>
+                        </Flex>
+                    )}
+                </Form.List>
+            </Form.Item>
+            <Form.Item name={["self_service", "common_name"]} label="Common name (CN)"
+                       dependencies={[["self_service", "subject_alt_names"]]}
+                       extra="From the account: {username}, {email}, {name} or {id}. A name that somebody else's valid certificate has is refused."
+                       rules={[({getFieldValue}) => ({
+                           validator: async (_, value?: string) => {
+                               if (!value?.trim() && !getFieldValue(["self_service", "subject_alt_names"])?.length) {
+                                   throw new Error("Enter a common name or an alternative name");
+                               }
+                           },
+                       })]}>
+                <Input placeholder="{username}" autoComplete="off"/>
+            </Form.Item>
+            <Form.Item name={["self_service", "subject_alt_names"]} label="Alternative names"
+                       extra="An e-mail address that the provider doesn't vouch for is confirmed with a code.">
+                <Select mode="tags" options={["email:{email}", "dns:{username}.example.com"].map((value) => ({value}))}/>
+            </Form.Item>
+            <Form.Item name={["self_service", "max_certificates"]} label="Valid certificates per account"
+                       rules={[{required: true}]} style={{margin: 0}}>
+                <InputNumber min={1} max={100} precision={0}/>
+            </Form.Item>
+        </Card>
+    );
+}
 
 function BlueprintForm({blueprint, onSaved}: { blueprint: Blueprint | null; onSaved: () => void }) {
     const {message} = App.useApp();
@@ -41,7 +127,16 @@ function BlueprintForm({blueprint, onSaved}: { blueprint: Blueprint | null; onSa
         return null;
     }
 
-    const submit = async ({name, ...settings}: Blueprint) => {
+    const submit = async ({name, self_service_on, self_service, grants_role, ...rest}: FormValues) => {
+        const role = grants_role === "NONE" ? null : grants_role;
+        const settings = {
+            ...rest,
+            grants_role: role,
+            // the fields aren't there for blueprints that give access to the panel
+            available_to_operators: !role && !!rest.available_to_operators,
+            self_service: !role && self_service_on && self_service ? fromSelfServiceForm(self_service) : null,
+        };
+
         try {
             await save.mutateAsync({name: blueprint?.name ?? name.trim(), isNew: !blueprint, settings});
             message.success(blueprint ? "Blueprint updated" : "Blueprint created");
@@ -51,11 +146,18 @@ function BlueprintForm({blueprint, onSaved}: { blueprint: Blueprint | null; onSa
         }
     };
 
+    const initial = blueprint ?? {
+        ...NEW_BLUEPRINT,
+        provisioner_name: (provisioners.find((o) => o.is_default) ?? provisioners[0])?.name,
+        key_algorithm: algorithms[0],
+    };
+
     return (
-        <Form<Blueprint> layout="vertical" onFinish={submit} initialValues={blueprint ?? {
-            ...NEW_BLUEPRINT,
-            provisioner_name: (provisioners.find((o) => o.is_default) ?? provisioners[0])?.name,
-            key_algorithm: algorithms[0],
+        <Form<FormValues> layout="vertical" onFinish={submit} initialValues={{
+            ...initial,
+            grants_role: initial.grants_role ?? "NONE",
+            self_service_on: !!initial.self_service,
+            self_service: toSelfServiceForm(initial.self_service ?? NEW_SELF_SERVICE),
         }}>
             <Form.Item name="name" label="Name" rules={[{required: true, whitespace: true}]}>
                 <Input disabled={!!blueprint} autoComplete="off"/>
@@ -63,18 +165,34 @@ function BlueprintForm({blueprint, onSaved}: { blueprint: Blueprint | null; onSa
             <Form.Item name="provisioner_name" label="Provisioner" rules={[{required: true}]}>
                 <Select options={provisioners.map(({name}) => ({value: name, label: name}))}/>
             </Form.Item>
-            <Form.Item name="grants_admin" valuePropName="checked" dependencies={["provisioner_name"]}
-                       extra="Whoever is invited with this blueprint becomes a TinyPKI administrator: the common name, or else the first DNS or e-mail name, is their identity. Applies to new invitations."
+            <Form.Item name="grants_role" label="Access to this panel" dependencies={["provisioner_name"]}
+                       extra="Whoever is invited with this blueprint becomes a panel user: the common name, or else the first DNS or e-mail name, is their identity. Applies to new invitations."
                        rules={[({getFieldValue}) => ({
-                           validator: async (_, checked: boolean) => {
+                           validator: async (_, role: string) => {
                                const provisioner = provisioners.find((o) => o.name === getFieldValue("provisioner_name"));
 
-                               if (checked && provisioner && !provisioner.allows_sign_in) {
+                               if (role !== "NONE" && provisioner && !provisioner.allows_sign_in) {
                                    throw new Error("Certificates of this provisioner can't sign in to TinyPKI. Choose another one, or allow it on the provisioner's page.");
                                }
                            },
                        })]}>
-                <Checkbox>For administrators of this panel</Checkbox>
+                <Select options={[
+                    {value: "NONE", label: "None"},
+                    ...Object.entries(ROLES).map(([value, {label}]) => ({value, label})),
+                ]}/>
+            </Form.Item>
+            <Form.Item noStyle dependencies={["grants_role", "self_service_on"]}>
+                {({getFieldValue}) => getFieldValue("grants_role") === "NONE" && <>
+                    <Form.Item name="available_to_operators" valuePropName="checked"
+                               extra="Without it, only administrators can.">
+                        <Checkbox>Operators can invite people with it</Checkbox>
+                    </Form.Item>
+                    <Form.Item name="self_service_on" valuePropName="checked"
+                               extra="People sign in with an identity provider and get a certificate on their own. Invitations still work.">
+                        <Checkbox>Available without an invitation</Checkbox>
+                    </Form.Item>
+                    {getFieldValue("self_service_on") && <SelfServiceFields/>}
+                </>}
             </Form.Item>
             <Form.Item name="subject_mode" label="Subject" rules={[{required: true}]}>
                 <Radio.Group>
@@ -133,7 +251,19 @@ export default function Blueprints() {
     const columns: TableColumnsType<Blueprint> = [
         {
             title: "Name", dataIndex: "name", sorter: (a, b) => a.name.localeCompare(b.name),
-            render: (name: string, o) => <Flex gap={6} wrap align="center">{name}{o.grants_admin && <AdminTag/>}</Flex>,
+            render: (name: string, o) => (
+                <Flex gap={6} wrap align="center">
+                    {name}<RoleTag role={o.grants_role}/>
+                    {o.available_to_operators && (
+                        <Tooltip title="Operators can invite people with it"><Tag style={{margin: 0}}>Operators</Tag></Tooltip>
+                    )}
+                    {o.self_service && (
+                        <Tooltip title="Available without an invitation, after signing in with this provider">
+                            <Tag color="purple" style={{margin: 0}}>{o.self_service.provider}</Tag>
+                        </Tooltip>
+                    )}
+                </Flex>
+            ),
         },
         {title: "Provisioner", dataIndex: "provisioner_name"},
         {title: "Subject", dataIndex: "subject_mode", render: (mode: SubjectMode) => SUBJECT_MODES[mode].label},
@@ -180,7 +310,7 @@ export default function Blueprints() {
                 <Table size="middle" rowKey="name" columns={columns} dataSource={data} loading={isPending} scroll={{x: 900}}
                        pagination={false} locale={{emptyText: "No blueprints."}}/>
             </Card>
-            <Drawer open={editing.open} size={520} destroyOnHidden onClose={close}
+            <Drawer open={editing.open} size={560} destroyOnHidden onClose={close}
                     title={editing.blueprint ? `Edit ${editing.blueprint.name}` : "New blueprint"}>
                 <BlueprintForm blueprint={editing.blueprint} onSaved={close}/>
             </Drawer>

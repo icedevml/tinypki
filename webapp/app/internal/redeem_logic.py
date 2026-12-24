@@ -1,11 +1,14 @@
 import datetime
+import json
 import time
 import traceback
 from contextlib import contextmanager
 from typing import Optional
 
 from cryptography import x509
+from fastapi import HTTPException
 from jwcrypto import jwt
+from jwcrypto.common import JWException
 from sqlalchemy import update
 from sqlalchemy.exc import NoResultFound
 from sqlmodel import Session, select, and_, or_
@@ -14,16 +17,23 @@ from .duration import to_go_duration
 from .exc import RedeemRequestError, TinyPKIError, TinyPKIErrorReason
 from .key_spec import KeySpec
 from .redeem_helpers import hash_redeem_code
-from ..dbmodels.tinypki import TinyInvitation, KeygenFlow, InvitationStatus
+from ..dbmodels.tinypki import Account, TinyInvitation, KeygenFlow, InvitationStatus
 from ..indexer import indexer
 from ..internal.atrest_key import create_atrest_jwk
 from ..internal.invitation_logic import check_invitation_names
 from ..internal.issue_pkcs12 import issue_pkcs12
 from ..internal.provisioner_store import decrypt_provisioner
+from ..internal.self_service import check_not_blocked
+from ..middleware import app_logger
 from ..stepapi.sign import sign_cert, CSR
 
 
-def lock_invitation(session: Session, *, redeem_code_hash: str) -> TinyInvitation:
+def lock_invitation(session: Session, *, redeem_code_hash: str, account_id: Optional[int] = None) -> TinyInvitation:
+    """account_id: who signed in with an identity provider to redeem it"""
+    if account_id is not None:
+        # Again, right before locking: from here on, blocking the account waits for the certificate and revokes it.
+        check_not_blocked(session.get(Account, account_id, populate_existing=True))
+
     # perform optimistic update and check if we've succeeded
     # if not, then it will mean a race condition
     result = session.exec(
@@ -33,7 +43,7 @@ def lock_invitation(session: Session, *, redeem_code_hash: str) -> TinyInvitatio
             TinyInvitation.expires_at > datetime.datetime.now(datetime.timezone.utc),
             TinyInvitation.status == InvitationStatus.OPENED
         ))
-        .values(status=InvitationStatus.LOCKED)
+        .values(status=InvitationStatus.LOCKED, account_id=account_id)
     )
     session.commit()
 
@@ -109,9 +119,10 @@ async def do_redeem_code(
         *,
         session: Session,
         their_redeem_code_hash: str,
-        pkcs12_password: str
+        pkcs12_password: str,
+        account_id: Optional[int] = None,
 ):
-    invitation = lock_invitation(session, redeem_code_hash=their_redeem_code_hash)
+    invitation = lock_invitation(session, redeem_code_hash=their_redeem_code_hash, account_id=account_id)
 
     with redeeming(session, invitation):
         if invitation.blueprint.keygen_flow != KeygenFlow.SERVER_SIDE:
@@ -121,7 +132,7 @@ async def do_redeem_code(
         provisioner = decrypt_invitation_jwk_provisioner(invitation)
 
         await check_invitation_names(session, invitation.subject_common_name, invitation.subject_alt_names,
-                                     invitation.grants_admin)
+                                     invitation.grants_role)
         csr = CSR(cn=invitation.subject_common_name, sans=invitation.subject_alt_names)
         csr.generate(KeySpec.from_string(invitation.blueprint.key_algorithm))
 
@@ -181,7 +192,9 @@ def find_invitation(session: Session, redeem_code: str):
     return out
 
 
-def create_api_redeem_token(invitation: TinyInvitation, flow: str, pkcs12_password: Optional[str] = None):
+def create_api_redeem_token(invitation: TinyInvitation, flow: str, pkcs12_password: Optional[str] = None,
+                            account_id: Optional[int] = None):
+    """account_id: who signed in with an identity provider to redeem the invitation"""
     key = create_atrest_jwk()
 
     if flow not in ["invite-redeem-server-side", "invite-redeem-client-side"]:
@@ -189,6 +202,7 @@ def create_api_redeem_token(invitation: TinyInvitation, flow: str, pkcs12_passwo
 
     plaintext_to_enc = {
         "redeem_code_hash": invitation.redeem_code_hash,
+        "account_id": account_id,
         "iat": int(time.time()),
         "nbf": int(time.time()),
         "exp": int(time.time()) + 60 * 15,
@@ -207,3 +221,22 @@ def create_api_redeem_token(invitation: TinyInvitation, flow: str, pkcs12_passwo
     token_obj = jwt.JWT(header=protected_hdr, claims=plaintext_to_enc)
     token_obj.make_encrypted_token(key=key)
     return token_obj.serialize()
+
+
+def read_api_redeem_token(session: Session, value: str, flow: str) -> dict:
+    """Claims of a token from create_api_redeem_token()."""
+    token = jwt.JWT(algs=["A256GCMKW", "A256GCM"], check_claims={"aud": flow})
+
+    try:
+        token.deserialize(value, key=create_atrest_jwk())
+    except (JWException, ValueError):  # ValueError: not a token at all
+        app_logger.exception("Failed to decode JWT.")
+        raise HTTPException(401, "Invalid token.")
+
+    claims = json.loads(token.claims)
+
+    if claims.get("account_id") is not None:
+        # may have been blocked since it signed in
+        check_not_blocked(session.get(Account, claims["account_id"]))
+
+    return claims

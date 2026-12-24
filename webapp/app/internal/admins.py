@@ -1,4 +1,4 @@
-"""Panel administrators: identities matched against client certificates."""
+"""Users of the panel (administrators and operators): identities matched against client certificates."""
 from datetime import datetime
 from typing import Iterable, Optional
 
@@ -9,7 +9,7 @@ from sqlmodel import Session, select
 
 from .exc import TinyPKIError, TinyPKIErrorReason
 from ..dbmodels.index import Certificate, Revocation
-from ..dbmodels.tinypki import InvitationStatus, TinyAdmin, TinyInvitation, TinyJWKProvisioner
+from ..dbmodels.tinypki import AdminRole, InvitationStatus, TinyAdmin, TinyInvitation, TinyJWKProvisioner
 
 
 def normalize_identity(identity: str) -> str:
@@ -36,28 +36,34 @@ def invitation_identities(cn: Optional[str], sans: list[str]) -> list[str]:
     return [normalize_identity(n) for n in names if n and n.strip()]
 
 
-def find_admin(session: Session, identities: Iterable[str]) -> Optional[str]:
+def find_admin(session: Session, identities: Iterable[str]) -> Optional[TinyAdmin]:
+    """The panel user with the first of the names that belongs to one."""
     identities = list(identities)
 
     if not identities:
         return None
 
-    found = set(session.exec(select(TinyAdmin.identity).where(TinyAdmin.identity.in_(identities))).all())
-    return next((i for i in identities if i in found), None)
+    found = {a.identity: a for a in session.exec(select(TinyAdmin).where(TinyAdmin.identity.in_(identities))).all()}
+    return next((found[i] for i in identities if i in found), None)
+
+
+def is_panel_certificate(session: Session, cert: Certificate) -> bool:
+    """Whether a certificate has the name of a panel user."""
+    return bool(find_admin(session, cert_identities(x509.load_pem_x509_certificate(cert.cert_pem.encode("ascii")))))
 
 
 def list_admins(session: Session) -> list[TinyAdmin]:
     return list(session.exec(select(TinyAdmin).order_by(TinyAdmin.created_at)).all())
 
 
-def add_admin(session: Session, identity: str, created_by: Optional[str]) -> TinyAdmin:
+def add_admin(session: Session, identity: str, role: AdminRole, created_by: Optional[str]) -> TinyAdmin:
     identity = normalize_identity(identity)
     admin = session.get(TinyAdmin, identity)
 
     if admin:
         return admin
 
-    admin = TinyAdmin(identity=identity, created_by=created_by)
+    admin = TinyAdmin(identity=identity, role=role, created_by=created_by)
     session.add(admin)
     session.commit()
     session.refresh(admin)
@@ -66,15 +72,18 @@ def add_admin(session: Session, identity: str, created_by: Optional[str]) -> Tin
 
 def get_removable_admin(session: Session, identity: str, now: datetime) -> TinyAdmin:
     """
-    The last administrator who can still sign in can't be removed. Identities without a valid certificate (an
-    invitation that hasn't been redeemed, expired or revoked certificates) don't count as such.
+    The last administrator who can still sign in can't be removed (or become an operator). Identities without a valid
+    certificate (an invitation that hasn't been redeemed, expired or revoked certificates) don't count as such.
     """
     admin = session.get(TinyAdmin, normalize_identity(identity))
 
     if not admin:
         raise TinyPKIError(404, TinyPKIErrorReason.OBJECT_NOT_FOUND)
 
-    others = [a for a in list_admins(session) if a.identity != admin.identity]
+    if admin.role is not AdminRole.ADMIN:
+        return admin
+
+    others = [a for a in list_admins(session) if a.role is AdminRole.ADMIN and a.identity != admin.identity]
 
     if not others:
         raise TinyPKIError(400, TinyPKIErrorReason.LAST_ADMIN)
@@ -89,6 +98,21 @@ def get_removable_admin(session: Session, identity: str, now: datetime) -> TinyA
     return admin
 
 
+def set_role(session: Session, identity: str, role: AdminRole, now: datetime) -> TinyAdmin:
+    """Applies at once to all certificates and pending invitations of the user."""
+    admin = session.get(TinyAdmin, normalize_identity(identity))
+
+    if admin and admin.role is role:
+        return admin
+
+    admin = get_removable_admin(session, identity, now)
+    admin.role = role
+    session.add(admin)
+    session.commit()
+    session.refresh(admin)
+    return admin
+
+
 def remove_admin(session: Session, identity: str, now: datetime) -> None:
     session.delete(get_removable_admin(session, identity, now))
     session.commit()
@@ -96,9 +120,9 @@ def remove_admin(session: Session, identity: str, now: datetime) -> None:
 
 def forget_unused_admin(session: Session, identity: str, now: datetime) -> bool:
     """
-    Remove an administrator identity that nothing stands for any more: no valid certificate and no invitation that
-    could still be redeemed. Used when an administrator invitation is deleted, so that the name doesn't stay
-    registered (and counted as an administrator) without anybody being able to use it.
+    Remove a panel user that nothing stands for any more: no valid certificate and no invitation that could still be
+    redeemed. Used when an invitation to the panel is deleted, so that the name doesn't stay registered without
+    anybody being able to use it.
     """
     identity = normalize_identity(identity)
     admin = session.get(TinyAdmin, identity)
@@ -107,7 +131,7 @@ def forget_unused_admin(session: Session, identity: str, now: datetime) -> bool:
         return False
 
     pending = session.exec(select(TinyInvitation).where(
-        TinyInvitation.grants_admin == True,  # noqa: E712
+        TinyInvitation.grants_role.is_not(None),
         TinyInvitation.status.in_([InvitationStatus.CREATED, InvitationStatus.OPENED]),
         TinyInvitation.expires_at > now,
     )).all()
@@ -132,11 +156,12 @@ def sign_in_provisioners(session: Session) -> list[str]:
 
 
 def certificates_by_identity(session: Session, identities: Iterable[str], now: datetime, *,
-                             provisioners: Optional[Iterable[str]] = None,
+                             provisioners: Optional[Iterable[str]] = None, any_provisioner: bool = False,
                              include_revoked: bool = False) -> dict[str, list[Certificate]]:
     """
     For each identity, the unexpired, unrevoked certificates that client_auth would accept for it: the ones whose CN,
-    a DNS SAN or an e-mail SAN equals it, from the given provisioners (the ones allowed for signing in). Newest first.
+    a DNS SAN or an e-mail SAN equals it, from the given provisioners (default: the ones allowed for signing in).
+    Newest first.
 
     Names are compared here and not by the database, whose lower() depends on its locale (with "C", it leaves
     letters other than A-Z as they are).
@@ -151,7 +176,7 @@ def certificates_by_identity(session: Session, identities: Iterable[str], now: d
         .where(
             true() if include_revoked else Revocation.serial_no.is_(None),
             Certificate.time_not_after > now,
-            Certificate.provisioner_name.in_(provisioners),
+            true() if any_provisioner else Certificate.provisioner_name.in_(provisioners),
         )
     ).all()
 
@@ -186,14 +211,15 @@ def list_serials(certificates: Iterable[Certificate]) -> str:
 
 def check_not_last_sign_in_provisioner(session: Session, name: str, now: datetime) -> None:
     """Refuse to take the permission to sign in from a provisioner if no administrator could sign in afterwards."""
-    certificates = certificates_by_identity(session, [a.identity for a in list_admins(session)], now)
+    administrators = [a.identity for a in list_admins(session) if a.role is AdminRole.ADMIN]
+    certificates = certificates_by_identity(session, administrators, now)
 
     if {c.provisioner_name for certs in certificates.values() for c in certs} == {name}:
         raise TinyPKIError(409, TinyPKIErrorReason.LAST_SIGN_IN_PROVISIONER)
 
 
 def administrators_certificates(session: Session, provisioner: str, now: datetime) -> list[Certificate]:
-    """Valid certificates of one provisioner with names of administrators."""
+    """Valid certificates of one provisioner with names of panel users."""
     certificates = certificates_by_identity(session, [a.identity for a in list_admins(session)], now,
                                             provisioners=[provisioner])
     return [c for certs in certificates.values() for c in certs]

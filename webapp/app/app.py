@@ -2,7 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 
 from asgi_correlation_id import CorrelationIdMiddleware
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from pydantic import BaseModel, Field
 from starlette.responses import JSONResponse
 
@@ -10,7 +10,9 @@ from .middleware import StructLogMiddleware, app_logger
 from .custom_logger import setup_logging
 from .config import LOG_JSON_FORMAT, LOG_LEVEL
 from .config import UNSAFE_OVERRIDE_CLIENT_CN, TINYPKI_CA_BUNDLE_DIR
+from .dbmodels.tinypki import AdminRole
 from .indexer import indexer
+from .internal.access import ME_PATH, check_role, is_public_path
 from .internal.api_examples import AUTH_ERRORS, VALIDATION_ERROR
 from .internal.client_auth import authenticate_client_cert
 from .internal.cross_site import is_cross_site
@@ -19,7 +21,7 @@ from .internal.server_cert import keep_server_cert, local_hostname, try_ensure_s
 from .stepapi.ca_fingerprint import write_ca_bundle
 from .internal.exc import TinyPKIError, TinyPKIErrorReason
 from .routers import public_api_proxy, public_api_redeem, api_x509, api_blueprints, api_invitations, api_admins, \
-    api_provisioners, api_session, api_step_ca, public_docs
+    api_accounts, api_identity_providers, api_provisioners, api_session, api_step_ca, public_docs
 
 
 # browsers must not use plain HTTP for this host again, even if a certificate warning could be clicked through
@@ -71,17 +73,13 @@ app = FastAPI(
     docs_url=None,
     redoc_url=None,
     lifespan=app_lifespan,
+    dependencies=[Depends(check_role)],
 )
 
 
 @app.exception_handler(TinyPKIError)
 async def tinypkierror_exception_handler(_request: Request, exc: TinyPKIError):
     return exc.to_response()
-
-
-def is_public_path(request: Request) -> bool:
-    # the path as the router sees it; request.url is built from the Host header, which the client controls
-    return request.scope["path"].startswith("/public/")
 
 
 @app.middleware("http")
@@ -96,14 +94,21 @@ async def check_client_cert(request: Request, call_next):
         if UNSAFE_OVERRIDE_CLIENT_CN:
             request.state.is_debug = True
             cn = UNSAFE_OVERRIDE_CLIENT_CN.get("Common Name")
-            request.state.auth_client_cert = {"identity": cn, "Common Name": cn, "serial_no": None}
+            role = UNSAFE_OVERRIDE_CLIENT_CN.get("Role", "ADMIN")
+            request.state.auth_client_cert = {"identity": cn, "Common Name": cn, "serial_no": None,
+                                              "role": AdminRole(role) if role else None}
         else:
             cert_der = forwarded_client_cert(request)
 
             if not cert_der:
                 raise TinyPKIError(401, TinyPKIErrorReason.AUTH_NO_CLIENT_CERT)
 
-            request.state.auth_client_cert = (await authenticate_client_cert(cert_der)).as_state()
+            client = await authenticate_client_cert(cert_der)
+
+            if client.refusal and request.scope["path"] != ME_PATH:
+                raise client.refusal
+
+            request.state.auth_client_cert = client.as_state()
     except TinyPKIError as e:
         app_logger.warning("Request refused", reason=e.reason.name, client=client_address(request))
 
@@ -169,18 +174,30 @@ def route_healthz():
 # endpoints starting with /public/ are available without authentication
 public_docs.install(app)
 app.include_router(public_api_proxy.router)
+app.include_router(public_api_redeem.unlimited_router)
 app.include_router(public_api_redeem.router)
 
 # API for authenticated users
-for module in (api_x509, api_blueprints, api_invitations, api_admins, api_provisioners, api_session, api_step_ca):
+for module in (api_x509, api_blueprints, api_invitations, api_admins, api_accounts, api_identity_providers,
+               api_provisioners, api_session, api_step_ca):
     app.include_router(module.router, responses=AUTH_ERRORS)
 
 
 def openapi() -> dict:
-    """FastAPI's schema, with a realistic example of its validation errors, which it has no parameter for."""
+    """
+    FastAPI's schema, with a realistic example of its validation errors, which it has no parameter for, and a note at the
+    endpoints that operators can use.
+    """
     if not app.openapi_schema:
         schema = FastAPI.openapi(app)
         schema["components"]["schemas"]["HTTPValidationError"]["examples"] = [VALIDATION_ERROR]
+
+        for route in app.routes:
+            if getattr(getattr(route, "endpoint", None), "operator_access", False):
+                for method in route.methods:
+                    operation = schema["paths"][route.path_format][method.lower()]
+                    operation["description"] = "\n\n".join(
+                        filter(None, [operation.get("description"), "**Available to operators.**"]))
 
     return app.openapi_schema
 

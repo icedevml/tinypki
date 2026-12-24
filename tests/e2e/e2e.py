@@ -18,6 +18,10 @@ doctor; backup, `down -v`, restore, and the same administrator certificate worki
 
 Attach: an "existing" Step CA with PostgreSQL in its own network, database grants from docs/attach.md, TinyPKI
 started with compose.attach.yml, existing certificates indexed, bootstrap, sign-in through Caddy, doctor --deep.
+
+Access: a bundle with its own CA name whose Caddy uses TINYPKI_PUBLIC_ACME (Step CA's ACME stands in for a public one);
+certificates without access to the panel; operators; identity providers, self-service, one-time codes and blocked
+accounts, against mock_services.py.
 """
 import argparse
 import base64
@@ -53,10 +57,17 @@ ATTACH_HTTP_PORT = 19082
 ATTACH_NETWORK = "tinypki-e2e-ext"
 EXT_DB = "tinypki-e2e-ext-db"
 EXT_CA = "tinypki-e2e-ext-ca"
+ACCESS_PROJECT = "tinypki-e2e-access"
+ACCESS_HOST = "access.e2e.test"
+ACCESS_HTTPS_PORT = 19447
+ACCESS_HTTP_PORT = 19084
+MOCK = "tinypki-e2e-mock"
+MOCK_HOST = "mock.e2e.test"
+MOCK_PORT = 19446
 
 # resolve the test hostnames to localhost without touching /etc/hosts
 _getaddrinfo = socket.getaddrinfo
-socket.getaddrinfo = lambda host, *a, **k: _getaddrinfo("127.0.0.1" if host in (HOST, ATTACH_HOST) else host, *a, **k)
+socket.getaddrinfo = lambda host, *a, **k: _getaddrinfo("127.0.0.1" if host in (HOST, ATTACH_HOST, ACCESS_HOST, MOCK_HOST) else host, *a, **k)
 
 
 class TestFailure(AssertionError):
@@ -374,13 +385,13 @@ def test_bundle(args, workdir: str) -> None:
             check(len(algorithms) == len(set(algorithms)) and "Ed25519" in algorithms, f"{algorithms}")
             check(algorithms[0] == "ECDSA/P-384/SHA-384", f"default algorithm: {algorithms}")
             blueprints = https.json("GET", "/api/blueprints", cert=adm)["blueprints"]
-            check([(b["name"], b["grants_admin"], b["key_algorithm"], b["not_after"]) for b in blueprints]
-                  == [("admin", True, algorithms[0], "1y")], f"bootstrap's blueprint: {blueprints}")
+            check([(b["name"], b["grants_role"], b["key_algorithm"], b["not_after"]) for b in blueprints]
+                  == [("admin", "ADMIN", algorithms[0], "1y")], f"bootstrap's blueprint: {blueprints}")
             own = https.json("GET", "/api/step-ca/provisioners/tinypki", cert=adm)
             check(own["max_duration"] == "17520h", f"longest validity: {own['max_duration']}")
             users = https.json("POST", "/api/blueprints", cert=adm, expect=201, body={
                 "name": "users", "provisioner_name": "tinypki", "subject_mode": "DEFAULT", "not_after": "1y"})
-            check(not users["grants_admin"] and users["key_algorithm"] == algorithms[0], f"defaults: {users}")
+            check(users["grants_role"] is None and not users["available_to_operators"] and users["key_algorithm"] == algorithms[0], f"defaults: {users}")
             settings = {"provisioner_name": "tinypki", "not_before": "-1m", "not_after": "30d",
                         "invitation_validity": "3d", "key_algorithm": "ECDSA/P-256/SHA-256",
                         "keygen_flow": "SERVER_SIDE", "subject_mode": "SIMPLE_DNS"}
@@ -407,7 +418,7 @@ def test_bundle(args, workdir: str) -> None:
             # hours, and what the provisioner or the API don't accept: too short, administrators by invitation
             two_hours = {"subject_mode": "DEFAULT", "not_after": "2h",
                          "req_default": {"subject_common_name": "hours", "subject_alt_names": ["dns:hours.lan"]}}
-            for wrong, expect in (({"not_after": "1m"}, 400), ({"not_after": "731d"}, 400), ({"grants_admin": True}, 422)):
+            for wrong, expect in (({"not_after": "1m"}, 400), ({"not_after": "731d"}, 400), ({"grants_role": "ADMIN"}, 422)):
                 https.json("POST", "/api/invitations/users", cert=adm, expect=expect, body={**two_hours, **wrong})
             inv = https.json("POST", "/api/invitations/users", cert=adm, body=two_hours)
             hours = redeem_client_side(https, workdir, inv["redeem_code"], "hours", "/CN=hours", "DNS:hours.lan")
@@ -844,7 +855,7 @@ def test_bundle(args, workdir: str) -> None:
                 return path, path
 
             def me(cert) -> tuple[int, str]:
-                status, content, _ = https.request("GET", "/api/me", cert=cert)
+                status, content, _ = https.request("GET", "/api/admins", cert=cert)
                 return status, json.loads(content).get("error", {}).get("code", "")
 
             def allow(name: str, value: bool, expect: int = 204):
@@ -855,7 +866,7 @@ def test_bundle(args, workdir: str) -> None:
             first = impostor("impostor1")
             check(me(first) == (401, "CLIENT_CERT_FOREIGN_PROVISIONER"), f"registered provisioner: {me(first)}")
             check(allow("tinypki", False, 409)["error"]["code"] == "LAST_SIGN_IN_PROVISIONER", "last one")
-            p384_blueprint = {"provisioner_name": "p384", "subject_mode": "SIMPLE_DNS", "grants_admin": True}
+            p384_blueprint = {"provisioner_name": "p384", "subject_mode": "SIMPLE_DNS", "grants_role": "ADMIN"}
             error = https.json("PUT", "/api/blueprints/p384", cert=adm, expect=400, body=p384_blueprint)["error"]
             check(error["code"] == "PROVISIONER_WITHOUT_SIGN_IN", f"blueprint for administrators: {error}")
             # also when the permission is taken back later
@@ -886,7 +897,7 @@ def test_bundle(args, workdir: str) -> None:
             check(allowed() == {"tinypki": True, "admin": False, "p384": False}, f"after the migration: {allowed()}")
             # invitations used to say whether they are for administrators: blueprints from then are for users
             blueprints = {b["name"]: b for b in https.json("GET", "/api/blueprints", cert=adm)["blueprints"]}
-            check([b for b in blueprints if blueprints[b]["grants_admin"]] == ["admin-2"], f"{blueprints}")
+            check([b for b in blueprints if blueprints[b]["grants_role"] == "ADMIN"] == ["admin-2"], f"{blueprints}")
             check((blueprints["users"]["not_after"], blueprints["ed25519"]["not_after"]) == ("365d", "1d")
                   and blueprints["admin-2"]["provisioner_name"] == "tinypki", f"{blueprints}")
             https.json("DELETE", "/api/provisioners/admin", cert=adm, expect=204)
@@ -1121,18 +1132,18 @@ networks:
                 return run(["docker", "exec", EXT_DB, "psql", "-qAt", "-U", "postgres", "tinypki", "-c", query]).stdout.strip()
 
             sql("UPDATE tinyjwkprovisioner SET allows_sign_in = false")
-            check(https.request("GET", "/api/me", cert=adm)[0] == 401, "nothing is allowed")
+            check(https.request("GET", "/api/admins", cert=adm)[0] == 401, "nothing is allowed")
             check("no provisioner is allowed" in cli("doctor").stdout, "doctor must notice")
             # bootstrap with an existing provisioner allows it, as nothing else is
             boot = dc("--profile", "bootstrap", "run", "--rm", "bootstrap", "python3", "-m", "app.cli", "bootstrap", "--provisioner",
                       "admin", "--provisioner-password-file", "/run/secrets/bootstrap/stepca_password").stdout
             check("Allowed signing in to TinyPKI with certificates of provisioner 'admin'" in boot, boot[-1500:])
-            check(https.request("GET", "/api/me", cert=adm)[0] == 401, "tinypki isn't allowed")
+            check(https.request("GET", "/api/admins", cert=adm)[0] == 401, "tinypki isn't allowed")
             # the only blueprint uses tinypki
             link = cli("admin-link", "tinyadmin")
             check(link.returncode == 1 and "allow-sign-in" in link.stderr, f"admin-link: {link.stdout}{link.stderr}")
             check(cli("allow-sign-in", "tinypki").returncode == 0, "allow-sign-in")
-            check(https.request("GET", "/api/me", cert=adm)[0] == 200, "tinypki is allowed again")
+            check(https.request("GET", "/api/admins", cert=adm)[0] == 200, "tinypki is allowed again")
             check(cli("admin-link", "tinyadmin").returncode == 0, "admin-link works again")
             # an upgrade keeps the provisioner that bootstrap registered
             sql("UPDATE tinyjwkprovisioner SET allows_sign_in = false")
@@ -1151,11 +1162,421 @@ networks:
             run(["docker", "network", "rm", ATTACH_NETWORK], check_rc=False)
 
 
+# --- access: identity providers, one-time codes, operators ---
+
+class Browser:
+    """Keeps cookies, and signs in with the providers of mock_services.py."""
+
+    def __init__(self, https: Http):
+        self.https, self.cookies = https, {}
+        self.mock = Http(f"https://{MOCK_HOST}:{MOCK_PORT}", https.cafile)
+
+    def request(self, method: str, path: str, **kw):
+        cookie = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
+        status, content, headers = self.https.request(method, path, headers={"Cookie": cookie} if cookie else {}, **kw)
+
+        for name, value in headers.items():
+            if name.lower() == "set-cookie":
+                check(all(a in value for a in ("Secure", "HttpOnly", "SameSite=lax", "Path=/")), f"cookie: {value}")
+                self.cookies[value.partition("=")[0]] = value.partition("=")[2].partition(";")[0]
+
+        return status, content, headers
+
+    def json(self, method: str, path: str, *, expect: int = 200, **kw):
+        status, content, _ = self.request(method, path, **kw)
+        check(status == expect, f"{method} {path}: expected HTTP {expect}, got {status}: {content[:300]!r}")
+        return json.loads(content) if content else None
+
+    def redeem(self, method: str, path: str, expect: int = 200, **body):
+        return self.json(method, f"/public/api/redeem/{path}", expect=expect, **({"body": body} if method == "POST" else {}))
+
+    def to_provider(self, user: dict, url: str) -> str:
+        """Signs in as the user; returns the address that the provider sends the browser to."""
+        check(url.startswith(self.mock.base), f"not the provider: {url}")
+        self.mock.json("POST", "/control/user", body=user)
+        status, _, headers = self.mock.request("GET", url.removeprefix(self.mock.base))
+        check(status == 302 and headers["Location"].startswith(self.https.base), f"provider: {status} {headers}")
+        return headers["Location"].removeprefix(self.https.base)
+
+    def sign_in(self, user: dict, provider: str | None = None) -> dict:
+        """Returns the session afterwards."""
+        query = "?" + urllib.parse.urlencode({"provider": provider}) if provider else ""
+        status, _, headers = self.request("GET", f"/public/api/redeem/sign-in{query}")
+        check(status == 303, f"sign-in: {status}")
+        status, _, headers = self.request("GET", self.to_provider(user, headers["Location"]))
+        check((status, headers["Location"]) == (303, "/code"), f"callback: {status} {headers}")
+        return self.redeem("GET", "session")
+
+    def confirm(self, step_: dict, to: str) -> None:
+        """With the code that was sent."""
+        self.redeem("POST", "send-code", 204, step=step_["id"])
+        self.redeem("POST", "verify-code", 204, step=step_["id"], code=self.sent_code(to))
+
+    def sent_code(self, to: str) -> str:
+        texts = [m["text"] for m in self.mock.json("GET", "/control/messages") if m["to"] == to]
+        check(bool(texts), f"nothing was sent to {to}")
+        return re.search(r"\b\d{6}\b", texts[-1]).group()
+
+    def collect(self, workdir: str, name: str, subject: str, san: str, **start) -> tuple[str, str]:
+        init = self.redeem("POST", "start", **start)
+        key, csr = new_csr(workdir, name, subject, san)
+        res = self.redeem("POST", "client-side", token=init["token"], csr=open(csr).read())
+        cert = os.path.join(workdir, f"{name}.pem")
+        open(cert, "w").write(res["certChain"])
+        return cert, key
+
+
+def test_access(args, workdir: str) -> None:
+    files_dir = os.path.join(workdir, "mock")
+    os.makedirs(files_dir)
+    os.chmod(workdir, 0o755)
+    shutil.copy(os.path.join(ROOT, "tests", "e2e", "mock_services.py"), files_dir)
+    override = os.path.join(workdir, "access.override.yml")
+    open(override, "w").write(f"""
+services:
+  webapp:
+    environment:
+      TINYPKI_TWILIO_API_URL: https://{MOCK_HOST}:{MOCK_PORT}
+      TINYPKI_REDEEM_RATE_LIMIT: "1000"
+  caddy:
+    environment:
+      # Step CA's ACME server plays a public one, which the system would trust
+      SSL_CERT_FILE: /run/tinypki/ca/root.pem
+    networks:
+      default:
+        aliases: [{ACCESS_HOST}]
+""")
+    env = {"TINYPKI_HOSTNAME": ACCESS_HOST, "TINYPKI_HTTPS_PORT": str(ACCESS_HTTPS_PORT),
+           "TINYPKI_HTTP_PORT": str(ACCESS_HTTP_PORT), "STEPCA_PORT": "19001", "TINYPKI_CA_NAME": "E2E Works",
+           "TINYPKI_PUBLIC_ACME": "https://ca:9000/acme/acme/directory", "TINYPKI_PUBLIC_ACME_EMAIL": "pki@e2e.test",
+           "TINYPKI_LANDING_URL": "https://intranet.e2e.test",
+           "TINYPKI_SMTP_HOST": MOCK_HOST, "TINYPKI_SMTP_USERNAME": "mailer", "TINYPKI_SMTP_PASSWORD": "e2e-smtp",
+           "TINYPKI_SMTP_FROM": "pki@e2e.test", "TINYPKI_TWILIO_ACCOUNT_SID": "AC" + "0" * 32,
+           "TINYPKI_TWILIO_AUTH_TOKEN": "e2e-twilio-token", "TINYPKI_TWILIO_FROM": "+15005550006"}
+    dc = Compose(ACCESS_PROJECT, ["compose.yml"] + (["compose.build.yml"] if args.build else []) + [override], env)
+    https = Http(f"https://{ACCESS_HOST}:{ACCESS_HTTPS_PORT}", None)
+    tag = os.environ.get("TINYPKI_VERSION", "latest")
+
+    try:
+        with step("access: name of the CA, Caddy's certificate from TINYPKI_PUBLIC_ACME"):
+            dc("up", "-d", *(["--build"] if args.build else []), "--wait", timeout=1800)
+            root = os.path.join(workdir, "access-root.pem")
+            open(root, "w").write(dc("exec", "-T", "ca", "cat", "/home/step/certs/root_ca.crt").stdout)
+            subject = openssl("x509", "-in", root, "-noout", "-subject", "-nameopt", "RFC2253")
+            check("CN=E2E Works Root CA" in subject and "O=E2E Works" in subject, f"root: {subject}")
+            https.cafile = root
+            wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "Caddy (certificate via ACME)")
+            issuer = openssl("x509", "-noout", "-issuer", input=server_cert(ACCESS_HTTPS_PORT, ACCESS_HOST))
+            check("E2E Works Intermediate CA" in issuer, f"Caddy's certificate: {issuer}")
+            adm = redeem_client_side(https, workdir, invitation_code(dc.logs("bootstrap")), "access-adm", "/CN=tinyadmin",
+                                     "DNS:tinyadmin")
+            me = https.json("GET", "/api/me", cert=adm)
+            check(me["role"] == "ADMIN", f"administrator: {me}")
+
+        def admin(method: str, path: str, expect: int = 200, cert=adm, **body):
+            return https.json(method, f"/api/{path}", cert=cert, expect=expect, **({"body": body} if body else {}))
+
+        def code_of(response: dict) -> str:
+            return response["error"]["code"]
+
+        with step("access: start the identity providers, SMTP and Twilio"):
+            dc("exec", "-T", "ca", "sh", "-c", f"step ca certificate {MOCK_HOST} /tmp/m.crt /tmp/m.key --provisioner admin "
+               "--provisioner-password-file /run/secrets/ca/password --ca-url https://localhost:9000 "
+               "--root /home/step/certs/root_ca.crt")
+            for source, name in (("m.crt", "cert.pem"), ("m.key", "key.pem")):
+                path = os.path.join(files_dir, name)
+                open(path, "w").write(dc("exec", "-T", "ca", "cat", f"/tmp/{source}").stdout)
+                os.chmod(path, 0o644)
+            run(["docker", "run", "-d", "--name", MOCK, "--network", f"{ACCESS_PROJECT}_default", "--network-alias", MOCK_HOST,
+                 "-p", f"127.0.0.1:{MOCK_PORT}:{MOCK_PORT}", "-v", f"{files_dir}:/mock:ro",
+                 f"ghcr.io/icedevml/tinypki:{tag}", "python3", "/mock/mock_services.py", MOCK_HOST, str(MOCK_PORT), "/mock"])
+            mock = f"https://{MOCK_HOST}:{MOCK_PORT}"
+            wait_until(lambda: Http(mock, https.cafile).request("GET", "/oidc/jwks")[0] == 200, "the mock services", timeout=30)
+
+        github = {"kind": "OAUTH2", "client_id": "tinypki", "client_secret": "e2e:secret/+", "scopes": "read:user",
+                  "authorization_url": f"{mock}/github/authorize", "token_url": f"{mock}/github/token",
+                  "data_urls": {n: f"{mock}/github/api/{n}" for n in ("user", "emails", "orgs")},
+                  "mapping": {"id": "user.id", "username": "user.login", "email": "emails[?primary].email | [0]",
+                              "email_verified": "emails[?primary].verified | [0]", "groups": "orgs[].login"}}
+        oidc = {"kind": "OIDC", "client_id": "tinypki", "client_secret": "e2e:secret/+", "scopes": "openid email",
+                "issuer": f"{mock}/oidc", "mapping": {"username": "preferred_username", "email": "email",
+                                                      "email_verified": "email_verified", "department": "org.department"}}
+
+        def gh_user(id_: int, login: str, *orgs: str, verified: bool = True) -> dict:
+            return {"user": {"id": id_, "login": login}, "orgs": [{"login": o} for o in orgs],
+                    "emails": [{"email": "old@e2e.test", "primary": False, "verified": True},
+                               {"email": f"{login}@e2e.test", "primary": True, "verified": verified}]}
+
+        with step("access: identity providers are configured and tested"):
+            admin("POST", "identity-providers", 201, name="GitHub", **github)
+            check(code_of(admin("POST", "identity-providers", 409, name="GitHub", **github)) == "IDENTITY_PROVIDER_EXISTS", "409")
+            for wrong in ({"token_url": "http://x.test/"}, {"mapping": {"username": "user.login"}}, {"issuer": "https://x.test"},
+                          {"mapping": {"id": "user.["}}, {"mapping": {"id": "user.id", "No Spaces": "x"}}):
+                admin("POST", "identity-providers", 422, name="x", **{**github, **wrong})
+            for wrong in ({"mapping": {"id": "sub"}}, {"scopes": "email"}, {"issuer": None}):
+                admin("POST", "identity-providers", 422, name="x", **{**oidc, **wrong})
+            admin("POST", "identity-providers", 201, name="Work / SSO", **{**oidc, "client_secret": "wrong"})
+            providers = admin("GET", "identity-providers")
+            check(providers["redirect_uri"] == f"{https.base}/public/api/redeem/callback", f"{providers}")
+            check("e2e:secret" not in json.dumps(providers) and "client_secret" not in json.dumps(providers), "secret exposed")
+
+            def test_provider(browser: Browser, user: dict) -> dict:
+                url = browser.json("POST", "/api/identity-providers/Work%20%2F%20SSO/test", cert=adm)["url"]
+                status, _, headers = browser.request("GET", browser.to_provider(user, url))
+                check(headers["Location"] == "/identity-providers?tested", f"back from the test: {status} {headers}")
+                return browser.json("GET", "/api/identity-provider-test", cert=adm)
+
+            zoe = {"sub": "z-1", "claims": {"preferred_username": "zoe", "org": {"department": "IT"}},
+                   "userinfo": {"email": "Zoe@e2e.test", "email_verified": False}}
+            browser = Browser(https)
+            result = test_provider(browser, zoe)
+            check("invalid_client" in result["error"] and result["profile"] is None, f"wrong secret: {result}")
+            path = "identity-providers/Work%20%2F%20SSO"
+            admin("PUT", path, **oidc)
+            admin("PUT", path, **{**oidc, "client_secret": None})  # keeps it
+            result = test_provider(browser, zoe)
+            check(result["error"] is None and result["data"]["email"] == "Zoe@e2e.test", f"{result}")
+            check({k: result["profile"][k] for k in ("id", "username", "email", "email_verified", "custom")}
+                  == {"id": "z-1", "username": "zoe", "email": "zoe@e2e.test", "email_verified": False,
+                      "custom": {"department": ["IT"]}}, f"{result['profile']}")
+            check("another provider" in test_provider(browser, {**zoe, "iss": "https://evil.test"})["error"], "issuer")
+            check("invalid" in test_provider(browser, {**zoe, "forged": True})["error"], "signature")
+            check("another sign-in" in test_provider(browser, {**zoe, "claims": {"nonce": "x"}})["error"], "nonce")
+            check("access_denied" in test_provider(browser, {"deny": True})["error"], "denied")
+            # a test never leads to a certificate
+            check(browser.redeem("GET", "session") == {**browser.redeem("GET", "session"), "active": False}, "test session")
+            browser.redeem("POST", "start", 403)
+            check(browser.redeem("GET", "providers") == {"providers": []}, "no self-service yet")
+            Browser(https).json("GET", "/public/api/redeem/sign-in?provider=GitHub", expect=404)
+
+        with step("access: blueprints for self-service and for operators"):
+            blueprint = {"provisioner_name": "tinypki", "not_after": "30d", "subject_mode": "DEFAULT"}
+            members = {"provider": "GitHub", "common_name": "{username}", "subject_alt_names": ["email:{email}"],
+                       "conditions": [{"attribute": "groups", "values": ["staff", "Staff-IT"]}], "max_certificates": 2}
+            for wrong, expect in (({"self_service": members, "grants_role": "OPERATOR"}, 422),
+                                  ({"available_to_operators": True, "grants_role": "OPERATOR"}, 422),
+                                  ({"self_service": {**members, "common_name": "everybody"}}, 422),
+                                  ({"self_service": {**members, "subject_alt_names": ["email:{username}@x.test"]}}, 422),
+                                  ({"self_service": {**members, "provider": "missing"}}, 400),
+                                  ({"self_service": {**members, "conditions": [{"attribute": "team", "values": ["x"]}]}}, 400)):
+                admin("POST", "blueprints", expect, name="x", **blueprint, **wrong)
+            admin("POST", "blueprints", 201, name="members", **blueprint, self_service=members)
+            admin("POST", "blueprints", 201, name="it", **blueprint, self_service={
+                "provider": "Work / SSO", "subject_alt_names": ["email:{email}"],
+                "conditions": [{"attribute": "department", "values": ["IT"]},
+                               {"attribute": "email", "operator": "EMAIL_DOMAIN", "values": ["e2e.test"]}]})
+            admin("POST", "blueprints", 201, name="guests", **{**blueprint, "subject_mode": "SIMPLE_EMAIL"},
+                  available_to_operators=True)
+            admin("POST", "blueprints", 201, name="operators", **blueprint, grants_role="OPERATOR")
+            check(admin("DELETE", "identity-providers/GitHub", 400)["error"], "used by a blueprint")
+            check(Browser(https).redeem("GET", "providers") == {"providers": ["GitHub", "Work / SSO"]}, "self-service")
+
+        with step("access: certificates without an invitation (OAuth 2.0)"):
+            browser, ann = Browser(https), gh_user(1, "ann", "other", "staff")
+            session = browser.sign_in(ann, "GitHub")
+            check(session["account"]["username"] == "ann" and [(o["blueprint"], o["common_name"], o["subject_alt_names"],
+                  o["steps"], o["problem"]) for o in session["offers"]]
+                  == [("members", "ann", ["email:ann@e2e.test"], [], None)], f"{session}")
+            cert = browser.collect(workdir, "ann1", "/CN=ann", "email:ann@e2e.test", blueprint="members")
+            # the certificate is valid, but isn't for the panel
+            me = https.json("GET", "/api/me", cert=cert)
+            check((me["identity"], me["role"], me["landing_url"]) == ("ann", None, "https://intranet.e2e.test"), f"{me}")
+            check(https.request("GET", "/api/x509/certs", cert=cert)[0] in (401, 403), "not for the panel")
+
+            browser.collect(workdir, "ann2", "/CN=ann", "email:ann@e2e.test", blueprint="members")
+            browser.redeem("POST", "start", 400, blueprint="members")
+            check("problem" in session["offers"][0] and browser.redeem("GET", "session")["offers"][0]["problem"], "limit")
+            browser.redeem("POST", "start", 403, blueprint="it")
+
+            # a new account with the same names; panel users' names; people outside of the organization
+            other = Browser(https)
+            check(other.sign_in({**ann, "user": {"id": 2, "login": "ann"}}, "GitHub")["offers"][0]["problem"], "taken name")
+            check(code_of(other.redeem("POST", "start", 409, blueprint="members")) == "NAME_TAKEN", "taken name")
+            other.sign_in(gh_user(3, "TinyAdmin", "staff"), "GitHub")
+            check(code_of(other.redeem("POST", "start", 409, blueprint="members")) == "NAME_TAKEN", "administrator's name")
+            check(other.sign_in(gh_user(4, "dan", "other"), "GitHub")["offers"] == [], "not a member")
+            check(code_of(other.redeem("POST", "start", 403, blueprint="members")) == "NOT_ELIGIBLE", "not a member")
+
+            # answers that don't belong to this browser's sign-in, and used ones
+            location = browser.request("GET", "/public/api/redeem/sign-in?provider=GitHub")[2]["Location"]
+            callback = browser.to_provider(ann, location)
+            for victim in (Browser(https), other):
+                check(victim.request("GET", callback)[2]["Location"] == "/code?sign-in=expired", "foreign answer")
+            check(browser.request("GET", callback)[2]["Location"] == "/code", "own answer")
+            check(browser.request("GET", callback)[2]["Location"] == "/code?sign-in=expired", "used answer")
+            check(browser.redeem("GET", "session")["account"]["username"] == "ann", "the sign-in still counts")
+            browser.redeem("DELETE", "session", 204)
+            check(not browser.redeem("GET", "session")["active"], "started over")
+
+        with step("access: an unverified e-mail address needs a code (OpenID Connect)"):
+            browser = Browser(https)
+            offer = browser.sign_in(zoe, "Work / SSO")["offers"][0]
+            check([(s["type"], s["hint"]) for s in offer["steps"]] == [("EMAIL", "z•••@e2e.test")], f"{offer}")
+            check(code_of(browser.redeem("POST", "start", 403, blueprint="it")) == "STEPS_MISSING", "without the code")
+            id_ = offer["steps"][0]["id"]
+            browser.redeem("POST", "send-code", 204, step=id_)
+            check(code_of(browser.redeem("POST", "send-code", 429, step=id_)) == "CODE_TOO_SOON", "again at once")
+            right = browser.sent_code("zoe@e2e.test")
+            wrong = "000000" if right != "000000" else "000001"
+            for _ in range(4):
+                check(code_of(browser.redeem("POST", "verify-code", 400, step=id_, code=wrong)) == "CODE_WRONG", "wrong code")
+            # somebody else who signs in with the same address can't use the code
+            stranger = Browser(https)
+            stranger.sign_in({**zoe, "sub": "z-2"}, "Work / SSO")
+            check(code_of(stranger.redeem("POST", "verify-code", 400, step=id_, code=right)) == "CODE_EXPIRED", "stranger")
+            browser.redeem("POST", "verify-code", 204, step=id_, code=right)
+            check(code_of(browser.redeem("POST", "verify-code", 404, step=id_, code=right)) == "OBJECT_NOT_FOUND", "used code")
+            browser.collect(workdir, "zoe", "/", "email:zoe@e2e.test", blueprint="it")
+
+        def invite(blueprint_: str, cert=adm, expect: int = 200, **body):
+            return admin("POST", f"invitations/{blueprint_}", expect, cert, **body)
+
+        def to_email(address: str) -> dict:
+            return {"subject_mode": "SIMPLE_EMAIL", "req_simple_email": {"name": address}}
+
+        def named(name: str) -> dict:
+            return {"subject_mode": "DEFAULT", "req_default": {"subject_common_name": name, "subject_alt_names": [f"dns:{name}"]}}
+
+        with step("access: invitations with additional verification"):
+            check(admin("GET", "invitation-options") == {"identity_providers": ["GitHub", "Work / SSO"], "email": True,
+                                                         "phone": True}, "options")
+            for wrong, expect in (({"verify_phone": "123456789"}, 422), ({"verify_email": "nobody"}, 422),
+                                  ({"sign_in": {"provider": "missing"}}, 400),
+                                  ({"sign_in": {"provider": "GitHub", "username": "a", "email": "a@e2e.test"}}, 422)):
+                invite("guests", expect=expect, **to_email("eve@e2e.test"), **wrong)
+            inv = invite("guests", **to_email("eve@e2e.test"), verify_email="Eve@e2e.test", verify_phone="+48 123-456-789",
+                         sign_in={"provider": "GitHub", "username": "Eve"})
+            browser = Browser(https)
+            init = browser.redeem("POST", "init", redeem_code=inv["redeem_code"])
+            check(init["token"] is None and init["requirements"] is None, f"the code alone isn't enough: {init}")
+            check([s["type"] for s in init["steps"]] == ["SIGN_IN", "EMAIL", "PHONE"], f"{init}")
+            check("eve" not in json.dumps(init) and "456" not in json.dumps(init), f"addresses must not be shown: {init}")
+            check(code_of(browser.redeem("POST", "start", 403)) == "STEPS_MISSING", "nothing done yet")
+            browser.redeem("POST", "send-code", 404, step=init["steps"][2]["id"])  # signing in comes first
+            session = browser.sign_in(gh_user(5, "mallory"))
+            check("mallory" in session["error"] and session["account"] is None, f"another account: {session}")
+            session = browser.sign_in(gh_user(6, "eve"))
+            # GitHub vouches for the address
+            check(session["error"] is None and [s["type"] for s in session["steps"]] == ["PHONE"], f"{session}")
+            check(session["steps"][0]["hint"] == "+48 ••• 789", f"{session}")
+            browser.confirm(session["steps"][0], "+48123456789")
+            # what this browser has proven doesn't count for another one with the same code
+            thief = Browser(https)
+            check(len(thief.redeem("POST", "init", redeem_code=inv["redeem_code"])["steps"]) == 3, "another browser")
+            eve = browser.collect(workdir, "eve", "/", "email:eve@e2e.test")
+            check(not thief.redeem("GET", "session")["active"], "redeemed in the meantime")
+            listed = {i["id"]: i for i in admin("GET", "invitations")["invitations"]}[inv["id"]]
+            check((listed["created_by"], listed["account"], listed["verify_phone"], listed["self_service"])
+                  == ("tinyadmin", "eve (GitHub)", "+48123456789", False), f"{listed}")
+
+            # by the account's address, which the provider doesn't vouch for
+            inv = invite("guests", **to_email("kim@e2e.test"), sign_in={"provider": "GitHub", "email": "kim@e2e.test"})
+            browser = Browser(https)
+            browser.redeem("POST", "init", redeem_code=inv["redeem_code"])
+            check(browser.sign_in(gh_user(7, "joe"))["error"], "another address")
+            session = browser.sign_in(gh_user(8, "kim", verified=False))
+            check([s["type"] for s in session["steps"]] == ["EMAIL"], f"unverified address: {session}")
+            browser.confirm(session["steps"][0], "kim@e2e.test")
+            check(browser.redeem("GET", "session")["steps"] == [], "verified")
+            # deleting the invitation ends it
+            admin("DELETE", f"invitations/{inv['id']}", 204)
+            browser.redeem("POST", "start", 403)
+
+            # a message that can't be sent doesn't use up the next attempt
+            inv = invite("guests", **to_email("sms@e2e.test"), verify_phone="+15005550001")
+            browser = Browser(https)
+            id_ = browser.redeem("POST", "init", redeem_code=inv["redeem_code"])["steps"][0]["id"]
+            for _ in range(2):
+                check(code_of(browser.redeem("POST", "send-code", 502, step=id_)) == "MESSAGE_NOT_SENT", "Twilio's error")
+
+        with step("access: operators"):
+            check(code_of(admin("PUT", "admins/tinyadmin/role", 400, role="OPERATOR")) == "LAST_ADMIN", "last administrator")
+            inv = invite("operators", **named("olga"))
+            check(inv["grants_role"] == "OPERATOR", f"{inv}")
+            check("another role" in invite("admin", expect=409, **named("olga"))["detail"], "other role")
+            olga = redeem_client_side(https, workdir, inv["redeem_code"], "olga", "/CN=olga", "DNS:olga")
+            check(https.json("GET", "/api/me", cert=olga)["role"] == "OPERATOR", "role")
+
+            for path in ("x509/certs", f"x509/certs/{serial_of(adm[0])}", "invitations", "accounts", "index/status"):
+                admin("GET", path, cert=olga)
+            check([b["name"] for b in admin("GET", "blueprints", cert=olga)["blueprints"]] == ["guests"], "blueprints")
+            for path in ("admins", "provisioners", "identity-providers", "identity-provider-test", "key-algorithms", "step-ca",
+                         "step-ca/crl", "step-ca/provisioners", "step-ca/policy", "step-ca/admins"):
+                status, content, _ = https.request("GET", f"/api/{path}", cert=olga)
+                check(status in (403, 404) and (status == 404 or b"ADMIN_ROLE_REQUIRED" in content), f"{path}: {status}")
+            admin("PUT", "admins/olga/role", 403, olga, role="ADMIN")
+            admin("POST", "blueprints", 403, olga, name="mine", **blueprint)
+            admin("DELETE", "blueprints/guests", 403, olga)
+            check("Operators" in invite("members", olga, 403, **named("x.lan"))["detail"], "blueprint not for operators")
+            invite("admin", olga, 403, **named("olga2"))
+            invite("operators", olga, 403, **named("olga2"))
+            inv = invite("guests", olga, **to_email("fay@e2e.test"))
+            fay = redeem_client_side(https, workdir, inv["redeem_code"], "fay", "/", "email:fay@e2e.test")
+            pending = invite("admin", **named("second"))["id"]
+            check("panel" in admin("DELETE", f"invitations/{pending}", 403, olga)["detail"], "panel invitation")
+            admin("DELETE", f"invitations/{invite('guests', olga, **to_email('gus@e2e.test'))['id']}", 204, olga)
+
+            def revoke(cert, who, expect: int = 200):
+                return admin("POST", "x509/revoke", expect, who, serial_no=serial_of(cert[0]), reason="superseded")
+
+            for protected in (adm, olga):
+                check(code_of(revoke(protected, olga, 403)) == "PANEL_USER_PROTECTED", "panel user's certificate")
+            revoke(fay, olga)
+
+        with step("access: blocking an account revokes its certificates"):
+            accounts = {(a["provider_name"], a["username"], a["subject"]): a for a in admin("GET", "accounts", cert=olga)["accounts"]}
+            ann_account = accounts["GitHub", "ann", "1"]
+            check(len(ann_account["valid_certificates"]) == 2, f"{ann_account}")
+            check([a["username"] for a in admin("GET", "accounts?search=EVE@")["accounts"]] == ["eve"], "search")
+            ready = Browser(https)
+            ready.sign_in(ann, "GitHub")
+            admin("POST", f"accounts/{ann_account['id']}/block", 204, olga)
+            check(admin("GET", "accounts?search=ann@")["accounts"][0]["valid_certificates"] == [], "revoked")
+            status, content, _ = https.request("GET", "/api/me", cert=cert)
+            check(status == 401 and b"CLIENT_CERT_REVOKED" in content, f"revoked certificate: {status} {content[:200]!r}")
+            check(code_of(ready.redeem("POST", "start", 403, blueprint="members")) == "ACCOUNT_BLOCKED", "signed in before")
+            check("any more" in Browser(https).sign_in(ann, "GitHub")["error"], "signs in again")
+            admin("POST", f"accounts/{ann_account['id']}/unblock", 204, olga)
+            check(ready.sign_in(ann, "GitHub")["offers"][0]["problem"] is None, "unblocked")
+            # between signing in and getting the certificate
+            init = ready.redeem("POST", "start", blueprint="members")
+            admin("POST", f"accounts/{ann_account['id']}/block", 204, olga)
+            _, csr = new_csr(workdir, "late", "/CN=ann", "email:ann@e2e.test")
+            check(ready.request("POST", "/public/api/redeem/client-side",
+                                body={"token": init["token"], "csr": open(csr).read()})[0] == 403, "blocked in the meantime")
+            check(serial_of(eve[0]) in next(a for a in admin("GET", "accounts")["accounts"]
+                                            if a["username"] == "eve")["valid_certificates"], "others keep theirs")
+
+            admin("PUT", "admins/olga/role", 204, role="ADMIN")
+            admin("GET", "admins", cert=olga)
+            admin("PUT", "admins/olga/role", 204, role="OPERATOR")
+            admin("GET", "admins", 403, olga)
+
+        with step("access: doctor, and the migration in both directions"):
+            out = dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", "--deep", check_rc=False)
+            check(out.returncode == 0 and "operator" in out.stdout and "accepts the connection" in out.stdout,
+                  out.stdout + out.stderr)
+            dc("exec", "-T", "webapp", "sh", "-c", "alembic downgrade 0006 && alembic upgrade head")
+            check([(a["identity"], a["role"]) for a in admin("GET", "admins")["admins"]
+                   if a["identity"] != "second"] == [("tinyadmin", "ADMIN")], "operators must not become administrators")
+            check(https.request("GET", "/api/x509/certs", cert=olga)[0] in (401, 403), "no operator any more")
+    except Exception:
+        if not args.keep:
+            log(run(["docker", "logs", MOCK], check_rc=False).stderr[-2000:])
+            log(dc.logs("caddy")[-1500:])
+            log(dc.logs("webapp")[-5000:])
+        raise
+    finally:
+        if not args.keep:
+            run(["docker", "rm", "-f", MOCK], check_rc=False)
+            dc("--profile", "tools", "down", "-v", check_rc=False)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-build", dest="build", action="store_false", help="Use existing images")
     parser.add_argument("--keep", action="store_true", help="Keep the containers on failure")
-    parser.add_argument("--only", choices=["bundle", "attach"], help="Run one scenario")
+    parser.add_argument("--only", choices=["bundle", "attach", "access"], help="Run one scenario")
     args = parser.parse_args()
 
     for tool in ("docker", "openssl"):
@@ -1173,6 +1594,9 @@ def main() -> int:
             # the bundle run builds the images; attach reuses them
             args.build = args.build and args.only == "attach"
             test_attach(args, workdir)
+        if args.only in (None, "access"):
+            args.build = args.build and args.only == "access"
+            test_access(args, workdir)
     except Exception:  # noqa
         failed = True
         traceback.print_exc()

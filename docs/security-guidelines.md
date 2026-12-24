@@ -28,7 +28,21 @@
    valid certificates with the same name exist: administrators are recognized by the name in their certificate.
    Only certificates of provisioners allowed for signing in count, by default those of `tinypki`, whose key only TinyPKI
    has. Allow another one only if everybody who knows its password may be an administrator of TinyPKI.
-7. The API documentation (`/public/docs`) and the panel load nothing from other hosts, so TinyPKI works without
-   access to the Internet.
+7. Operators can't change the configuration, but they can invite anybody with the blueprints available to them and revoke
+   everybody's certificates except panel users'. They choose the names in these certificates, apart from the ones of panel
+   users, so services that decide by the name alone trust operators too. Make a blueprint available to operators only if
+   that's acceptable.
+8. An identity provider that a blueprint uses for self-service decides who gets certificates and with which names. Its
+   administrators, and whoever takes over an account there, can get them without anybody at your side noticing.
+   * Set conditions for every provider that isn't your own.
+   * On many services, people choose and change their username and full name themselves. TinyPKI doesn't give a name to a
+     second account while the first one has a valid certificate with it, but after that the name is free. Where it matters
+     who somebody is, use `{email}` or `{id}`, which TinyPKI or the provider has verified.
+   * Deleting an account at the provider doesn't revoke its certificates; block it in TinyPKI.
+9. SMS can be intercepted, and phone numbers taken over. A code by SMS protects against a leaked invitation, not against
+   somebody determined; prefer signing in with an account that has two-factor authentication.
+10. The API documentation (`/public/docs`) and the panel load nothing from other hosts, so TinyPKI works without
+    access to the Internet. It connects to other hosts only for what you configure: identity providers, SMTP, Twilio and a
+    public ACME server.
 
 Also see [Production considerations when running a certificate authority server](https://smallstep.com/docs/step-ca/certificate-authority-server-production/) article.

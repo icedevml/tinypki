@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import List, Optional
 
-from sqlalchemy import Index, text
+from sqlalchemy import Enum as SAEnum, Index, UniqueConstraint, text
 from sqlalchemy.orm import RelationshipProperty
 from sqlmodel import Field, SQLModel, Column, JSON, ARRAY, String
 from sqlmodel import Integer, Relationship
@@ -44,6 +44,18 @@ class InvitationStatus(EnumWithCoerce):
     DELETED = "DELETED"
 
 
+class AdminRole(str, Enum):
+    """What a panel user may do."""
+    # everything, including Step CA's configuration
+    ADMIN = "ADMIN"
+    # everyday work: certificates and invitations (only endpoints marked with internal/access.py's operator_access)
+    OPERATOR = "OPERATOR"
+
+
+def _role_column(**kwargs) -> Column:
+    return Column(SAEnum(AdminRole, native_enum=False, length=16), **kwargs)
+
+
 class TinySetting(SQLModel, table=True):
     """Small pieces of state TinyPKI keeps for itself (pinned root fingerprint, bootstrap state)."""
     __tablename__ = "setting"
@@ -61,6 +73,7 @@ class TinyAdmin(SQLModel, table=True):
     __tablename__ = "admin"
 
     identity: str = Field(primary_key=True)
+    role: AdminRole = Field(sa_column=_role_column(nullable=False))
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     created_by: Optional[str] = Field(default=None, nullable=True)
 
@@ -90,8 +103,13 @@ class TinyBlueprint(SQLModel, table=True):
     key_algorithm: str = Field()
     keygen_flow: KeygenFlow = Field()
     subject_mode: SubjectMode = Field()
-    # its invitations are for administrators of the panel
-    grants_admin: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})
+    # its invitations are for users of the panel with this role
+    grants_role: Optional[AdminRole] = Field(default=None, sa_column=_role_column(nullable=True))
+    # operators can use it for invitations
+    available_to_operators: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})
+    # who can get a certificate without an invitation, by signing in with an identity provider; the fields of
+    # internal/self_service.py's SelfService
+    self_service: Optional[dict] = Field(default=None, sa_column=Column(JSON(none_as_null=True), nullable=True))
 
     jwk_provisioner: Optional["TinyJWKProvisioner"] = Relationship()
 
@@ -112,9 +130,21 @@ class TinyInvitation(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     expires_at: datetime = Field()
 
-    # the invitation's identity (CN, or else the first SAN) became a panel administrator; what the blueprint said when
-    # the invitation was created
-    grants_admin: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})
+    # the invitation's identity (CN, or else the first SAN) became a panel user with this role; what the blueprint said
+    # when the invitation was created. The user's current role is in TinyAdmin
+    grants_role: Optional[AdminRole] = Field(default=None, sa_column=_role_column(nullable=True))
+    created_by: Optional[str] = Field(default=None, nullable=True)
+
+    # what the recipient has to prove besides having the code: that they can read messages sent to these, and that they
+    # can sign in with an identity provider ({"provider", "field", "value"}, see internal/enrollment.py)
+    verify_email: Optional[str] = Field(default=None, nullable=True)
+    verify_phone: Optional[str] = Field(default=None, nullable=True)
+    sign_in: Optional[dict] = Field(default=None, sa_column=Column(JSON(none_as_null=True), nullable=True))
+
+    # who redeemed it, if they signed in with an identity provider
+    account_id: Optional[int] = Field(default=None, nullable=True, index=True, foreign_key="account.id")
+    # there was no invitation: the account got the certificate on its own, and this is only the record of it
+    self_service: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})
 
     serial_no: Optional[str] = Field(unique=True, nullable=True, default=None)
     keygen_flow: Optional[KeygenFlow] = Field(nullable=True)
@@ -129,3 +159,102 @@ class TinyInvitation(SQLModel, table=True):
             foreign_keys="[TinyInvitation.serial_no]",
             uselist=False)
     )
+
+
+class ProviderKind(str, Enum):
+    # OpenID Connect: endpoints are discovered, the user's data comes in a signed ID token
+    OIDC = "OIDC"
+    # plain OAuth 2.0: endpoints are configured, the user's data is read from the provider's API
+    OAUTH2 = "OAUTH2"
+
+
+class IdentityProvider(SQLModel, table=True):
+    """An external service that people can sign in with to get a certificate (never to use the panel)."""
+    __tablename__ = "identityprovider"
+
+    name: str = Field(primary_key=True)
+    kind: ProviderKind = Field(sa_column=Column(SAEnum(ProviderKind, native_enum=False, length=16), nullable=False))
+    client_id: str = Field()
+    client_secret_jwe: str = Field()
+    scopes: str = Field()
+    # OIDC
+    issuer: Optional[str] = Field(default=None, nullable=True)
+    # OAUTH2; the user's data is {name: response} of every data URL
+    authorization_url: Optional[str] = Field(default=None, nullable=True)
+    token_url: Optional[str] = Field(default=None, nullable=True)
+    data_urls: dict = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    # attribute -> JMESPath expression; see internal/identity.py
+    mapping: dict = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class Account(SQLModel, table=True):
+    """Somebody who signed in with an identity provider and got a certificate."""
+    __tablename__ = "account"
+    __table_args__ = (UniqueConstraint("issuer", "subject", name="uq_account_issuer_subject"),)
+
+    id: int = Field(sa_column=Column(Integer, primary_key=True, autoincrement=True))
+    # What identifies the account. Names and e-mail addresses don't: they can change hands. The issuer is a URL and not
+    # the provider's name, which may be given to another service one day.
+    issuer: str = Field()
+    subject: str = Field()
+
+    # as of the last sign-in, to be shown
+    provider_name: str = Field(index=True)
+    username: Optional[str] = Field(default=None, nullable=True)
+    name: Optional[str] = Field(default=None, nullable=True)
+    email: Optional[str] = Field(default=None, nullable=True)
+
+    # can't get certificates any more
+    blocked: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    last_sign_in_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class EnrollmentKind(str, Enum):
+    # redeeming an invitation that needs more than its code
+    INVITATION = "INVITATION"
+    # getting a certificate by signing in with an identity provider
+    SELF_SERVICE = "SELF_SERVICE"
+    # an administrator tries an identity provider's settings out; gives no certificate
+    TEST = "TEST"
+
+
+class Enrollment(SQLModel, table=True):
+    """
+    What one browser has proven so far on its way to a certificate. The browser has a random token in a cookie, which
+    is stored here only as a hash. Lives for minutes; see internal/enrollment.py.
+    """
+    __tablename__ = "enrollment"
+
+    id: str = Field(primary_key=True)
+    kind: EnrollmentKind = Field(sa_column=Column(SAEnum(EnrollmentKind, native_enum=False, length=16), nullable=False))
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    expires_at: datetime = Field(index=True)
+
+    invitation_id: Optional[int] = Field(default=None, nullable=True, foreign_key="tinyinvitation.id")
+    provider_name: Optional[str] = Field(default=None, nullable=True)
+    # of the sign-in that is under way: {"state", "nonce", "verifier"}
+    sign_in_state: Optional[dict] = Field(default=None, sa_column=Column(JSON(none_as_null=True), nullable=True))
+    # why the last sign-in failed
+    error: Optional[str] = Field(default=None, nullable=True)
+
+    # who signed in: internal/identity.py's Profile
+    profile: Optional[dict] = Field(default=None, sa_column=Column(JSON(none_as_null=True), nullable=True))
+    # only for TEST: what the provider sent
+    raw: Optional[dict] = Field(default=None, sa_column=Column(JSON(none_as_null=True), nullable=True))
+    # destinations of the codes that were entered correctly
+    verified: List[str] = Field(default_factory=list, sa_column=Column(ARRAY(String), nullable=False))
+
+
+class VerificationCode(SQLModel, table=True):
+    """A one-time code sent by e-mail or SMS. Kept for a day, to limit how many are sent to one destination."""
+    __tablename__ = "verificationcode"
+
+    id: int = Field(sa_column=Column(Integer, primary_key=True, autoincrement=True))
+    enrollment_id: str = Field(index=True)
+    destination: str = Field(index=True)
+    code_hash: str = Field()
+    attempts: int = Field(default=0)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    expires_at: datetime = Field()

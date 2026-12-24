@@ -2,15 +2,17 @@ from datetime import datetime
 from typing import Annotated, Optional, List
 
 from fastapi import APIRouter, Body, Depends, Path, Query, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlmodel import Session, select, or_
 
-from ..dbmodels.tinypki import KeygenFlow, InvitationStatus, TinyInvitation, TinyBlueprint, SubjectMode
+from ..dbmodels.tinypki import Account, AdminRole, IdentityProvider, KeygenFlow, InvitationStatus, TinyInvitation, TinyBlueprint, SubjectMode
 from ..dependencies import get_session
+from ..internal.access import is_operator, operator_access
 from ..internal.api_examples import REDEEM_CODE, SERIAL_NO, detail_errors, examples
-from ..internal.invitation_logic import create_invitation, delete_invitation
+from ..internal.invitation_logic import create_invitation, delete_invitation, get_deletable_invitation
+from ..internal.messages import email_configured, sms_configured
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
-from ..internal.validators import DNSNameStr, Duration, EmailStr, SubjectAltName
+from ..internal.validators import DNSNameStr, Duration, EmailStr, NonEmptyStr, PhoneNumber, SubjectAltName
 
 router = APIRouter()
 
@@ -29,6 +31,23 @@ class ReqDefault(BaseModel):
         examples=[["dns:server.example.com", "ip:10.0.0.15"]])
 
 
+class RequiredSignIn(BaseModel):
+    provider: str = Field(examples=["GitHub"], description="Identity provider that the recipient signs in with")
+    username: Optional[NonEmptyStr] = Field(default=None, examples=["janusz"], description="Only with this username")
+    email: Optional[EmailStr] = Field(
+        default=None, examples=[None], description="Only with an account that has this e-mail address. If the provider "
+                                                   "doesn't vouch for it, a code is sent to it")
+
+    model_config = {"extra": "forbid"}
+
+    @model_validator(mode="after")
+    def check_account(self):
+        if self.username and self.email:
+            raise ValueError("either a username or an e-mail address, not both")
+
+        return self
+
+
 class InvitationCreateRequest(BaseModel):
     subject_mode: SubjectMode = Field(examples=[SubjectMode.SIMPLE_EMAIL], description="The blueprint's one")
     req_simple_dns: ReqSimpleDNS | None = Field(default=None, description="For SIMPLE_DNS")
@@ -42,6 +61,14 @@ class InvitationCreateRequest(BaseModel):
         default=None, description="How long the invitation can be redeemed, e.g. 30m, 24h or 7d. "
                                   "null: the blueprint's default")
 
+    verify_email: Optional[EmailStr] = Field(
+        default=None, examples=[None], description="Besides the invitation code, the recipient needs a one-time code sent "
+                                                   "to this address (or an account of a provider that vouches for it)")
+    verify_phone: Optional[PhoneNumber] = Field(
+        default=None, examples=[None], description="The same with an SMS, e.g. +48 123 456 789")
+    sign_in: Optional[RequiredSignIn] = Field(
+        default=None, description="Besides the invitation code, the recipient has to sign in with an identity provider")
+
     # a misspelled or outdated field must not silently turn into the blueprint's default
     model_config = {"extra": "forbid"}
 
@@ -50,7 +77,7 @@ class InvitationCreateResponse(BaseModel):
     id: int = Field(examples=[42])
     subject_common_name: Optional[str] = Field(examples=[None])
     subject_alt_names: list[str] = Field(examples=[["email:janusz@example.com"]])
-    grants_admin: bool = Field(examples=[False])
+    grants_role: Optional[AdminRole] = Field(examples=[None])
     redeem_code: str = Field(examples=[REDEEM_CODE], description="For the invited person; can't be read again")
     expires_at: str = Field(examples=["2026-03-05T14:40:02.118254"])
 
@@ -65,6 +92,9 @@ _CREATE_EXAMPLES = examples(
         "subject_mode": "DEFAULT", "req_default": {
             "subject_common_name": "server.example.com",
             "subject_alt_names": ["dns:server.example.com", "ip:10.0.0.15", "uri:https://server.example.com"]}}),
+    verified=("With a code sent by e-mail and an account at an identity provider", {
+        "subject_mode": "SIMPLE_EMAIL", "req_simple_email": {"name": "janusz@example.com"},
+        "verify_email": "janusz@example.com", "sign_in": {"provider": "GitHub", "username": "janusz"}}),
     administrator=("An administrator (blueprint \"admin\")", {
         "subject_mode": "DEFAULT", "req_default": {
             "subject_common_name": "anna-admin", "subject_alt_names": ["dns:anna-admin"]}}),
@@ -79,8 +109,17 @@ class InvitationOut(BaseModel):
     subject_common_name: Optional[str] = Field(examples=[None])
     subject_alt_names: List[str] = Field(examples=[["email:janusz@example.com"]])
     not_after: str = Field(examples=["1y"], description="How long the certificate is valid after it's issued")
-    grants_admin: bool = Field(examples=[False], description="The invitation's identity is a TinyPKI administrator; taken from the "
-                                           "blueprint when the invitation was created")
+    grants_role: Optional[AdminRole] = Field(
+        examples=[None], description="The invitation's identity became a user of the panel with this role; taken from the "
+                                     "blueprint when the invitation was created")
+    created_by: Optional[str] = Field(examples=["tinyadmin"], description="null: bootstrap, the command line or self-service")
+    verify_email: Optional[str] = Field(examples=[None])
+    verify_phone: Optional[str] = Field(examples=[None])
+    sign_in: Optional[RequiredSignIn] = Field()
+    self_service: bool = Field(examples=[False], description="There was no invitation: the account got the certificate "
+                                                             "by signing in with an identity provider")
+    account: Optional[str] = Field(default=None, examples=[None], description="Who redeemed it, if they signed in with an "
+                                                                              "identity provider")
 
     status: InvitationStatus = Field(examples=[InvitationStatus.ISSUED])
     created_at: datetime = Field(examples=["2026-02-26T14:40:02.118254"])
@@ -97,7 +136,22 @@ class ListInvitationsResponse(BaseModel):
     invitations: list[InvitationOut]
 
 
+class InvitationOptionsResponse(BaseModel):
+    identity_providers: list[str] = Field(examples=[["GitHub"]], description="For sign_in")
+    email: bool = Field(examples=[True], description="TinyPKI can send e-mails, for verify_email")
+    phone: bool = Field(examples=[True], description="TinyPKI can send SMS, for verify_phone")
+
+
+@router.get("/api/invitation-options", summary="What invitations can require besides their code")
+@operator_access
+def route_api_invitation_options(session: Session = Depends(get_session)) -> InvitationOptionsResponse:
+    return InvitationOptionsResponse(
+        identity_providers=list(session.exec(select(IdentityProvider.name).order_by(IdentityProvider.name)).all()),
+        email=email_configured(), phone=sms_configured())
+
+
 @router.get("/api/invitations", summary="List invitations")
+@operator_access
 def route_api_list_invitations(
         before_id: Optional[int] = Query(default=None, description="Only older ones than this id, for the next page"),
         subject: Optional[str] = Query(default=None, description="Exact Common Name, or a SAN with its type, "
@@ -105,7 +159,8 @@ def route_api_list_invitations(
         session: Session = Depends(get_session)
 ) -> ListInvitationsResponse:
     """Up to 100 invitations, newest first. The codes are never returned."""
-    query = select(TinyInvitation) \
+    query = select(TinyInvitation, Account) \
+        .outerjoin(Account, Account.id == TinyInvitation.account_id) \
         .order_by(TinyInvitation.id.desc())
 
     if before_id is not None:
@@ -117,7 +172,14 @@ def route_api_list_invitations(
             TinyInvitation.subject_alt_names.any(subject),
         ))
 
-    invitations = list(session.exec(query.limit(100)).all())
+    invitations = []
+
+    for invitation, account in session.exec(query.limit(100)).all():
+        out = InvitationOut.model_validate({
+            **invitation.model_dump(), "account": account and f"{account.username or account.email or account.subject} "
+                                                              f"({account.provider_name})"})
+        invitations.append(out)
+
     return ListInvitationsResponse(invitations=invitations)
 
 
@@ -125,9 +187,13 @@ def route_api_list_invitations(
     (400, "Blueprint 'employees' requires subject_mode SIMPLE_EMAIL"),
     (400, TinyPKIErrorReason.NAME_RESERVED.value),
     (400, f"{TinyPKIErrorReason.UNACCEPTABLE_CERT_DURATION.value} It allows 5m to 8760h."),
+    (400, TinyPKIErrorReason.CHANNEL_NOT_CONFIGURED.value),
+    (403, TinyPKIErrorReason.BLUEPRINT_NOT_FOR_OPERATORS.value),
     (404, "Blueprint not found"),
+    (409, TinyPKIErrorReason.PANEL_ROLE_DIFFERS.value),
     (409, TinyPKIErrorReason.ADMIN_NAME_HAS_CERTIFICATES.value),
 ))
+@operator_access
 async def api_create_invitation(
     blueprint_name: Annotated[str, Path(examples=["employees"])],
     body: Annotated[InvitationCreateRequest, Body(openapi_examples=_CREATE_EXAMPLES)],
@@ -135,14 +201,23 @@ async def api_create_invitation(
     session: Session = Depends(get_session),
 ) -> InvitationCreateResponse:
     """
-    The blueprint decides whether the invitation is an administrator's. If it is, the invitation's identity (its CN, or
-    else the first DNS/e-mail SAN) becomes a TinyPKI administrator, and the certificate can sign in to the panel.
+    The blueprint decides whether the invitation gives access to the panel. If it does, the invitation's identity (its CN,
+    or else the first DNS/e-mail SAN) becomes a user of the panel, and the certificate can sign in to it.
     The code is returned only once.
     """
     try:
         blueprint = session.get_one(TinyBlueprint, blueprint_name)
     except Exception:
         raise HTTPException(status_code=404, detail="Blueprint not found")
+
+    if is_operator(request) and not (blueprint.available_to_operators and not blueprint.grants_role):
+        raise HTTPException(403, TinyPKIErrorReason.BLUEPRINT_NOT_FOR_OPERATORS.value)
+
+    if (body.verify_email and not email_configured()) or (body.verify_phone and not sms_configured()):
+        raise HTTPException(400, TinyPKIErrorReason.CHANNEL_NOT_CONFIGURED.value)
+
+    if body.sign_in and not session.get(IdentityProvider, body.sign_in.provider):
+        raise HTTPException(400, TinyPKIErrorReason.NO_SUCH_IDENTITY_PROVIDER.value)
 
     if body.subject_mode != blueprint.subject_mode:
         raise HTTPException(400, f"Blueprint '{blueprint_name}' requires subject_mode {blueprint.subject_mode.value}")
@@ -176,6 +251,8 @@ async def api_create_invitation(
         invitation, redeem_code = await create_invitation(
             session, blueprint, body.not_after or blueprint.not_after, cn, sans,
             created_by=request.state.auth_client_cert["identity"], invitation_validity=body.invitation_validity,
+            verify_email=body.verify_email, verify_phone=body.verify_phone,
+            sign_in=body.sign_in and body.sign_in.model_dump(),
         )
     except TinyPKIError as e:
         raise HTTPException(status_code=e.status_code, detail=e.message)
@@ -184,7 +261,7 @@ async def api_create_invitation(
         id=invitation.id,
         subject_common_name=invitation.subject_common_name,
         subject_alt_names=invitation.subject_alt_names,
-        grants_admin=invitation.grants_admin,
+        grants_role=invitation.grants_role,
         redeem_code=redeem_code,
         expires_at=invitation.expires_at.isoformat(),
     )
@@ -192,14 +269,21 @@ async def api_create_invitation(
 
 @router.delete("/api/invitations/{invitation_id}", status_code=204, summary="Delete an invitation", responses=detail_errors(
     (400, TinyPKIErrorReason.UNABLE_TO_DELETE_RESOURCE_HAS_DEPENDENCIES.value),
+    (403, TinyPKIErrorReason.PANEL_USER_PROTECTED.value),
     (404, TinyPKIErrorReason.OBJECT_NOT_FOUND.value),
 ))
+@operator_access
 async def api_delete_invitation(
     invitation_id: Annotated[int, Path(examples=[42])],
+    request: Request,
     session: Session = Depends(get_session),
 ):
-    """Its code stops working. Invitations whose certificate was issued can't be deleted."""
+    """Its code stops working. Invitations whose certificate was issued can't be deleted.
+    Operators can't delete invitations to the panel."""
     try:
+        if is_operator(request) and (await get_deletable_invitation(session, invitation_id)).grants_role:
+            raise TinyPKIError(403, TinyPKIErrorReason.PANEL_USER_PROTECTED)
+
         await delete_invitation(session, invitation_id)
     except TinyPKIError as e:
         raise HTTPException(status_code=e.status_code, detail=e.reason.value)

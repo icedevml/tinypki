@@ -81,6 +81,15 @@ def _san_value(prefix: str):
     return validate
 
 
+def validate_phone_number(value: str) -> str:
+    number = re.sub(r"[\s().-]", "", value)
+
+    if not re.fullmatch(r"\+[1-9]\d{7,14}", number):
+        raise ValueError("invalid phone number (expected the international form, e.g. +48 123 456 789)")
+
+    return number
+
+
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 SubjectAltName = Annotated[str, AfterValidator(validate_subject_alt_name)]
 GoDuration = Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(validate_go_duration)]
@@ -89,3 +98,4 @@ Duration = Annotated[str, StringConstraints(strip_whitespace=True), AfterValidat
 # the value alone, for requests that name only one DNS name or e-mail address
 DNSNameStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1), AfterValidator(_san_value("dns"))]
 EmailStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1), AfterValidator(_san_value("email"))]
+PhoneNumber = Annotated[str, AfterValidator(validate_phone_number)]

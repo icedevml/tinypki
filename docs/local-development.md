@@ -12,6 +12,9 @@ STEPCA_DATABASE_URL=postgresql://tinypki:<password>@localhost:5432/stepca
 UNSAFE_OVERRIDE_CLIENT_CN={"Common Name": "tinyadmin"}
 ```
 
+`UNSAFE_OVERRIDE_CLIENT_CN` turns authentication off. With `"Role": "OPERATOR"` or `"Role": null` in it, you see the panel as
+an operator or as somebody without access.
+
 The database password is in the `secrets` volume (`db/tinypki_password`). Publish the `db` service's port to reach it.
 
 If Step CA keeps on throwing "401 Unauthorized" you may need to adjust `STEPCA_INIT_DNS_NAMES` (before the CA is
@@ -53,14 +56,15 @@ server's proxy takes care of that.
 
 ## End-to-end tests
 
-`tests/e2e/e2e.py` starts the bundle and the attach mode in their own compose projects (ports 19000-19445) and
+`tests/e2e/e2e.py` starts the bundle (twice) and the attach mode in their own compose projects (ports 19000-19447) and
 goes through installation, onboarding of the first administrator, sign-in, direct requests to the webapp without
 the reverse proxy, Step CA's configuration, administrators, revocation, the CRL, doctor, backup and restore, the
-rate limit, and attaching to a separate Step CA. It needs Docker with Compose and `openssl`, and cleans up after itself:
+rate limit, attaching to a separate Step CA, and operators, identity providers and one-time codes, for which
+`tests/e2e/mock_services.py` plays an OpenID Connect and an OAuth 2.0 provider, an SMTP server and Twilio. It needs Docker with Compose and `openssl`, and cleans up after itself:
 
 ```
 python3 tests/e2e/e2e.py              # builds the images from this repository
-python3 tests/e2e/e2e.py --only attach
+python3 tests/e2e/e2e.py --only attach # or bundle, access; they can run at the same time with --no-build
 python3 tests/e2e/e2e.py --keep       # keep the containers on failure
 ```
 

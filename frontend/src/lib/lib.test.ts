@@ -4,6 +4,7 @@ import {parseError} from "../api/client";
 import type {Certificate, Invitation} from "../api/types";
 import {certificateStatus, certificateTitle, flatten, invitationStatus} from "./certificates";
 import {formatDuration, parseDuration, splitDuration} from "./duration";
+import {EMAIL_DOMAIN, fromSelfServiceForm, PRESETS, toSelfServiceForm} from "./identityProviders";
 import {generatePKCS12Password, normalizeRedeemCode, parseKeyAlgorithm} from "./redeem";
 import {sanProblem} from "./san";
 import {
@@ -186,5 +187,28 @@ describe("Step CA provisioner settings", () => {
 
     it("escapes names in addresses", () => {
         expect(provisionerUrl("My ACME @1")).toBe("/provisioners/My%20ACME%20%401");
+    });
+});
+
+describe("identity providers", () => {
+    it("shows a condition on the e-mail domain as an attribute", () => {
+        const settings = {
+            provider: "GitHub", common_name: null, subject_alt_names: ["email:{email}"], max_certificates: 3,
+            conditions: [
+                {attribute: "email", operator: "EMAIL_DOMAIN" as const, values: ["example.com"]},
+                {attribute: "groups", operator: "ONE_OF" as const, values: ["staff"]},
+            ],
+        };
+        const form = toSelfServiceForm(settings);
+
+        expect(form.conditions[0].attribute).toBe(EMAIL_DOMAIN);
+        expect(fromSelfServiceForm(form as Parameters<typeof fromSelfServiceForm>[0])).toEqual(settings);
+    });
+
+    it("has presets that the API accepts", () => {
+        for (const {settings} of Object.values(PRESETS)) {
+            expect("id" in settings.mapping).toBe(settings.kind === "OAUTH2");
+            expect(settings.issuer === null).toBe(settings.kind === "OAUTH2");
+        }
     });
 });

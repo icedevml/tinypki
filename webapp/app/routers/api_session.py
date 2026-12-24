@@ -3,16 +3,24 @@ from typing import Optional
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
+from ..config import TINYPKI_LANDING_URL
+from ..dbmodels.tinypki import AdminRole
 from ..indexer import indexer
+from ..internal.access import ME_PATH, operator_access
 
 router = APIRouter()
 
 
 class MeResponse(BaseModel):
-    identity: str = Field(examples=["tinyadmin"], description="Administrator identity the client certificate matched")
+    identity: str = Field(examples=["tinyadmin"], description="The panel user that the client certificate matched, "
+                                                                 "or else a name from the certificate")
     common_name: Optional[str] = Field(examples=["tinyadmin"])
     serial_no: Optional[str] = Field(examples=["209605517770359823154247719758652479602"],
                                      description="Serial number of the client certificate used for this request")
+    role: Optional[AdminRole] = Field(examples=[AdminRole.ADMIN], description="null: the certificate is valid, but doesn't "
+                                                                              "give access to the panel")
+    landing_url: Optional[str] = Field(examples=[None], description="TINYPKI_LANDING_URL: where to go without access to "
+                                                                    "the panel")
     is_debug: bool = Field(examples=[False], description="Authentication is disabled (UNSAFE_OVERRIDE_CLIENT_CN); never in production")
 
 
@@ -29,18 +37,22 @@ class IndexStatusResponse(BaseModel):
     failed_rows: int = Field(examples=[0], description="Rows that TinyPKI couldn't read")
 
 
-@router.get("/api/me", summary="The authenticated administrator")
+@router.get(ME_PATH, summary="The owner of the client certificate")
 def route_api_me(request: Request) -> MeResponse:
+    """The only endpoint that also answers valid certificates without access to the panel."""
     client = request.state.auth_client_cert
 
     return MeResponse(
         identity=client["identity"],
         common_name=client["Common Name"],
         serial_no=client["serial_no"],
+        role=client["role"],
+        landing_url=TINYPKI_LANDING_URL,
         is_debug=request.state.is_debug,
     )
 
 
 @router.get("/api/index/status", summary="State of the index of Step CA's database")
+@operator_access
 def route_api_index_status() -> IndexStatusResponse:
     return IndexStatusResponse(**indexer.status_view())

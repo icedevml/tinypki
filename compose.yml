@@ -1,6 +1,7 @@
 # TinyPKI bundle: Step CA, PostgreSQL, TinyPKI (API and web frontend) and Caddy.
 #
 #   echo "TINYPKI_HOSTNAME=pki.example.lan" > .env     # optional, default: tinypki.localhost
+#   echo "TINYPKI_CA_NAME=Example Ltd" >> .env          # optional, default: TinyPKI; can't be changed later
 #   docker compose up -d
 #   docker compose logs bootstrap                       # setup link for the first administrator
 #
@@ -13,13 +14,27 @@ x-tinypki-image: &tinypki-image ghcr.io/icedevml/tinypki:${TINYPKI_VERSION:-late
 
 x-tinypki-env: &tinypki-env
   TINYPKI_SECRET_FILE: /run/secrets/webapp/tinypki_secret
-  TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME:-tinypki.localhost}:${TINYPKI_HTTPS_PORT:-9443}"
-  TINYPKI_CRL_URL: "http://${TINYPKI_HOSTNAME:-tinypki.localhost}:${TINYPKI_HTTP_PORT:-9080}/public/api/crl"
+  TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME:-tinypki.localhost}:${TINYPKI_HTTPS_PORT:-443}"
+  TINYPKI_CRL_URL: "http://${TINYPKI_HOSTNAME:-tinypki.localhost}:${TINYPKI_HTTP_PORT:-80}/public/api/crl"
   TINYPKI_DATABASE_URL: postgresql://tinypki@db:5432/tinypki
   TINYPKI_DATABASE_URL_PASSWORD_FILE: /run/secrets/webapp/db_password
   STEPCA_URL: https://ca:9000
   STEPCA_DATABASE_URL: postgresql://tinypki@db:5432/stepca
   STEPCA_DATABASE_URL_PASSWORD_FILE: /run/secrets/webapp/db_password
+
+x-webapp-options: &webapp-options
+  # where people whose certificate doesn't give access to the panel are sent, e.g. https://intranet.example.com
+  TINYPKI_LANDING_URL: "${TINYPKI_LANDING_URL:-}"
+  # one-time codes by e-mail and SMS; see "Verifying invited people" in docs/setup-guide.md
+  TINYPKI_SMTP_HOST: "${TINYPKI_SMTP_HOST:-}"
+  TINYPKI_SMTP_PORT: "${TINYPKI_SMTP_PORT:-}"
+  TINYPKI_SMTP_SECURITY: "${TINYPKI_SMTP_SECURITY:-}"
+  TINYPKI_SMTP_USERNAME: "${TINYPKI_SMTP_USERNAME:-}"
+  TINYPKI_SMTP_PASSWORD: "${TINYPKI_SMTP_PASSWORD:-}"
+  TINYPKI_SMTP_FROM: "${TINYPKI_SMTP_FROM:-}"
+  TINYPKI_TWILIO_ACCOUNT_SID: "${TINYPKI_TWILIO_ACCOUNT_SID:-}"
+  TINYPKI_TWILIO_AUTH_TOKEN: "${TINYPKI_TWILIO_AUTH_TOKEN:-}"
+  TINYPKI_TWILIO_FROM: "${TINYPKI_TWILIO_FROM:-}"
 
 x-webapp-secrets: &webapp-secrets
   type: volume
@@ -72,10 +87,12 @@ services:
     ports:
       - "127.0.0.1:${STEPCA_PORT:-9000}:9000"
     environment:
+      # only used when the CA is created: its certificates are "<name> Root CA" and "<name> Intermediate CA"
+      STEPCA_INIT_NAME: "${TINYPKI_CA_NAME:-}"
       STEPCA_PASSWORD_FILE: /run/secrets/ca/password
       STEPCA_DB_PASSWORD_FILE: /run/secrets/ca/db_password
       # must equal TINYPKI_CRL_URL: relying parties reject a CRL whose IDP doesn't match the certificate
-      STEPCA_CRL_IDP_URL: "http://${TINYPKI_HOSTNAME:-tinypki.localhost}:${TINYPKI_HTTP_PORT:-9080}/public/api/crl"
+      STEPCA_CRL_IDP_URL: "http://${TINYPKI_HOSTNAME:-tinypki.localhost}:${TINYPKI_HTTP_PORT:-80}/public/api/crl"
     volumes:
       - step:/home/step
       - type: volume
@@ -113,7 +130,7 @@ services:
     image: *tinypki-image
     restart: unless-stopped
     environment:
-      <<: *tinypki-env
+      <<: [*tinypki-env, *webapp-options]
       TINYPKI_CA_BUNDLE_DIR: /run/tinypki/ca
     volumes:
       - *webapp-secrets
@@ -145,16 +162,20 @@ services:
     entrypoint: ["sh", "/usr/local/bin/tinypki-caddy-start"]
     environment:
       TINYPKI_HOSTNAME: ${TINYPKI_HOSTNAME:-tinypki.localhost}
-      TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME:-tinypki.localhost}:${TINYPKI_HTTPS_PORT:-9443}"
+      STEPCA_ACME_DIRECTORY: https://ca:9000/acme/acme/directory
+      # a public CA for Caddy's own certificate: "letsencrypt", or the URL of another ACME directory. Unset: this Step CA
+      TINYPKI_PUBLIC_ACME: "${TINYPKI_PUBLIC_ACME:-}"
+      TINYPKI_PUBLIC_ACME_EMAIL: "${TINYPKI_PUBLIC_ACME_EMAIL:-}"
+      TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME:-tinypki.localhost}:${TINYPKI_HTTPS_PORT:-443}"
     configs:
       - source: caddyfile
         target: /etc/caddy/Caddyfile
       - source: caddy-start
         target: /usr/local/bin/tinypki-caddy-start
     ports:
-      - "${TINYPKI_HTTP_PORT:-9080}:80"
-      - "${TINYPKI_HTTPS_PORT:-9443}:443"
-      - "${TINYPKI_HTTPS_PORT:-9443}:443/udp"
+      - "${TINYPKI_HTTP_PORT:-80}:80"
+      - "${TINYPKI_HTTPS_PORT:-443}:443"
+      - "${TINYPKI_HTTPS_PORT:-443}:443/udp"
     volumes:
       - caddy:/data
       - cabundle:/run/tinypki/ca:ro
@@ -230,14 +251,31 @@ configs:
       RESET ROLE;
 
   caddy-start:
-    # Caddy obtains its certificate with ACME, except for *.localhost: Step CA can't validate these names, so TinyPKI
-    # issues the certificate itself (server.pem holds the chain and the key) and Caddy reloads it when it's renewed
+    # Caddy obtains its certificate with ACME, from Step CA or a public CA (TINYPKI_PUBLIC_ACME), except for
+    # *.localhost: no CA can validate these names, so TinyPKI issues the certificate itself (server.pem holds the
+    # chain and the key) and Caddy reloads it when it's renewed
     content: |
       set -eu
       export PROXY_AUTH_TOKEN="$$(cat /run/secrets/caddy/proxy_auth_token)"
       config="--config /etc/caddy/Caddyfile --adapter caddyfile"
+      nl="
+      "
+      case "$$TINYPKI_PUBLIC_ACME" in
+        "") acme="acme_ca $$STEPCA_ACME_DIRECTORY$${nl}acme_ca_root /run/tinypki/ca/root.pem" ;;
+        letsencrypt) acme="acme_ca https://acme-v02.api.letsencrypt.org/directory" ;;
+        https://*) acme="acme_ca $$TINYPKI_PUBLIC_ACME" ;;
+        *) echo "TINYPKI_PUBLIC_ACME must be letsencrypt or the https:// URL of an ACME directory"; exit 1 ;;
+      esac
+      if [ -n "$$TINYPKI_PUBLIC_ACME" ] && [ -n "$$TINYPKI_PUBLIC_ACME_EMAIL" ]; then
+        acme="$$acme$${nl}email $$TINYPKI_PUBLIC_ACME_EMAIL"
+      fi
+      export CADDY_ACME_OPTIONS="$$acme"
       case "$$TINYPKI_HOSTNAME" in
         localhost|*.localhost)
+          if [ -n "$$TINYPKI_PUBLIC_ACME" ]; then
+            echo "No public CA issues certificates for $$TINYPKI_HOSTNAME. Unset TINYPKI_PUBLIC_ACME or change TINYPKI_HOSTNAME."
+            exit 1
+          fi
           pem=/run/tinypki/ca/server.pem
           export CADDY_TLS_FILES="$$pem $$pem"
           until [ -s "$$pem" ]; do echo "Waiting for TinyPKI to issue the certificate (after bootstrap)"; sleep 2; done
@@ -253,8 +291,7 @@ configs:
   caddyfile:
     content: |
       {
-      	acme_ca https://ca:9000/acme/acme/directory
-      	acme_ca_root /run/tinypki/ca/root.pem
+      	{$$CADDY_ACME_OPTIONS}
       	key_type p384
       }
 

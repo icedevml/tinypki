@@ -33,8 +33,8 @@ class ConfigError(RuntimeError):
 
 
 def get_env_var(key: str, default: Optional[str] = None, *, required: bool = False) -> Optional[str]:
-    """Value of KEY, or the contents of the file named by KEY_FILE."""
-    if key in os.environ:
+    """Value of KEY, or the contents of the file named by KEY_FILE. An empty value is the same as none."""
+    if os.environ.get(key):
         return os.environ[key]
 
     path = os.environ.get(key + "_FILE")
@@ -143,6 +143,16 @@ TINYPKI_MANAGED_PROVISIONER = "tinypki"
 # CRL distribution point in certificates issued through TinyPKI's managed provisioner
 TINYPKI_PUBLIC_URL = (get_env_var("TINYPKI_PUBLIC_URL") or "").rstrip("/") or None
 
+if TINYPKI_PUBLIC_URL and TINYPKI_PUBLIC_URL.startswith("https://"):
+    # as browsers write it; identity providers compare redirect URLs literally
+    TINYPKI_PUBLIC_URL = TINYPKI_PUBLIC_URL.removesuffix(":443")
+
+# Where people are sent whose certificate is valid, but doesn't give access to the panel, e.g. an intranet's home page
+TINYPKI_LANDING_URL = get_env_var("TINYPKI_LANDING_URL")
+
+if TINYPKI_LANDING_URL and not re.match(r"^https?://", TINYPKI_LANDING_URL):
+    raise ConfigError("TINYPKI_LANDING_URL must start with https:// or http://")
+
 # CRL distribution point for certificates issued through TinyPKI's managed provisioner; must equal the Issuing
 # Distribution Point in Step CA's CRL (crl.idpURL). Defaults to TINYPKI_PUBLIC_URL + /public/api/crl
 TINYPKI_CRL_URL = get_env_var("TINYPKI_CRL_URL") or (TINYPKI_PUBLIC_URL + "/public/api/crl" if TINYPKI_PUBLIC_URL else None)
@@ -162,6 +172,36 @@ PUBLIC_PROXY_CACHE_INTERVAL = int(get_env_var("PUBLIC_PROXY_CACHE_INTERVAL", "10
 # How many requests per minute one address may send to the invitation redeeming endpoints (/public/api/redeem/*);
 # 0 disables the limit
 TINYPKI_REDEEM_RATE_LIMIT = int(get_env_var("TINYPKI_REDEEM_RATE_LIMIT", "30"))
+
+# --- one-time codes that verify an e-mail address or a phone number ---
+
+# E-mail: without TINYPKI_SMTP_HOST, addresses can't be verified
+SMTP_HOST = get_env_var("TINYPKI_SMTP_HOST")
+# starttls, tls (from the start of the connection) or none
+SMTP_SECURITY = get_env_var("TINYPKI_SMTP_SECURITY", "starttls").lower()
+SMTP_PORT = int(get_env_var("TINYPKI_SMTP_PORT", {"tls": "465", "none": "25"}.get(SMTP_SECURITY, "587")))
+SMTP_USERNAME = get_env_var("TINYPKI_SMTP_USERNAME")
+SMTP_PASSWORD = get_env_var("TINYPKI_SMTP_PASSWORD")
+# the sender's address, optionally with a name: TinyPKI <pki@example.com>
+SMTP_FROM = get_env_var("TINYPKI_SMTP_FROM")
+
+if SMTP_SECURITY not in ("starttls", "tls", "none"):
+    raise ConfigError("TINYPKI_SMTP_SECURITY must be starttls, tls or none")
+
+if SMTP_HOST and not SMTP_FROM:
+    raise ConfigError("TINYPKI_SMTP_HOST needs TINYPKI_SMTP_FROM, the sender's address")
+
+# SMS through Twilio: without these, phone numbers can't be verified
+TWILIO_ACCOUNT_SID = get_env_var("TINYPKI_TWILIO_ACCOUNT_SID")
+TWILIO_AUTH_TOKEN = get_env_var("TINYPKI_TWILIO_AUTH_TOKEN")
+# a phone number (+48...), a sender name, or the SID of a messaging service (MG...)
+TWILIO_FROM = get_env_var("TINYPKI_TWILIO_FROM")
+# only for tests
+TWILIO_API_URL = get_env_var("TINYPKI_TWILIO_API_URL", "https://api.twilio.com").rstrip("/")
+
+if any((TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM)) \
+        and not all((TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM)):
+    raise ConfigError("SMS need all of TINYPKI_TWILIO_ACCOUNT_SID, TINYPKI_TWILIO_AUTH_TOKEN and TINYPKI_TWILIO_FROM")
 
 # How often (in seconds) the indexer checks Step CA's database for new rows
 TINYPKI_INDEX_INTERVAL = float(get_env_var("TINYPKI_INDEX_INTERVAL", "2"))

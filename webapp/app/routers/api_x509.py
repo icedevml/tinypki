@@ -5,13 +5,15 @@ from enum import Enum
 from typing import Optional, List
 
 from cryptography import x509
-from fastapi import APIRouter, Path, Query, Depends
+from fastapi import APIRouter, Path, Query, Depends, Request
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from ..config import CERTS_PER_PAGE
 from ..dbmodels.index import Revocation, Certificate
 from ..dependencies import get_session, SessionDep
+from ..internal.access import is_operator, operator_access
+from ..internal.admins import is_panel_certificate
 from ..internal.api_examples import (CERT_PEM, EXPIRES_AT, FINGERPRINT, ISSUED_AT, PROVISIONER_ID, REVOKED_AT, SERIAL_NO,
                                      errors)
 from ..internal.exc import NoCertificateToRevoke, RevokeReqStalledError, TinyPKIError, TinyPKIErrorReason
@@ -98,6 +100,7 @@ class CertificateListResponse(BaseModel):
         **errors((422, (TinyPKIErrorReason.INVALID_REQUEST, "cursor: expected an ISO date and time."))),
     }
 )
+@operator_access
 def route_api_list_x509_certificates(
         search: Optional[str] = Query(
             None,
@@ -141,6 +144,7 @@ def route_api_list_x509_certificates(
     summary="Get an indexed X.509 certificate",
     responses=errors((404, TinyPKIErrorReason.OBJECT_NOT_FOUND))
 )
+@operator_access
 def route_api_get_x509_certificate(
         serial_no: str = Path(description="Serial number, decimal", examples=[SERIAL_NO]),
         session: Session = Depends(get_session)
@@ -196,6 +200,7 @@ class RevocationResponseData(BaseModel):
         200: {"description": "Certificate successfully revoked"},
         **errors(
             (400, TinyPKIErrorReason.REVOKE_ALREADY_REVOKED),
+            (403, TinyPKIErrorReason.PANEL_USER_PROTECTED),
             (404, TinyPKIErrorReason.REVOKE_NO_CERT_FOUND),
             (404, TinyPKIErrorReason.NO_DEFAULT_PROVISIONER),
             (500, TinyPKIErrorReason.REVOKE_REQ_STALLED),
@@ -204,15 +209,22 @@ class RevocationResponseData(BaseModel):
         ),
     }
 )
+@operator_access
 async def route_api_x509_revoke(
         data: RevocationRequestData,
+        request: Request,
         session: Session = Depends(get_session)
 ):
     """
     Revoke a certificate by serial number. The request will be forwarded to the Step CA, which will
     mark the certificate as revoked. It will start appearing as revoked in the CRL, starting with the next
-    re-generation.
+    re-generation. Operators can't revoke certificates of panel users.
     """
+    cert = session.get(Certificate, data.serial_no)
+
+    if cert and is_operator(request) and is_panel_certificate(session, cert):
+        raise TinyPKIError(403, TinyPKIErrorReason.PANEL_USER_PROTECTED)
+
     try:
         await common_revoke(session, data.serial_no, RevocationReason[data.reason.value])
     except CertAlreadyRevokedError:

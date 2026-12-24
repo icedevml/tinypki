@@ -2,12 +2,14 @@ import {Button, Result, Spin} from "antd";
 import {lazy, Suspense} from "react";
 import {Link, Navigate, Route, Routes} from "react-router";
 
-import {AdminLayout} from "./components/AdminLayout";
+import {AdminLayout, AdminOnly} from "./components/AdminLayout";
 
+const Accounts = lazy(() => import("./pages/Accounts"));
 const Admins = lazy(() => import("./pages/Admins"));
 const Blueprints = lazy(() => import("./pages/Blueprints"));
 const CertificateDetails = lazy(() => import("./pages/CertificateDetails"));
 const Certificates = lazy(() => import("./pages/Certificates"));
+const IdentityProviders = lazy(() => import("./pages/IdentityProviders"));
 const Invitations = lazy(() => import("./pages/Invitations"));
 const NamePolicy = lazy(() => import("./pages/NamePolicy"));
 const ProvisionerDetails = lazy(() => import("./pages/ProvisionerDetails"));
@@ -31,12 +33,16 @@ export function App() {
                     <Route path="/certificates" element={<Certificates/>}/>
                     <Route path="/certificates/:serialNo" element={<CertificateDetails/>}/>
                     <Route path="/invitations" element={<Invitations/>}/>
-                    <Route path="/blueprints" element={<Blueprints/>}/>
-                    <Route path="/provisioners" element={<Provisioners/>}/>
-                    <Route path="/provisioners/:name" element={<ProvisionerDetails/>}/>
-                    <Route path="/name-policy" element={<NamePolicy/>}/>
-                    <Route path="/step-admins" element={<StepAdmins/>}/>
-                    <Route path="/admins" element={<Admins/>}/>
+                    <Route path="/accounts" element={<Accounts/>}/>
+                    <Route element={<AdminOnly/>}>
+                        <Route path="/blueprints" element={<Blueprints/>}/>
+                        <Route path="/identity-providers" element={<IdentityProviders/>}/>
+                        <Route path="/provisioners" element={<Provisioners/>}/>
+                        <Route path="/provisioners/:name" element={<ProvisionerDetails/>}/>
+                        <Route path="/name-policy" element={<NamePolicy/>}/>
+                        <Route path="/step-admins" element={<StepAdmins/>}/>
+                        <Route path="/admins" element={<Admins/>}/>
+                    </Route>
                     <Route path="*" element={<NotFound/>}/>
                 </Route>
             </Routes>

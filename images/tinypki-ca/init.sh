@@ -38,6 +38,13 @@ if [ ! -f "$CONFIG" ]; then
   log "CA initialized (database: $STEPCA_DB_HOST/$STEPCA_DB_NAME, remote provisioner management enabled)"
 fi
 
+# the name is a part of the CA's certificates, so it can't be changed afterwards
+if [ -n "${STEPCA_INIT_NAME:-}" ] && [ -f "$STEPPATH/certs/root_ca.crt" ]; then
+  name="$(step certificate inspect --format json "$STEPPATH/certs/root_ca.crt" | jq -r '.subject.organization[0] // empty')" || name=""
+  [ -z "$name" ] || [ "$name" = "$STEPCA_INIT_NAME" ] \
+    || log "WARNING: this CA was created with the name '$name'; setting it to '$STEPCA_INIT_NAME' now has no effect"
+fi
+
 if [ -f "$STEPPATH/db/MANIFEST" ]; then
   die "This CA still uses a Badger database in $STEPPATH/db. Migrate it to PostgreSQL first:
     docker compose run --rm ca migrate-badger"
