@@ -10,7 +10,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import NoResultFound
 from sqlmodel import Session, select, and_, or_
 
-from .duration import days_to_go_duration
+from .duration import to_go_duration
 from .exc import RedeemRequestError, TinyPKIError, TinyPKIErrorReason
 from .key_spec import KeySpec
 from .redeem_helpers import hash_redeem_code
@@ -131,7 +131,7 @@ async def do_redeem_code(
             cn=invitation.subject_common_name,
             sans=invitation.subject_alt_names,
             not_before=invitation.blueprint.not_before,
-            not_after=days_to_go_duration(invitation.not_after_days),
+            not_after=to_go_duration(invitation.not_after),
             template_data=dict()
         )
         cert: x509.Certificate = sign_res["cert"]

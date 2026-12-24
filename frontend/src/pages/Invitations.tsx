@@ -1,5 +1,5 @@
 import {DeleteOutlined, PlusOutlined} from "@ant-design/icons";
-import {Alert, App, Button, Card, Flex, Input, Table, type TableColumnsType, Tag, Tooltip, Typography} from "antd";
+import {Alert, App, Button, Card, Flex, Input, Table, type TableColumnsType, Tooltip, Typography} from "antd";
 import {useMemo, useState} from "react";
 import {Link} from "react-router";
 
@@ -8,9 +8,10 @@ import type {Invitation} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
 import {InvitationDrawer} from "../components/InvitationDrawer";
 import {Page, QueryError} from "../components/Page";
-import {Empty, StatusTag, Tags} from "../components/Tags";
+import {AdminTag, Empty, StatusTag, Tags} from "../components/Tags";
 import {TimeText} from "../components/TimeText";
 import {invitationStatus} from "../lib/certificates";
+import {formatDuration} from "../lib/duration";
 
 const STATUSES = ["Created", "Opened", "Issued", "Expired", "Locked", "Failed", "Deleted"];
 
@@ -41,9 +42,7 @@ export default function Invitations() {
             render: (name: string | null, o) => (
                 <Flex gap={6} wrap align="center">
                     {name ?? <Empty/>}
-                    {o.grants_admin && (
-                        <Tooltip title="Grants access to the TinyPKI panel"><Tag color="gold">Admin</Tag></Tooltip>
-                    )}
+                    {o.grants_admin && <AdminTag/>}
                 </Flex>
             ),
         },
@@ -64,7 +63,7 @@ export default function Invitations() {
             sorter: (a, b) => a.expires_at.localeCompare(b.expires_at),
             render: (value: string) => <TimeText value={value}/>,
         },
-        {title: "Cert. validity", dataIndex: "not_after_days", width: 120, render: (days: number) => `${days} days`},
+        {title: "Cert. validity", dataIndex: "not_after", width: 120, render: formatDuration},
         {
             title: "Blueprint",
             dataIndex: "blueprint_name",

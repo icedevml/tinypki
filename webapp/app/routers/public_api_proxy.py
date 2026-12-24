@@ -3,9 +3,13 @@ import io
 from fastapi import APIRouter
 from starlette.responses import StreamingResponse
 
+from ..internal.api_examples import INTERMEDIATE_PEM, ROOT_PEM, errors
 from ..internal.cached_upstream import CachedUpstreamResponse, cached_upstream_request
+from ..internal.exc import TinyPKIErrorReason
 
 router = APIRouter()
+
+_ERRORS = errors((502, (TinyPKIErrorReason.STEPCA_ERROR, "/1.0/crl: unable to reach Step CA (ConnectError).")))
 
 
 def _common_make_response(data: CachedUpstreamResponse):
@@ -27,8 +31,9 @@ def _common_make_response(data: CachedUpstreamResponse):
         200: {
             "description": "DER-encoded Certificate Revocation List (RFC 5280). "
                            "Proxied and cached from the upstream Step CA.",
-            "content": {"application/pkix-crl": {}},
-        }
+            "content": {"application/pkix-crl": {"schema": {"type": "string", "format": "binary"}}},
+        },
+        **_ERRORS,
     }
 )
 async def route_public_api_crl():
@@ -44,8 +49,9 @@ async def route_public_api_crl():
             "description": "PEM-encoded root CA certificate(s). "
                            "May contain multiple certificates if there are multiple roots. "
                            "Proxied and cached from the upstream Step CA.",
-            "content": {"application/x-pem-file": {"example": "-----BEGIN CERTIFICATE-----\nMIIBozCCAUqgA...\n-----END CERTIFICATE-----\n"}},
-        }
+            "content": {"application/x-pem-file": {"example": ROOT_PEM}},
+        },
+        **_ERRORS,
     }
 )
 async def route_public_api_roots():
@@ -61,8 +67,9 @@ async def route_public_api_roots():
             "description": "PEM-encoded intermediate CA certificate(s). "
                            "May contain multiple certificates if there are multiple intermediates. "
                            "Proxied and cached from the upstream Step CA.",
-            "content": {"application/x-pem-file": {"example": "-----BEGIN CERTIFICATE-----\nMIIBozCCAUqgA...\n-----END CERTIFICATE-----\n"}},
-        }
+            "content": {"application/x-pem-file": {"example": INTERMEDIATE_PEM}},
+        },
+        **_ERRORS,
     }
 )
 async def route_public_api_intermediates():

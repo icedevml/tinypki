@@ -6,6 +6,7 @@ import type {RedeemInit} from "../api/types";
 import {Brand} from "../components/Brand";
 import {Tags} from "../components/Tags";
 import {ThemeSwitch} from "../components/ThemeSwitch";
+import {formatDuration} from "../lib/duration";
 import {downloadBundle, initRedeem, type IssuedBundle, normalizeRedeemCode, redeem} from "../lib/redeem";
 
 type Stage =
@@ -51,7 +52,7 @@ function CodeStep({onDone}: { onDone: (init: RedeemInit) => void }) {
 function RequestStep({init, onDone}: { init: RedeemInit; onDone: (bundle: IssuedBundle) => void }) {
     const [error, setError] = useState<Error | null>(null);
     const [busy, setBusy] = useState(false);
-    const {cn, sans, not_after_days, keygen_flow} = init.requirements;
+    const {cn, sans, not_after, keygen_flow} = init.requirements;
 
     const submit = async () => {
         setBusy(true);
@@ -70,7 +71,7 @@ function RequestStep({init, onDone}: { init: RedeemInit; onDone: (bundle: Issued
             <Descriptions column={1} bordered size="small" items={[
                 ...(cn ? [{key: "cn", label: "Name", children: cn}] : []),
                 {key: "sans", label: "Alternative names", children: <Tags values={sans}/>},
-                {key: "validity", label: "Validity", children: `${not_after_days} days`},
+                {key: "validity", label: "Validity", children: formatDuration(not_after)},
             ]}/>
             <Typography.Text>
                 {keygen_flow === "CLIENT_SIDE"

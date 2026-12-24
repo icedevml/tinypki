@@ -2,8 +2,8 @@ import {keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClien
 
 import {request} from "./client";
 import type {
-    Admin, Blueprint, BlueprintSettings, Certificate, CertificateList, CreatedInvitation, CRLStatus, IndexStatus, Invitation,
-    InvitationCreate, Me, NamePolicy, NamePolicyResponse, Provisioner, ProvisionerCreate, ProvisionerUpdate,
+    Admin, Blueprint, BlueprintSettings, CertificateDetails, CertificateList, CreatedInvitation, CRLStatus, IndexStatus,
+    Invitation, InvitationCreate, Me, NamePolicy, NamePolicyResponse, Provisioner, ProvisionerCreate, ProvisionerUpdate,
     StepAdmin, StepAdminType, StepCAStatus, StepProvisioner, StepProvisionerDetails, SuperAdminLogin, WebhookSettings,
 } from "./types";
 
@@ -45,7 +45,7 @@ export function useCertificates(params: { search: string; page: number; cursor: 
 
 export const useCertificate = (serialNo: string) => useQuery({
     queryKey: ["certificate", serialNo],
-    queryFn: () => request<Certificate>("GET", `/api/x509/certs/${enc(serialNo)}`),
+    queryFn: () => request<CertificateDetails>("GET", `/api/x509/certs/${enc(serialNo)}`),
 });
 
 export const useInvitations = () => useInfiniteQuery({

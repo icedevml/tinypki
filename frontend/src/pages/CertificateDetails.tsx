@@ -1,10 +1,10 @@
 import {ArrowLeftOutlined, CopyOutlined, DownloadOutlined, StopOutlined} from "@ant-design/icons";
-import {Alert, App, Button, Card, Descriptions, Flex, Form, Select, Skeleton, Typography} from "antd";
+import {Alert, App, Button, Card, Descriptions, Flex, Form, Select, Skeleton, Tag, Typography} from "antd";
 import {type ReactNode, useState} from "react";
 import {Link, useParams} from "react-router";
 
 import {useCertificate, useRevokeCertificate} from "../api/queries";
-import type {Certificate} from "../api/types";
+import type {Certificate, CertificateContents, CertificateDetails as Details} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
 import {Page, QueryError} from "../components/Page";
 import {Empty, StatusTag, Tags} from "../components/Tags";
@@ -62,7 +62,59 @@ function RevokeModal({cert, open, onClose}: { cert: Certificate; open: boolean; 
     );
 }
 
-function Details({cert}: { cert: Certificate }) {
+/** Long values as openssl shows them, in short lines, but without line breaks when copied. */
+const Hex = ({children}: { children: string }) => (
+    <Typography.Text className="mono hex" copyable>{children}</Typography.Text>
+);
+
+const HEX = /^[0-9A-F]{2}(:[0-9A-F]{2})+$/;
+
+const nameWithOid = (name: string, oid: string) => (
+    <>{name}{name !== oid && <Typography.Text type="secondary"> ({oid})</Typography.Text>}</>
+);
+
+function Contents({contents}: { contents: CertificateContents }) {
+    const {public_key: key, signature_algorithm: algorithm} = contents;
+
+    return (
+        <>
+            <Descriptions {...DESCRIPTIONS_PROPS} title="Public key" items={[
+                {key: "alg", label: "Algorithm", children: nameWithOid(key.algorithm, key.oid)},
+                ...(key.size ? [{key: "size", label: "Size", children: `${key.size} bits`}] : []),
+                ...key.parameters.map(({name, value}) => (
+                    {key: name, label: name, children: HEX.test(value) ? <Hex>{value}</Hex> : <Mono>{value}</Mono>}
+                )),
+            ]}/>
+            <Descriptions {...DESCRIPTIONS_PROPS} title="Extensions" items={contents.extensions.length
+                ? contents.extensions.map((o, i) => ({
+                    key: i,
+                    label: (
+                        <Flex vertical gap={4} align="flex-start">
+                            {o.name}
+                            {o.name !== o.oid && <Typography.Text type="secondary" className="mono">{o.oid}</Typography.Text>}
+                            {o.critical && <Tag color="warning">Critical</Tag>}
+                        </Flex>
+                    ),
+                    children: o.value.length
+                        ? <Flex vertical>{o.value.map((line, n) => (
+                            HEX.test(line) ? <Hex key={n}>{line}</Hex> : <Mono key={n}>{line}</Mono>
+                        ))}</Flex>
+                        : <Empty/>,
+                }))
+                : [{key: "none", label: "None", children: <Empty/>}]}/>
+            <Descriptions {...DESCRIPTIONS_PROPS} title="Signature" items={[
+                {key: "alg", label: "Algorithm", children: nameWithOid(algorithm.name, algorithm.oid)},
+                ...algorithm.parameters.map((line) => {
+                    const [label, value] = line.split(": ", 2);
+                    return {key: label, label, children: <Mono>{value}</Mono>};
+                }),
+                {key: "value", label: "Value", children: <Hex>{contents.signature}</Hex>},
+            ]}/>
+        </>
+    );
+}
+
+function Sections({cert}: { cert: Details }) {
     const {message} = App.useApp();
     const {revocation} = cert;
 
@@ -78,22 +130,29 @@ function Details({cert}: { cert: Certificate }) {
                        description={`Reason: ${revocation.reason || "not given"} (${revocation.reason_code})`}/>
             )}
             <Card title="Certificate">
-                <Descriptions {...DESCRIPTIONS_PROPS} items={[
-                    {key: "status", label: "Status", children: <StatusTag status={certificateStatus(cert)}/>},
-                    {key: "subject", label: "Subject", children: cert.subject_name ? <Mono>{cert.subject_name}</Mono> : <Empty/>},
-                    {key: "sans", label: "Alternative names", children: <Tags values={cert.subject_alt_names}/>},
-                    {key: "issuer", label: "Issuer", children: <Mono>{cert.issuer_name}</Mono>},
-                    {key: "from", label: "Valid from", children: <TimeText value={cert.time_not_before} seconds/>},
-                    {key: "until", label: "Valid until", children: <TimeText value={cert.time_not_after} seconds/>},
-                    {key: "ku", label: "Key usage", children: <Tags values={cert.key_usage}/>},
-                    {key: "eku", label: "Extended key usage", children: <Tags values={cert.ext_key_usage}/>},
-                    {key: "provisioner", label: "Provisioner", children: cert.provisioner_name ?? <Empty/>},
-                    {key: "serial", label: "Serial number", children: <Mono copyable>{cert.serial_no}</Mono>},
-                    {
-                        key: "fingerprint", label: "SHA-256 fingerprint",
-                        children: <Mono copyable>{cert.fingerprint_sha256}</Mono>,
-                    },
-                ]}/>
+                <Flex vertical gap={24}>
+                    <Descriptions {...DESCRIPTIONS_PROPS} items={[
+                        {key: "status", label: "Status", children: <StatusTag status={certificateStatus(cert)}/>},
+                        {key: "subject", label: "Subject", children: cert.subject_name ? <Mono>{cert.subject_name}</Mono> : <Empty/>},
+                        {key: "sans", label: "Alternative names", children: <Tags values={cert.subject_alt_names}/>},
+                        {key: "issuer", label: "Issuer", children: <Mono>{cert.issuer_name}</Mono>},
+                        {key: "from", label: "Valid from", children: <TimeText value={cert.time_not_before} seconds/>},
+                        {key: "until", label: "Valid until", children: <TimeText value={cert.time_not_after} seconds/>},
+                        {key: "provisioner", label: "Provisioner", children: cert.provisioner_name ?? <Empty/>},
+                        ...(cert.details ? [{key: "version", label: "Version", children: cert.details.version}] : []),
+                        {key: "serial", label: "Serial number", children: <Mono copyable>{cert.serial_no}</Mono>},
+                        ...(cert.details ? [{
+                            key: "serial_hex", label: "Serial number (hex)", children: <Mono copyable>{cert.details.serial_hex}</Mono>,
+                        }] : []),
+                        {
+                            key: "fingerprint", label: "SHA-256 fingerprint",
+                            children: <Mono copyable>{cert.fingerprint_sha256}</Mono>,
+                        },
+                    ]}/>
+                    {cert.details
+                        ? <Contents contents={cert.details}/>
+                        : <Alert type="warning" showIcon title="TinyPKI can't read the rest of this certificate"/>}
+                </Flex>
             </Card>
             {revocation && (
                 <Card title="Revocation">
@@ -145,7 +204,7 @@ export default function CertificateDetails() {
                 )}
             >
                 <QueryError error={error} onRetry={() => void refetch()}/>
-                {cert ? <Details cert={cert}/> : !error && <Skeleton active/>}
+                {cert ? <Sections cert={cert}/> : !error && <Skeleton active/>}
                 {cert && <RevokeModal cert={cert} open={revoking} onClose={() => setRevoking(false)}/>}
             </Page>
         </Flex>

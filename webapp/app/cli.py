@@ -162,6 +162,7 @@ def cmd_bootstrap(args) -> int:
         admin_provisioner=args.admin_provisioner if not args.provisioner else None,
         admin_subject=args.admin_subject,
         admin_password=_read_secret(args.admin_password_file),
+        rotate_admin_key=args.rotate_admin_key,
         provisioner=args.provisioner,
         provisioner_password=_read_secret(args.provisioner_password_file),
         max_duration=args.max_duration,
@@ -198,6 +199,10 @@ def main(argv=None) -> int:
                    help="Subject of that super admin (default: step)")
     p.add_argument("--admin-password-file", default=os.environ.get("TINYPKI_BOOTSTRAP_PASSWORD_FILE"),
                    help="File with the super admin provisioner's password; used once, never stored")
+    p.add_argument("--rotate-admin-key", action="store_true",
+                   default=os.environ.get("TINYPKI_BOOTSTRAP_ROTATE_ADMIN_KEY", "").lower() in ("1", "true", "yes"),
+                   help="On the first run, replace the P-256 key of that provisioner with a P-384 one, encrypted with "
+                        "the same password; for a new Step CA whose provisioner nobody uses yet")
     p.add_argument("--provisioner", help="Use this existing JWK provisioner instead (manual mode)")
     p.add_argument("--provisioner-password-file", help="File with that provisioner's password")
     p.add_argument("--max-duration", default="17760h",

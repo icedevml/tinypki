@@ -84,11 +84,14 @@ class TinyBlueprint(SQLModel, table=True):
     name: str = Field(primary_key=True)
     provisioner_name: str = Field(index=True, foreign_key="tinyjwkprovisioner.name")
     not_before: str = Field()
-    not_after_days: int = Field()
-    invitation_validity_days: int = Field()
+    # durations as in internal/duration.py, e.g. 365d
+    not_after: str = Field()
+    invitation_validity: str = Field()
     key_algorithm: str = Field()
     keygen_flow: KeygenFlow = Field()
     subject_mode: SubjectMode = Field()
+    # its invitations are for administrators of the panel
+    grants_admin: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})
 
     jwk_provisioner: Optional["TinyJWKProvisioner"] = Relationship()
 
@@ -103,13 +106,14 @@ class TinyInvitation(SQLModel, table=True):
     subject_common_name: Optional[str] = Field(index=True, nullable=True)
     subject_alt_names: List[str] = Field(sa_column=Column(ARRAY(String), index=True), default_factory=lambda: [])
     template_data: dict = Field(default_factory=dict, sa_column=Column(JSON))
-    not_after_days: int = Field()
+    not_after: str = Field()
 
     status: InvitationStatus = Field()
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     expires_at: datetime = Field()
 
-    # the invitation's identity (CN, or else the first SAN) becomes a panel administrator
+    # the invitation's identity (CN, or else the first SAN) became a panel administrator; what the blueprint said when
+    # the invitation was created
     grants_admin: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})
 
     serial_no: Optional[str] = Field(unique=True, nullable=True, default=None)

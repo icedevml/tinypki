@@ -27,7 +27,7 @@ class TinyPKIErrorReason(Enum):
     RATE_LIMITED = "Too many requests. Try again in a minute."
     INVALID_REQUEST = "The request is invalid."
     ADMIN_NAME_HAS_CERTIFICATES = "Valid certificates with this name exist already and would become administrator certificates. Revoke them first."
-    PROVISIONER_WITHOUT_SIGN_IN = "Certificates of the blueprint's provisioner can't sign in to TinyPKI, so it can't be used for an administrator invitation. Choose another blueprint, or allow signing in with the provisioner first."
+    PROVISIONER_WITHOUT_SIGN_IN = "Certificates of the blueprint's provisioner can't sign in to TinyPKI, so it can't be used for administrators. Choose another provisioner, or allow signing in with this one first."
     LAST_SIGN_IN_PROVISIONER = "Nobody could sign in to TinyPKI any more: all valid administrator certificates were issued through this provisioner."
     STEP_ADMIN_NAME_HAS_CERTIFICATES = "Certificates with this name were issued through this provisioner already, and whoever has them would become the administrator. Revoking them doesn't help, because Step CA doesn't check it for administrators. Use another name or provisioner, or wait until they expire."
     INDEX_STALE = "Signing in is disabled, because TinyPKI's index of Step CA's database is not up to date and recent revocations may be missing. Try again in a moment; if it persists, check TinyPKI's logs and its connection to Step CA's database."
@@ -36,7 +36,7 @@ class TinyPKIErrorReason(Enum):
     CROSS_SITE_REQUEST = "The request was refused because it comes from another website."
     LAST_ADMIN = "The last administrator can't be removed."
     NAME_RESERVED = "The requested name is reserved (an administrator of Step CA or TinyPKI's own identity)."
-    NAME_IS_ADMIN = "The requested name belongs to a TinyPKI administrator. Create an administrator invitation instead."
+    NAME_IS_ADMIN = "The requested name belongs to a TinyPKI administrator. Use a blueprint for administrators instead."
     ADMIN_INVITATION_WITHOUT_IDENTITY = "An administrator invitation needs a Common Name, DNS or e-mail SAN to use as the administrator's identity."
     STEPCA_ERROR = "Step CA refused the request."
     STEPCA_NOT_MANAGED = "TinyPKI doesn't manage this Step CA. Enable remote provisioner management and run TinyPKI's bootstrap in the managed mode."
@@ -45,7 +45,7 @@ class TinyPKIErrorReason(Enum):
     PROVISIONER_CHANGED = "The provisioner has been changed in the meantime. Reload it and try again."
     PROVISIONER_IN_USE = "TinyPKI or a Step CA administrator depends on this provisioner."
     UNSUPPORTED_PROVISIONER = "Only JWK and ACME provisioners can be managed in TinyPKI."
-    UNSUPPORTED_PROVISIONER_KEY = "TinyPKI can only use JWK provisioners with an EC key on the curve P-256 or P-384."
+    UNSUPPORTED_PROVISIONER_KEY = "TinyPKI can only use JWK provisioners with an EC key (P-256, P-384 or P-521), an RSA key of at least 2048 bits or an Ed25519 key."
     UNACCEPTABLE_CERT_DURATION = "The specified certificate validity duration is unacceptable by the selected JWK provisioner's policy."
 
 

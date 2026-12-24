@@ -30,7 +30,7 @@ logger = structlog.stdlib.get_logger(LOG_NAME)
 
 # certificate chain and private key in one file, so that they are always replaced together
 FILE_NAME = "server.pem"
-KEY_ALGORITHM = "ECDSA/P-256/SHA-256"
+KEY_ALGORITHM = "ECDSA/P-384/SHA-384"
 VALIDITY = timedelta(days=90)
 CHECK_SECONDS = 3600
 RETRY_SECONDS = 5

@@ -95,6 +95,8 @@ services:
     environment:
       <<: *tinypki-env
       TINYPKI_BOOTSTRAP_PASSWORD_FILE: /run/secrets/bootstrap/stepca_password
+      # Step CA creates its first provisioner with a P-256 key; the first bootstrap replaces it with a P-384 one
+      TINYPKI_BOOTSTRAP_ROTATE_ADMIN_KEY: "true"
     volumes:
       - *webapp-secrets
       - type: volume
@@ -253,6 +255,7 @@ configs:
       {
       	acme_ca https://ca:9000/acme/acme/directory
       	acme_ca_root /run/tinypki/ca/root.pem
+      	key_type p384
       }
 
       # CRL over plain HTTP (its URL is in every certificate), everything else goes to HTTPS

@@ -10,9 +10,10 @@ from ..dbmodels.tinypki import TinyInvitation, TinyBlueprint, InvitationStatus
 from ..internal.admins import admin_certificates, invitation_identities, find_admin, add_admin, forget_unused_admin, \
     list_serials, sign_in_provisioners
 from ..internal.reserved_names import is_reserved
-from ..internal.duration import parse_go_duration
+from ..internal.duration import parse_duration
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.san_utils import canonical_san
+from ..internal.step_ca_config import X509_DEFAULTS
 from ..internal.redeem_helpers import make_redeem_code, hash_redeem_code
 from ..internal.util import make_submit_nonce
 from ..stepapi.provisioner import get_provisioner_record
@@ -44,19 +45,20 @@ async def check_invitation_names(session: Session, cn: Optional[str], sans: list
 async def create_invitation(
         session: Session,
         blueprint: TinyBlueprint,
-        not_after_days: int,
+        not_after: str,
         cn: Optional[str],
         sans: list[str],
         *,
-        grants_admin: bool = False,
         created_by: Optional[str] = None,
-        invitation_validity_days: Optional[int] = None,
+        invitation_validity: Optional[str] = None,
 ) -> tuple[TinyInvitation, str]:
     """
-    Returns (invitation_obj, plaintext_redeem_code). With grants_admin=True the invitation's identity (its CN,
-    or else the first DNS/e-mail SAN) is registered as a panel administrator. The blueprint's invitation validity
-    is used unless invitation_validity_days is given.
+    Returns (invitation_obj, plaintext_redeem_code). If the blueprint grants access to the panel, the
+    invitation's identity (its CN, or else the first DNS/e-mail SAN) is registered as a panel administrator.
+    The blueprint's invitation validity is used unless invitation_validity is given.
     """
+    grants_admin = blueprint.grants_admin
+
     if cn and len(cn) > MAX_COMMON_NAME:
         raise TinyPKIError(400, TinyPKIErrorReason.INVALID_REQUEST,
                            f"The Common Name can't be longer than {MAX_COMMON_NAME} characters.")
@@ -86,16 +88,19 @@ async def create_invitation(
     redeem_code_hash = hash_redeem_code(redeem_code)
 
     expires_at = datetime.datetime.now(datetime.timezone.utc) \
-                 + datetime.timedelta(days=invitation_validity_days or blueprint.invitation_validity_days)
+                 + datetime.timedelta(seconds=parse_duration(invitation_validity or blueprint.invitation_validity))
 
     provisioner = await get_provisioner_record(blueprint.provisioner_name)
     if not provisioner:
         raise TinyPKIError(404, TinyPKIErrorReason.NO_SUCH_JWK_PROVISIONER)
 
-    max_cert_duration_s = parse_go_duration(
-        provisioner.get("claims", {}).get("maxTLSCertDuration", "24h"))
-    if max_cert_duration_s < not_after_days * 24 * 60 * 60:
-        raise TinyPKIError(400, TinyPKIErrorReason.UNACCEPTABLE_CERT_DURATION)
+    claims = provisioner.get("claims") or {}
+    shortest = claims.get("minTLSCertDuration") or X509_DEFAULTS["min"]
+    longest = claims.get("maxTLSCertDuration") or X509_DEFAULTS["max"]
+
+    if not parse_duration(shortest) <= parse_duration(not_after) <= parse_duration(longest):
+        raise TinyPKIError(400, TinyPKIErrorReason.UNACCEPTABLE_CERT_DURATION,
+                           f"{TinyPKIErrorReason.UNACCEPTABLE_CERT_DURATION.value} It allows {shortest} to {longest}.")
 
     obj = TinyInvitation(
         blueprint_name=blueprint.name,
@@ -103,7 +108,7 @@ async def create_invitation(
         redeem_code_hash=redeem_code_hash,
         subject_common_name=cn,
         subject_alt_names=sans,
-        not_after_days=not_after_days,
+        not_after=not_after,
         expires_at=expires_at,
         status=InvitationStatus.CREATED,
         serial_no=None,

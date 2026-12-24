@@ -1,6 +1,6 @@
 import {DeleteOutlined, EditOutlined, PlusOutlined} from "@ant-design/icons";
 import {
-    Alert, App, Button, Card, Drawer, Flex, Form, Input, InputNumber, Radio, Select, Space, Table, type TableColumnsType,
+    Alert, App, Button, Card, Checkbox, Drawer, Flex, Form, Input, Radio, Select, Space, Table, type TableColumnsType,
     Tag, Tooltip, Typography,
 } from "antd";
 import {useState} from "react";
@@ -9,7 +9,10 @@ import {Link} from "react-router";
 import {useBlueprints, useDeleteBlueprint, useKeyAlgorithms, useProvisioners, useSaveBlueprint} from "../api/queries";
 import type {Blueprint, SubjectMode} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
+import {DurationInput} from "../components/DurationInput";
 import {Page, QueryError} from "../components/Page";
+import {AdminTag} from "../components/Tags";
+import {formatDuration} from "../lib/duration";
 
 const SUBJECT_MODES: Record<SubjectMode, { label: string; description: string }> = {
     SIMPLE_EMAIL: {label: "E-mail", description: "Every certificate contains a single e-mail address"},
@@ -20,11 +23,12 @@ const SUBJECT_MODES: Record<SubjectMode, { label: string; description: string }>
 const GO_DURATION = /^[+-]?((\d+\.?\d*|\d*\.\d+)(ns|us|µs|ms|s|m|h))+$|^[+-]?0$/;
 
 const NEW_BLUEPRINT = {
-    invitation_validity_days: 7,
+    invitation_validity: "7d",
     not_before: "-1m",
-    not_after_days: 730,
+    not_after: "2y",
     keygen_flow: "CLIENT_SIDE",
     subject_mode: "SIMPLE_EMAIL",
+    grants_admin: false,
 } as const;
 
 function BlueprintForm({blueprint, onSaved}: { blueprint: Blueprint | null; onSaved: () => void }) {
@@ -59,6 +63,19 @@ function BlueprintForm({blueprint, onSaved}: { blueprint: Blueprint | null; onSa
             <Form.Item name="provisioner_name" label="Provisioner" rules={[{required: true}]}>
                 <Select options={provisioners.map(({name}) => ({value: name, label: name}))}/>
             </Form.Item>
+            <Form.Item name="grants_admin" valuePropName="checked" dependencies={["provisioner_name"]}
+                       extra="Whoever is invited with this blueprint becomes a TinyPKI administrator: the common name, or else the first DNS or e-mail name, is their identity. Applies to new invitations."
+                       rules={[({getFieldValue}) => ({
+                           validator: async (_, checked: boolean) => {
+                               const provisioner = provisioners.find((o) => o.name === getFieldValue("provisioner_name"));
+
+                               if (checked && provisioner && !provisioner.allows_sign_in) {
+                                   throw new Error("Certificates of this provisioner can't sign in to TinyPKI. Choose another one, or allow it on the provisioner's page.");
+                               }
+                           },
+                       })]}>
+                <Checkbox>For administrators of this panel</Checkbox>
+            </Form.Item>
             <Form.Item name="subject_mode" label="Subject" rules={[{required: true}]}>
                 <Radio.Group>
                     <Space orientation="vertical">
@@ -81,13 +98,13 @@ function BlueprintForm({blueprint, onSaved}: { blueprint: Blueprint | null; onSa
                     </Space>
                 </Radio.Group>
             </Form.Item>
-            <Form.Item name="invitation_validity_days" label="Invitation validity" rules={[{required: true}]}
+            <Form.Item name="invitation_validity" label="Invitation validity" rules={[{required: true}]}
                        extra="How long an invitation can be redeemed.">
-                <InputNumber min={1} precision={0} suffix="days" style={{width: 160}}/>
+                <DurationInput/>
             </Form.Item>
-            <Form.Item name="not_after_days" label="Default certificate validity" rules={[{required: true}]}
+            <Form.Item name="not_after" label="Default certificate validity" rules={[{required: true}]}
                        extra="Counted from the moment the user redeems the invitation.">
-                <InputNumber min={1} precision={0} suffix="days" style={{width: 160}}/>
+                <DurationInput/>
             </Form.Item>
             <Form.Item name="not_before" label="Certificate backdating"
                        rules={[{required: true}, {pattern: GO_DURATION, message: "Enter a duration, e.g. -1m or -1h30m"}]}
@@ -114,7 +131,10 @@ export default function Blueprints() {
     const close = () => setEditing((state) => ({...state, open: false}));
 
     const columns: TableColumnsType<Blueprint> = [
-        {title: "Name", dataIndex: "name", sorter: (a, b) => a.name.localeCompare(b.name)},
+        {
+            title: "Name", dataIndex: "name", sorter: (a, b) => a.name.localeCompare(b.name),
+            render: (name: string, o) => <Flex gap={6} wrap align="center">{name}{o.grants_admin && <AdminTag/>}</Flex>,
+        },
         {title: "Provisioner", dataIndex: "provisioner_name"},
         {title: "Subject", dataIndex: "subject_mode", render: (mode: SubjectMode) => SUBJECT_MODES[mode].label},
         {title: "Key algorithm", dataIndex: "key_algorithm"},
@@ -122,7 +142,7 @@ export default function Blueprints() {
             title: "Private key", dataIndex: "keygen_flow",
             render: (flow: string) => flow === "CLIENT_SIDE" ? <Tag>In browser</Tag> : <Tag color="warning">On server</Tag>,
         },
-        {title: "Cert. validity", dataIndex: "not_after_days", render: (days: number) => `${days} days`},
+        {title: "Cert. validity", dataIndex: "not_after", render: formatDuration},
         {
             key: "actions", width: 100, fixed: "right",
             render: (_, o) => (
@@ -143,7 +163,7 @@ export default function Blueprints() {
     return (
         <Page
             title="Blueprints"
-            description="A blueprint defines what certificates created from an invitation look like: their key, subject and validity."
+            description="A blueprint defines what certificates created from an invitation look like: their key, subject and validity, and whether they give access to this panel."
             actions={
                 <Button type="primary" icon={<PlusOutlined/>} disabled={!provisioners?.length}
                         onClick={() => setEditing({open: true, blueprint: null})}>

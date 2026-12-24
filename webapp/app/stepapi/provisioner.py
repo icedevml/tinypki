@@ -10,7 +10,7 @@ from jwcrypto.jwk import JWK
 from .ca_fingerprint import get_step_ca_verify
 from .token import signing_algorithm
 from ..config import STEPCA_URL, PUBLIC_PROXY_CACHE_INTERVAL
-from ..internal.duration import parse_go_duration
+from ..internal.duration import parse_duration
 from ..internal.exc import ProvisionerNotFound
 from ..internal.util import cached_for
 from ..middleware import app_logger
@@ -95,5 +95,5 @@ async def get_provisioner_max_days(provisioner_name: str) -> int:
         raise ValueError("Provisioner not found.")
 
     max_duration_str = provisioner.get("claims", {}).get("maxTLSCertDuration", "24h")
-    max_duration_f = parse_go_duration(max_duration_str)
+    max_duration_f = parse_duration(max_duration_str)
     return int(max_duration_f) // (60 * 60 * 24)

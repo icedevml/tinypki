@@ -14,9 +14,11 @@ from ..config import TINYPKI_REDEEM_RATE_LIMIT
 from ..dbmodels.tinypki import TinyInvitation, KeygenFlow, InvitationStatus
 from ..dependencies import get_session
 from ..indexer import indexer
+from ..internal.api_examples import (CERT_PEM, CSR_PEM, INTERMEDIATE_PEM, PKCS12, REDEEM_CODE, REDEEM_TOKEN,
+                                     detail_errors, errors)
 from ..internal.atrest_key import create_atrest_jwk
-from ..internal.duration import days_to_go_duration
-from ..internal.exc import RedeemRequestError
+from ..internal.duration import to_go_duration
+from ..internal.exc import RedeemRequestError, TinyPKIErrorReason
 from ..internal.invitation_logic import check_invitation_names
 from ..internal.key_spec import KeySpec
 from ..internal.rate_limit import RateLimit
@@ -27,57 +29,63 @@ from ..middleware import app_logger
 from ..stepapi.sign import sign_cert, CSR
 
 # every step of redeeming; the codes are too long to guess, the limit keeps the load of trying down
-router = APIRouter(dependencies=[Depends(RateLimit(TINYPKI_REDEEM_RATE_LIMIT))])
+router = APIRouter(dependencies=[Depends(RateLimit(TINYPKI_REDEEM_RATE_LIMIT))],
+                   responses=errors((403, TinyPKIErrorReason.REDEEM_CODE_EXPIRED), (429, TinyPKIErrorReason.RATE_LIMITED)))
+
+
+def _errors(message: str) -> dict:
+    return errors((400, (TinyPKIErrorReason.INVALID_REQUEST, message)), (500, TinyPKIErrorReason.CERT_ISSUANCE_ERROR)) \
+        | detail_errors((401, "Invalid token."))
 
 
 class RedeemInitRequestData(BaseModel):
     redeem_code: str = Field(
         # anything else can't be a code: refused before it's looked up
         pattern=r"^[A-Z0-9]{4}(-[A-Z0-9]{4}){4}$",
-        examples=["WXFB-ADTM-E8LE-F3EE-Z73R"],
+        examples=[REDEEM_CODE],
         description="Invitation code as received from the system operator."
     )
 
 
 class RedeemInitRequirements(BaseModel):
     keygen_flow: str = Field(examples=["CLIENT_SIDE", "SERVER_SIDE"])
-    key_algorithm: str = Field(examples=["ECDSA/P-256/SHA-256"])
+    key_algorithm: str = Field(examples=["ECDSA/P-384/SHA-384"])
     key_spec: dict = Field(examples=[{
         "algorithm": "ECDSA",
-        "curve": "P-256",
-        "hash_algorithm": "SHA-256"
+        "curve": "P-384",
+        "hash_algorithm": "SHA-384"
     }])
-    cn: Optional[str] = Field(examples=["janusz@example.com"])
+    cn: Optional[str] = Field(examples=[None], description="Common Name the CSR has to contain; null: an empty subject")
     sans: list[str] = Field(examples=[["email:janusz@example.com"]])
-    not_after_days: int = Field(examples=[730], description="How many days the certificate will be valid")
+    not_after: str = Field(examples=["1y"], description="How long the certificate will be valid, e.g. 12h, 90d or 1y")
 
 
 class RedeemInitResponseData(BaseModel):
     requirements: RedeemInitRequirements = Field()
     pkcs12_password: Optional[str] = Field(
         default=None,
-        examples=[None, "wy3xcz97pdvp"]
+        examples=[None, "wy3xcz97pdvp4k7m"],
+        description="For SERVER_SIDE: what the PKCS#12 file will be encrypted with"
     )
     token: str = Field(
-        examples=["eyJhbGciOiJBMjU2R0NNS1ciLCJlb..."]
+        examples=[REDEEM_TOKEN]
     )
 
 
 class RedeemWithCSRRequestData(BaseModel):
     token: str = Field(
-        examples=["eyJhbGciOiJBMjU2R0NNS1ciLCJlb..."],
+        examples=[REDEEM_TOKEN],
         description="Token received from the /public/api/redeem/init endpoint."
     )
     csr: str = Field(
-        examples=[
-            "-----BEGIN CERTIFICATE REQUEST-----\nMIIBGTCBwAIBADAWMRQwEgYDVQQDEwtleGFtcGxlLmNvbTBZMBMGByqGSM49AgEG\nCCqGSM49AwEHA0IABJba9F4FeJJE78mwwy3BfKCFZ4t7vaHgwnBP855qrsLL9Dh1\nAaMb/6WjGeDCKyEHY3cE205xIwF4LqB8VTFcl1OgSDBGBgkqhkiG9w0BCQ4xOTA3\nMAsGA1UdDwQEAwIFoDAoBgNVHREEITAfgRB0ZXN0QGV4YW1wbGUuY29tggtleGFt\ncGxlLmNvbTAKBggqhkjOPQQDAgNIADBFAiBbRgdMbyrSP3a2x2rvLgZR6W8Vg8k5\nakcLh+bM6QESwAIhANZd7ROg81pkaUQWjeRgsmLHpo53PHe+flDIp+ir5D1t\n-----END CERTIFICATE REQUEST-----"],
+        examples=[CSR_PEM],
         description="PKCS#10 Certificate Signing Request (CSR) conformant with the requirements specified by the server."
     )
 
 
 class RedeemServerSideRequestData(BaseModel):
     token: str = Field(
-        examples=["eyJhbGciOiJBMjU2R0NNS1ciLCJlb..."],
+        examples=[REDEEM_TOKEN],
         description="Token received from the /public/api/redeem/init endpoint."
     )
 
@@ -103,7 +111,7 @@ async def route_public_api_redeem_init(
             "key_spec": KeySpec.from_string(invitation.blueprint.key_algorithm).to_dict(),
             "cn": invitation.subject_common_name,
             "sans": invitation.subject_alt_names,
-            "not_after_days": invitation.not_after_days,
+            "not_after": invitation.not_after,
         }
     }
 
@@ -128,7 +136,7 @@ async def route_public_api_redeem_init(
 
 
 class RedeemClientSideResponseData(BaseModel):
-    certChain: str = Field(description="Certificate chain (PEM-formatted string)")
+    certChain: str = Field(examples=[CERT_PEM + INTERMEDIATE_PEM], description="Certificate chain (PEM-formatted string)")
 
 
 @router.post(
@@ -136,7 +144,8 @@ class RedeemClientSideResponseData(BaseModel):
     response_model=RedeemClientSideResponseData,
     summary="Submit a locally-generated PKCS#10 Certificate Signing Request (CSR) to redeem the certificate.",
     responses={
-        200: {"description": "The issued X.509 certificate together with the intermediate certificate chain."}
+        200: {"description": "The issued X.509 certificate together with the intermediate certificate chain."},
+        **_errors("The CSR doesn't contain the expected set of Subject Alternative Names."),
     }
 )
 async def route_public_api_redeem_client_side(
@@ -149,7 +158,7 @@ async def route_public_api_redeem_client_side(
 
     try:
         token.deserialize(data.token, key=key)
-    except JWException:
+    except (JWException, ValueError):  # ValueError: not a token at all
         app_logger.exception("Failed to decode JWT.")
         raise HTTPException(401, "Invalid token.")
 
@@ -182,7 +191,7 @@ async def route_public_api_redeem_client_side(
             cn=invitation.subject_common_name,
             sans=invitation.subject_alt_names,
             not_before=invitation.blueprint.not_before,
-            not_after=days_to_go_duration(invitation.not_after_days),
+            not_after=to_go_duration(invitation.not_after),
             template_data=dict()
         )
         cert: x509.Certificate = sign_res["cert"]
@@ -208,7 +217,7 @@ async def route_public_api_redeem_client_side(
 class RedeemServerSideResponseData(BaseModel):
     pkcs12B64: str = Field(
         description="The issued PKCS#12, base64-encoded.",
-        examples=["MIIJAQIBAzCCCMcGCSqGSIb3DQEHAa..."]
+        examples=[PKCS12]
     )
 
 
@@ -217,7 +226,8 @@ class RedeemServerSideResponseData(BaseModel):
     response_model=RedeemServerSideResponseData,
     summary="Request a private key and certificate generation on the server, and retrieve the PKCS#12 container.",
     responses={
-        200: {"description": "The issued PKCS#12 container with the private key and issued certificate."}
+        200: {"description": "The issued PKCS#12 container with the private key and issued certificate."},
+        **_errors("This invitation's key has to be generated by its recipient. Enter the code again to start over."),
     }
 )
 async def route_public_api_redeem_server_side(
@@ -230,7 +240,7 @@ async def route_public_api_redeem_server_side(
 
     try:
         token.deserialize(data.token, key=key)
-    except JWException:
+    except (JWException, ValueError):  # ValueError: not a token at all
         app_logger.exception("Failed to decode JWT.")
         raise HTTPException(401, "Invalid token.")
 

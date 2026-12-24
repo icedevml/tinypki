@@ -7,7 +7,7 @@ from typing import Annotated, Literal, Optional
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Request
 from jwcrypto.jwk import JWK
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
@@ -17,6 +17,7 @@ from ..config import (STEPCA_URL, TINYPKI_CA_BUNDLE_DIR, TINYPKI_CRL_URL, TINYPK
 from ..dbmodels.tinypki import TinyJWKProvisioner
 from ..dependencies import get_session
 from ..internal.admins import check_step_admin_name
+from ..internal.api_examples import ENCRYPTED_KEY, PROVISIONER_JWK, X509_TEMPLATE, errors, examples
 from ..internal.exc import ProvisionerNotFound, TinyPKIError, TinyPKIErrorReason
 from ..internal.provisioner_store import save_provisioner
 from ..internal.reserved_names import forget_reserved_names
@@ -38,7 +39,17 @@ from ..stepapi.ca_fingerprint import get_step_ca_verify
 from ..stepapi.provisioner import encrypt_jwk, get_provisioner_jwk, list_public_provisioners
 from ..stepapi.sign import StepSignError
 
-router = APIRouter(prefix="/api/step-ca")
+_R = TinyPKIErrorReason
+_UNREACHABLE = (502, (_R.STEPCA_ERROR, "Unable to reach Step CA (ConnectError)."))
+_NOT_FOUND = (404, _R.OBJECT_NOT_FOUND)
+_NOT_MANAGED = (409, _R.STEPCA_NOT_MANAGED)
+_UNSUPPORTED = (400, _R.UNSUPPORTED_PROVISIONER)
+
+router = APIRouter(prefix="/api/step-ca", responses=errors(_UNREACHABLE))
+
+Name = Annotated[str, Path(description="Name of the provisioner", examples=["office"])]
+HookName = Annotated[str, Path(description="Name of the webhook", examples=["inventory"])]
+AdminId = Annotated[str, Path(examples=["9d8c1a52-6f0e-4b57-8a35-0c1f7e2b4d96"])]
 
 # one change at a time: provisioners are read, modified and written back as a whole
 _write_lock = asyncio.Lock()
@@ -100,9 +111,9 @@ async def _reverted_if_locked_out(revert) -> None:
 
 class StepCAStatus(BaseModel):
     version: str = Field(examples=["0.31.0"])
-    managed: bool = Field(description="TinyPKI can change Step CA's configuration")
-    ssh_enabled: bool = Field(description="Step CA has SSH CA keys")
-    url: str = Field(description="How TinyPKI reaches Step CA")
+    managed: bool = Field(examples=[True], description="TinyPKI can change Step CA's configuration")
+    ssh_enabled: bool = Field(examples=[True], description="Step CA has SSH CA keys")
+    url: str = Field(examples=["https://ca:9000"], description="How TinyPKI reaches Step CA")
 
 
 @router.get("", summary="Step CA's version and capabilities")
@@ -121,9 +132,11 @@ async def route_status() -> StepCAStatus:
 
 
 class CRLStatus(BaseModel):
-    available: bool = Field(description="Step CA serves a CRL")
-    url: Optional[str] = Field(description="Where this TinyPKI publishes the CRL")
-    idp_urls: list[str] = Field(description="Issuing Distribution Points named by the CRL. If there are any, clients "
+    available: bool = Field(examples=[True], description="Step CA serves a CRL")
+    url: Optional[str] = Field(examples=["https://pki.example.com/public/api/crl"],
+                               description="Where this TinyPKI publishes the CRL")
+    idp_urls: list[str] = Field(examples=[["https://pki.example.com/public/api/crl"]],
+                                description="Issuing Distribution Points named by the CRL. If there are any, clients "
                                             "refuse the CRL for certificates that point to another address")
 
 
@@ -140,15 +153,15 @@ async def route_crl() -> CRLStatus:
 # --- provisioners ---
 
 class ProvisionerSummary(BaseModel):
-    name: str
+    name: str = Field(examples=["office"])
     type: str = Field(examples=["JWK"])
-    in_step_ca: bool = Field(description="False: registered in TinyPKI, but Step CA doesn't have it (any more)")
-    registered: bool = Field(description="TinyPKI holds its key and can issue certificates through it")
-    is_default: bool = Field(description="TinyPKI's default provisioner")
-    allows_sign_in: bool = Field(description="Administrators can sign in to TinyPKI with certificates issued through it")
-    is_own: bool = Field(description="Created by TinyPKI's bootstrap; TinyPKI manages Step CA through it")
-    max_duration: Optional[str] = Field(description="Longest X.509 certificate; null: inherited from the CA")
-    step_admins: list[str] = Field(description="Subjects of Step CA administrators who sign in with this provisioner")
+    in_step_ca: bool = Field(examples=[True], description="False: registered in TinyPKI, but Step CA doesn't have it (any more)")
+    registered: bool = Field(examples=[True], description="TinyPKI holds its key and can issue certificates through it")
+    is_default: bool = Field(examples=[False], description="TinyPKI's default provisioner")
+    allows_sign_in: bool = Field(examples=[False], description="Administrators can sign in to TinyPKI with certificates issued through it")
+    is_own: bool = Field(examples=[False], description="Created by TinyPKI's bootstrap; TinyPKI manages Step CA through it")
+    max_duration: Optional[str] = Field(examples=["2160h"], description="Longest X.509 certificate; null: inherited from the CA")
+    step_admins: list[str] = Field(examples=[[]], description="Subjects of Step CA administrators who sign in with this provisioner")
 
 
 class ListProvisionersResponse(BaseModel):
@@ -157,23 +170,23 @@ class ListProvisionersResponse(BaseModel):
 
 class ProvisionerDetails(ProvisionerSummary):
     claims: Optional[Claims] = Field(description="null: everything is inherited from the CA's configuration")
-    x509_template: Optional[Template] = Field(description="null: Step CA's default template")
+    x509_template: Optional[Template] = Field(examples=[None], description="null: Step CA's default template")
     x509_simple: Optional[SimpleX509Template] = Field(
         description="null: the template was written by hand (here or with any other tool)")
-    required_usages: list[CertificateUsage] = Field(description="Can't be removed from x509_simple.usages")
-    x509_base_template: str = Field(description="The template without any simple settings, to start writing from")
-    ssh_template: Optional[Template]
-    ssh_base_template: str
-    revision: str = Field(description="For updates; changes with the settings")
-    jwk: Optional[JWKInfo]
-    acme: Optional[ACMESettings]
+    required_usages: list[CertificateUsage] = Field(examples=[[]], description="Can't be removed from x509_simple.usages")
+    x509_base_template: str = Field(examples=[X509_TEMPLATE], description="The template without any simple settings, to start writing from")
+    ssh_template: Optional[Template] = Field(examples=[None], description="null: Step CA's default template")
+    ssh_base_template: str = Field(examples=[DEFAULT_SSH_TEMPLATE])
+    revision: str = Field(examples=["5b0c9f1e7a3d2468"], description="For updates; changes with the settings")
+    jwk: Optional[JWKInfo] = Field(description="null for ACME")
+    acme: Optional[ACMESettings] = Field(examples=[None], description="null for JWK")
     webhooks: list[WebhookOut]
-    key_locked: bool = Field(description="The key can't be changed here")
-    used_by_proxy: bool = Field(description="The bundled Caddy obtains the panel's certificate from it")
+    key_locked: bool = Field(examples=[False], description="The key can't be changed here")
+    used_by_proxy: bool = Field(examples=[False], description="The bundled Caddy obtains the panel's certificate from it")
 
 
 class ProvisionerSettings(BaseModel):
-    name: ProvisionerName
+    name: ProvisionerName = Field(examples=["office"])
     claims: Optional[Claims] = None
     x509_template: Optional[Template] = Field(default=None, description="null: Step CA's default template")
     x509_simple: Optional[SimpleX509Template] = Field(
@@ -196,6 +209,38 @@ class ProvisionerUpdate(ProvisionerSettings):
                                   "has been changed since; null: overwrite")
     key: Optional[Annotated[GenerateKey | ImportKey | UnpublishKey, Field(discriminator="mode")]] = Field(
         default=None, description="Replace a JWK provisioner's key; null keeps it")
+
+
+_SETTINGS = {
+    "name": "office",
+    "claims": {"x509": {"min": "5m", "default": "24h", "max": "90d"}, "disable_renewal": False,
+               "allow_renewal_after_expiry": False, "disable_smallstep_extensions": False, "ssh_enabled": False},
+    "x509_simple": {"usages": ["server", "client"], "organization": "Example Ltd", "organizational_unit": "IT", "country": "PL",
+                    "crl_url": "https://pki.example.com/public/api/crl"},
+}
+_ACME_SETTINGS = {
+    "name": "servers",
+    "claims": {"x509": {"min": "1h", "default": "30d", "max": "90d"}},
+    "acme": {"force_cn": True, "challenges": ["HTTP_01", "TLS_ALPN_01"], "website": "https://pki.example.com"},
+}
+_REVISION = {"revision": "5b0c9f1e7a3d2468"}
+_GENERATED_KEY = {"mode": "generate", "algorithm": "EC P-384", "password": "choose-a-long-password"}
+
+_CREATE_EXAMPLES = examples(
+    jwk=("JWK, with a new key", {
+        "type": "JWK", **_SETTINGS, "key": _GENERATED_KEY, "register_in_tinypki": True}),
+    imported=("JWK, with a key created with Step CLI", {
+        "type": "JWK", "name": "deployment",
+        "key": {"mode": "import", "public_key": PROVISIONER_JWK, "encrypted_key": ENCRYPTED_KEY}}),
+    acme=("ACME", {"type": "ACME", **_ACME_SETTINGS}),
+)
+_UPDATE_EXAMPLES = examples(
+    settings=("Change the settings of a JWK provisioner", {**_SETTINGS, **_REVISION}),
+    key=("Replace its key too", {**_SETTINGS, **_REVISION, "key": _GENERATED_KEY}),
+    template=("Use a template written by hand", {
+        "name": "office", "x509_template": {"template": X509_TEMPLATE, "data": ""}, **_REVISION}),
+    acme=("Change an ACME provisioner", {**_ACME_SETTINGS, **_REVISION}),
+)
 
 
 def _provisioner_id(admin: dict) -> Optional[str]:
@@ -342,7 +387,7 @@ def _apply_settings(record: dict, body: ProvisionerSettings) -> dict:
 def _new_key(key: GenerateKey | ImportKey) -> tuple[dict, Optional[JWK]]:
     """The JWK part of a provisioner's record, and the private key if it was generated here."""
     if isinstance(key, GenerateKey):
-        private = generate_key()
+        private = generate_key(key.algorithm)
         public, encrypted = private.export_public(as_dict=True), encrypt_jwk(private, key.password) if key.password else ""
     else:
         private = None
@@ -391,15 +436,20 @@ async def route_list_provisioners(session: SessionDep) -> ListProvisionersRespon
     return ListProvisionersResponse(provisioners=sorted(rows, key=lambda r: r["name"].lower()))
 
 
-@router.get("/provisioners/{name}", summary="A provisioner's settings")
-async def route_get_provisioner(name: str, client: ClientDep, session: SessionDep) -> ProvisionerDetails:
+@router.get("/provisioners/{name}", summary="A provisioner's settings",
+            responses=errors(_UNSUPPORTED, _NOT_FOUND, _NOT_MANAGED))
+async def route_get_provisioner(name: Name, client: ClientDep, session: SessionDep) -> ProvisionerDetails:
     """Secrets of webhooks are never returned."""
     return await _details(client, session, await _load(client, name))
 
 
-@router.post("/provisioners", status_code=201, summary="Create a JWK or ACME provisioner")
-async def route_create_provisioner(body: ProvisionerCreate, request: Request, client: ClientDep,
-                                   session: SessionDep) -> ProvisionerDetails:
+@router.post("/provisioners", status_code=201, summary="Create a JWK or ACME provisioner", responses=errors(
+    (400, (_R.STEPCA_ERROR, "A JWK provisioner needs a key.")),
+    _NOT_MANAGED,
+    (409, _R.PROVISIONER_ALREADY_EXISTS),
+))
+async def route_create_provisioner(body: Annotated[ProvisionerCreate, Body(openapi_examples=_CREATE_EXAMPLES)],
+                                   request: Request, client: ClientDep, session: SessionDep) -> ProvisionerDetails:
     private = None
     record = {"type": body.type, "details": {"ACME": {}}}
 
@@ -435,9 +485,17 @@ async def route_create_provisioner(body: ProvisionerCreate, request: Request, cl
     return await _details(client, session, await _load(client, body.name))
 
 
-@router.put("/provisioners/{name}", summary="Update a provisioner")
-async def route_update_provisioner(name: str, body: ProvisionerUpdate, request: Request, client: ClientDep,
-                                   session: SessionDep) -> ProvisionerDetails:
+@router.put("/provisioners/{name}", summary="Update a provisioner", responses=errors(
+    _UNSUPPORTED,
+    (400, (_R.STEPCA_ERROR, "An ACME provisioner has no key.")),
+    (400, _R.STEPCA_CHANGE_REVERTED),
+    _NOT_FOUND,
+    _NOT_MANAGED,
+    (409, _R.PROVISIONER_CHANGED),
+    (409, _R.PROVISIONER_IN_USE),
+))
+async def route_update_provisioner(name: Name, body: Annotated[ProvisionerUpdate, Body(openapi_examples=_UPDATE_EXAMPLES)],
+                                   request: Request, client: ClientDep, session: SessionDep) -> ProvisionerDetails:
     """
     Replaces all settings; webhooks have their own endpoints. Changes of TinyPKI's own provisioner are reverted if
     TinyPKI couldn't manage Step CA with them. Running TinyPKI's bootstrap again resets that provisioner's claims and
@@ -508,8 +566,13 @@ async def route_update_provisioner(name: str, body: ProvisionerUpdate, request: 
     return await _details(client, session, await _load(client, body.name))
 
 
-@router.delete("/provisioners/{name}", status_code=204, summary="Delete a provisioner from Step CA")
-async def route_delete_provisioner(name: str, request: Request, client: ClientDep, session: SessionDep):
+@router.delete("/provisioners/{name}", status_code=204, summary="Delete a provisioner from Step CA", responses=errors(
+    _UNSUPPORTED,
+    _NOT_FOUND,
+    _NOT_MANAGED,
+    (409, (_R.PROVISIONER_IN_USE, "TinyPKI issues certificates through this provisioner. Stop using it in TinyPKI first.")),
+))
+async def route_delete_provisioner(name: Name, request: Request, client: ClientDep, session: SessionDep):
     """
     Certificates issued through it stay valid, but can't be renewed. Not for provisioners registered in TinyPKI, or ones
     that Step CA administrators sign in with (Step CA would delete these administrators too).
@@ -534,7 +597,7 @@ async def route_delete_provisioner(name: str, request: Request, client: ClientDe
 # --- webhooks ---
 
 class WebhookCreate(WebhookSettings):
-    name: WebhookName
+    name: WebhookName = Field(examples=["inventory"])
     auth: WebhookAuth
 
 
@@ -542,8 +605,25 @@ class WebhookUpdate(WebhookSettings):
     auth: Optional[WebhookAuth] = Field(default=None, description="null keeps the current credentials")
 
 
+_WEBHOOK = {"url": "https://hooks.example.com/step-ca/{{ .Token.sub }}", "kind": "AUTHORIZING", "cert_type": "X509",
+            "disable_tls_client_auth": False}
+_WEBHOOK_AUTH = {"type": "basic", "username": "step-ca", "password": "the-password-your-service-expects"}
+_WEBHOOK_CREATE_EXAMPLES = examples(
+    authorizing=("Asks an external service whether to issue the certificate", {
+        "name": "inventory", **_WEBHOOK, "auth": _WEBHOOK_AUTH}),
+    enriching=("Adds data for the template (.Webhooks.people)", {
+        "name": "people", "url": "https://hooks.example.com/people", "kind": "ENRICHING", "cert_type": "ALL",
+        "auth": {"type": "bearer", "token": "the-token-your-service-expects"}}),
+)
+_WEBHOOK_UPDATE_EXAMPLES = examples(
+    settings=("Keep the credentials", _WEBHOOK),
+    credentials=("Change the credentials too", {**_WEBHOOK, "auth": _WEBHOOK_AUTH}),
+)
+
+
 class CreatedWebhook(BaseModel):
-    secret: str = Field(description="Signs requests (X-Smallstep-Signature, HMAC-SHA256 with the Base64-decoded secret). "
+    secret: str = Field(examples=["c2hvd24tb25seS1vbmNlLWluLXRoaXMtcmVzcG9uc2U="],
+                        description="Signs requests (X-Smallstep-Signature, HMAC-SHA256 with the Base64-decoded secret). "
                                     "Never returned again")
 
 
@@ -566,8 +646,10 @@ def _find_webhook(record: dict, webhook_name: str) -> dict:
     raise _error(404, TinyPKIErrorReason.OBJECT_NOT_FOUND)
 
 
-@router.post("/provisioners/{name}/webhooks", status_code=201, summary="Add a webhook to a provisioner")
-async def route_create_webhook(name: str, body: WebhookCreate, request: Request, client: ClientDep) -> CreatedWebhook:
+@router.post("/provisioners/{name}/webhooks", status_code=201, summary="Add a webhook to a provisioner",
+             responses=errors(_NOT_FOUND, _NOT_MANAGED, (409, _R.PROVISIONER_IN_USE)))
+async def route_create_webhook(name: Name, body: Annotated[WebhookCreate, Body(openapi_examples=_WEBHOOK_CREATE_EXAMPLES)],
+                               request: Request, client: ClientDep) -> CreatedWebhook:
     async with _write_lock:
         await _load_for_webhooks(client, name)
         created = await client.create_webhook(name, webhook_to_step(body.name, body, body.auth))
@@ -576,8 +658,11 @@ async def route_create_webhook(name: str, body: WebhookCreate, request: Request,
     return CreatedWebhook(secret=created["secret"])
 
 
-@router.put("/provisioners/{name}/webhooks/{webhook_name}", status_code=204, summary="Update a webhook")
-async def route_update_webhook(name: str, webhook_name: str, body: WebhookUpdate, request: Request, client: ClientDep):
+@router.put("/provisioners/{name}/webhooks/{webhook_name}", status_code=204, summary="Update a webhook",
+            responses=errors(_NOT_FOUND, _NOT_MANAGED))
+async def route_update_webhook(name: Name, webhook_name: HookName,
+                               body: Annotated[WebhookUpdate, Body(openapi_examples=_WEBHOOK_UPDATE_EXAMPLES)],
+                               request: Request, client: ClientDep):
     async with _write_lock:
         old = _find_webhook(await _load_for_webhooks(client, name), webhook_name)
         await client.update_webhook(name, webhook_to_step(webhook_name, body, body.auth, old))
@@ -585,8 +670,9 @@ async def route_update_webhook(name: str, webhook_name: str, body: WebhookUpdate
     _audit(request, "webhook updated", provisioner=name, name=webhook_name)
 
 
-@router.delete("/provisioners/{name}/webhooks/{webhook_name}", status_code=204, summary="Delete a webhook")
-async def route_delete_webhook(name: str, webhook_name: str, request: Request, client: ClientDep):
+@router.delete("/provisioners/{name}/webhooks/{webhook_name}", status_code=204, summary="Delete a webhook",
+               responses=errors(_NOT_FOUND, _NOT_MANAGED))
+async def route_delete_webhook(name: Name, webhook_name: HookName, request: Request, client: ClientDep):
     async with _write_lock:
         _find_webhook(await _load(client, name), webhook_name)
         await client.delete_webhook(name, webhook_name)
@@ -597,13 +683,15 @@ async def route_delete_webhook(name: str, webhook_name: str, request: Request, c
 # --- name policy ---
 
 class RequiredName(BaseModel):
-    name: str
-    reason: Literal["STEP_ADMIN", "PANEL"]
+    name: str = Field(examples=["tinypki-admin"])
+    reason: Literal["STEP_ADMIN", "PANEL"] = Field(examples=["STEP_ADMIN"])
 
 
 class PolicyResponse(BaseModel):
     policy: Optional[NamePolicy] = Field(description="null: any name is allowed")
     required_names: list[RequiredName] = Field(
+        examples=[[{"name": "step", "reason": "STEP_ADMIN"}, {"name": "tinypki-admin", "reason": "STEP_ADMIN"},
+                   {"name": "pki.example.com", "reason": "PANEL"}]],
         description="DNS names an X.509 policy has to allow: Step CA's administrators (Step CA refuses a policy that "
                     "locks them out) and the panel's host name (its certificate couldn't be renewed)")
 
@@ -618,12 +706,16 @@ async def _policy_response(client: StepAdminClient) -> PolicyResponse:
     return PolicyResponse(policy=policy_from_step(policy), required_names=names)
 
 
-@router.get("/policy", summary="Names Step CA may issue certificates for")
+@router.get("/policy", summary="Names Step CA may issue certificates for", responses=errors(_NOT_MANAGED))
 async def route_get_policy(client: ClientDep) -> PolicyResponse:
     return await _policy_response(client)
 
 
-@router.put("/policy", summary="Set the name policy")
+@router.put("/policy", summary="Set the name policy", responses=errors(
+    (400, (_R.STEPCA_ERROR, "The policy has no rules. Delete it to allow any name.")),
+    (400, _R.STEPCA_CHANGE_REVERTED),
+    _NOT_MANAGED,
+))
 async def route_set_policy(body: NamePolicy, request: Request, client: ClientDep) -> PolicyResponse:
     """
     Applies to all provisioners, immediately. Open source Step CA has no policies of single provisioners. Refused if it
@@ -642,7 +734,7 @@ async def route_set_policy(body: NamePolicy, request: Request, client: ClientDep
     return await _policy_response(client)
 
 
-@router.delete("/policy", status_code=204, summary="Delete the name policy")
+@router.delete("/policy", status_code=204, summary="Delete the name policy", responses=errors(_NOT_MANAGED))
 async def route_delete_policy(request: Request, client: ClientDep):
     """Replaces it with an empty one, because Step CA doesn't start any more after its own deletion of a policy."""
     async with _write_lock:
@@ -655,11 +747,11 @@ async def route_delete_policy(request: Request, client: ClientDep):
 # --- Step CA's administrators ---
 
 class StepAdminOut(BaseModel):
-    id: str
-    subject: str
-    provisioner: Optional[str]
-    type: Literal["ADMIN", "SUPER_ADMIN"]
-    is_own: bool = Field(description="TinyPKI's own administrator")
+    id: str = Field(examples=["9d8c1a52-6f0e-4b57-8a35-0c1f7e2b4d96"])
+    subject: str = Field(examples=["anna"])
+    provisioner: Optional[str] = Field(examples=["admin"])
+    type: Literal["ADMIN", "SUPER_ADMIN"] = Field(examples=["ADMIN"])
+    is_own: bool = Field(examples=[False], description="TinyPKI's own administrator")
 
 
 class ListStepAdminsResponse(BaseModel):
@@ -674,9 +766,9 @@ class SuperAdminLogin(BaseModel):
     This guards against mistakes; it isn't a security boundary. An administrator of TinyPKI who writes certificate
     templates can obtain a certificate that Step CA accepts as a super administrator's (docs/security-guidelines.md).
     """
-    subject: NonEmptyStr = Field(default="step")
+    subject: NonEmptyStr = Field(default="step", examples=["step"])
     provisioner: NonEmptyStr = Field(default="admin", examples=["admin"], description="A JWK provisioner")
-    password: str = Field(min_length=1)
+    password: str = Field(min_length=1, examples=["the-provisioner-password"])
 
 
 class SuperAdminRequest(BaseModel):
@@ -684,14 +776,22 @@ class SuperAdminRequest(BaseModel):
 
 
 class StepAdminCreate(SuperAdminRequest):
-    subject: NonEmptyStr
-    provisioner: NonEmptyStr
+    subject: NonEmptyStr = Field(examples=["anna"])
+    provisioner: NonEmptyStr = Field(examples=["admin"])
     type: Literal["ADMIN", "SUPER_ADMIN"] = "ADMIN"
 
 
 class StepAdminUpdate(SuperAdminRequest):
-    type: Literal["ADMIN", "SUPER_ADMIN"]
+    type: Literal["ADMIN", "SUPER_ADMIN"] = Field(examples=["SUPER_ADMIN"])
 
+
+_ADMIN_CHANGE_ERRORS = errors(
+    (403, _R.STEPCA_LOGIN_FAILED),
+    _NOT_FOUND,
+    _NOT_MANAGED,
+    (409, (_R.PROVISIONER_IN_USE, "TinyPKI manages Step CA as this administrator.")),
+    (409, (_R.LAST_ADMIN, "The last super administrator of Step CA can't be removed.")),
+)
 
 ADMIN_TYPES = {"ADMIN": ADMIN_TYPE_ADMIN, "SUPER_ADMIN": ADMIN_TYPE_SUPER_ADMIN}
 
@@ -745,7 +845,7 @@ async def _find_admin(client: StepAdminClient, admin_id: str, *, removes_super: 
     return admin
 
 
-@router.get("/admins", summary="List Step CA's administrators")
+@router.get("/admins", summary="List Step CA's administrators", responses=errors(_NOT_MANAGED))
 async def route_list_step_admins(client: ClientDep) -> ListStepAdminsResponse:
     """They manage Step CA with Step CLI. This is unrelated to TinyPKI's administrators (`/api/admins`)."""
     admins, names = await asyncio.gather(client.list_admins(), _provisioner_names(client))
@@ -756,7 +856,11 @@ async def route_list_step_admins(client: ClientDep) -> ListStepAdminsResponse:
     ), key=lambda a: a.subject))
 
 
-@router.post("/admins", status_code=201, summary="Add a Step CA administrator")
+@router.post("/admins", status_code=201, summary="Add a Step CA administrator", responses=errors(
+    (403, _R.STEPCA_LOGIN_FAILED),
+    _NOT_MANAGED,
+    (409, _R.STEP_ADMIN_NAME_HAS_CERTIFICATES),
+))
 async def route_create_step_admin(body: StepAdminCreate, request: Request, client: ClientDep,
                                   session: SessionDep) -> StepAdminOut:
     """
@@ -774,8 +878,9 @@ async def route_create_step_admin(body: StepAdminCreate, request: Request, clien
     return StepAdminOut(id=created["id"], subject=body.subject, provisioner=body.provisioner, type=body.type, is_own=False)
 
 
-@router.post("/admins/{admin_id}/type", status_code=204, summary="Change a Step CA administrator's type")
-async def route_update_step_admin(admin_id: str, body: StepAdminUpdate, request: Request, client: ClientDep):
+@router.post("/admins/{admin_id}/type", status_code=204, summary="Change a Step CA administrator's type",
+             responses=_ADMIN_CHANGE_ERRORS)
+async def route_update_step_admin(admin_id: AdminId, body: StepAdminUpdate, request: Request, client: ClientDep):
     """
     The administrator is removed and added again, with a new id, because Step CA miscounts its super administrators
     after changing a type.
@@ -804,8 +909,9 @@ async def route_update_step_admin(admin_id: str, body: StepAdminUpdate, request:
     _audit(request, "administrator changed", subject=admin["subject"], type=body.type, login=body.login.subject)
 
 
-@router.post("/admins/{admin_id}/remove", status_code=204, summary="Remove a Step CA administrator")
-async def route_remove_step_admin(admin_id: str, body: SuperAdminRequest, request: Request, client: ClientDep):
+@router.post("/admins/{admin_id}/remove", status_code=204, summary="Remove a Step CA administrator",
+             responses=_ADMIN_CHANGE_ERRORS)
+async def route_remove_step_admin(admin_id: AdminId, body: SuperAdminRequest, request: Request, client: ClientDep):
     async with _write_lock:
         admin = await _find_admin(client, admin_id, removes_super=True)
         await (await _super_admin(body.login, client)).delete_admin(admin_id)

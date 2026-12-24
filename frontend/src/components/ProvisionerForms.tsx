@@ -2,10 +2,18 @@ import {Alert, App, Button, Checkbox, Drawer, Flex, Form, Input, Radio, Select} 
 import {useNavigate} from "react-router";
 
 import {useCreateProvisioner, useCreateStepProvisioner} from "../api/queries";
-import type {ProvisionerKey, ProvisionerType} from "../api/types";
+import type {ProvisionerKey, ProvisionerKeyAlgorithm, ProvisionerType} from "../api/types";
 import {provisionerUrl} from "../lib/stepca";
 
 export const MIN_PASSWORD = 8;
+
+const KEY_ALGORITHMS: { value: ProvisionerKeyAlgorithm; label: string }[] = [
+    {value: "EC P-384", label: "EC P-384 (recommended)"}, {value: "RSA 2048", label: "RSA 2048"},
+    {value: "RSA 3072", label: "RSA 3072"}, {value: "RSA 4096", label: "RSA 4096"}, {value: "EC P-256", label: "EC P-256"},
+    {value: "EC P-521", label: "EC P-521"}, {value: "Ed25519", label: "Ed25519 (EdDSA)"},
+];
+
+export const DEFAULT_KEY_ALGORITHM = KEY_ALGORITHMS[0].value;
 
 interface DrawerProps {
     open: boolean;
@@ -22,6 +30,7 @@ interface CreateValues {
     type: ProvisionerType;
     mode: "generate" | "import";
     register: boolean;
+    algorithm: ProvisionerKeyAlgorithm;
     password?: string;
     public_key?: string;
     encrypted_key?: string;
@@ -55,7 +64,7 @@ function CreateForm() {
 
     return (
         <Form form={form} layout="vertical" onFinish={submit}
-              initialValues={{type: "ACME", mode: "generate", register: true}}>
+              initialValues={{type: "ACME", mode: "generate", register: true, algorithm: DEFAULT_KEY_ALGORITHM}}>
             <Form.Item name="type" label="Type">
                 <Radio.Group optionType="button" options={["ACME", "JWK"]}/>
             </Form.Item>
@@ -90,17 +99,25 @@ function CreateForm() {
     );
 }
 
-export const keyFromForm = (values: Pick<CreateValues, "mode" | "password" | "public_key" | "encrypted_key">): ProvisionerKey =>
+type KeyValues = Pick<CreateValues, "mode" | "algorithm" | "password" | "public_key" | "encrypted_key">;
+
+export const keyFromForm = (values: KeyValues): ProvisionerKey =>
     values.mode === "generate"
-        ? {mode: "generate", password: values.password || null}
+        ? {mode: "generate", algorithm: values.algorithm, password: values.password || null}
         : {mode: "import", public_key: values.public_key ?? "", encrypted_key: values.encrypted_key ?? ""};
 
-/** Fields named password, public_key and encrypted_key. */
+/** Fields named algorithm, password, public_key and encrypted_key. */
 export const KeyFields = ({mode, passwordRequired}: { mode: string; passwordRequired: boolean }) => mode === "generate" ? (
-    <Form.Item name="password" label="Password" rules={[{required: passwordRequired}, {min: MIN_PASSWORD}]}
-               extra={`${passwordRequired ? "" : "Optional. "}With a password, Step CA publishes the key encrypted with it, so that the provisioner works in Step CLI. TinyPKI doesn't store the password.`}>
-        <Input.Password autoComplete="new-password"/>
-    </Form.Item>
+    <>
+        <Form.Item name="algorithm" label="Key algorithm" rules={[{required: true}]}
+                   extra="Signs requests for certificates. Keys of the certificates themselves are chosen in blueprints.">
+            <Select options={KEY_ALGORITHMS}/>
+        </Form.Item>
+        <Form.Item name="password" label="Password" rules={[{required: passwordRequired}, {min: MIN_PASSWORD}]}
+                   extra={`${passwordRequired ? "" : "Optional. "}With a password, Step CA publishes the key encrypted with it, so that the provisioner works in Step CLI. TinyPKI doesn't store the password.`}>
+            <Input.Password autoComplete="new-password"/>
+        </Form.Item>
+    </>
 ) : (
     <>
         <Form.Item name="public_key" label="Public key" rules={[{required: true, whitespace: true}]}
@@ -141,7 +158,7 @@ function RegisterForm({isFirst, names, onSaved}: { isFirst: boolean; names: stri
         <Form layout="vertical" onFinish={submit}
               initialValues={{make_default: isFirst, name: names.length === 1 ? names[0] : undefined}}>
             <Form.Item name="name" label="Provisioner" rules={[{required: true}]}
-                       extra="A JWK provisioner with a P-256 or P-384 key, published by Step CA in encrypted form.">
+                       extra="A JWK provisioner with an EC, RSA (2048 bits or more) or Ed25519 key, published by Step CA in encrypted form.">
                 <Select options={names.map((value) => ({value}))} notFoundContent="No other JWK provisioners."/>
             </Form.Item>
             <Form.Item name="password" label="Password" rules={[{required: true}]}
