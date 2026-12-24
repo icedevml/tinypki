@@ -59,7 +59,7 @@ function SignInProblem({error, onRetry}: { error: Error; onRetry: () => void }) 
                 subTitle={error.message}
                 extra={[
                     <Button key="retry" onClick={onRetry}>Try again</Button>,
-                    refused && <Link key="code" to="/code"><Button type="primary">Redeem an invitation</Button></Link>,
+                    refused && <Link key="code" to="/access"><Button type="primary">Redeem an invitation</Button></Link>,
                 ]}
             >
                 {noCertificate && hasDownloadedCertificate() && (

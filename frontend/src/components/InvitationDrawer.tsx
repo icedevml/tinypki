@@ -236,7 +236,7 @@ function InvitationForm({blueprints, onCreated}: {
 }
 
 function InvitationResult({invitation}: { invitation: CreatedInvitation }) {
-    const url = `${window.location.origin}/code`;
+    const url = `${window.location.origin}/access`;
 
     return (
         <Space orientation="vertical" size="large" style={{width: "100%"}}>

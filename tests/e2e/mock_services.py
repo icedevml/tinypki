@@ -86,7 +86,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/oidc/userinfo":
             return self.reply(200, {"sub": bearer["sub"], **bearer.get("userinfo", {})})
         if url.path.startswith("/github/api/") and self.headers.get("User-Agent"):
-            return self.reply(200, bearer[url.path.rpartition("/")[2]])
+            name = url.path.rpartition("/")[2]
+            if name in bearer:
+                return self.reply(200, bearer[name])
         return self.reply(404, {"message": "Not Found"})
 
     def do_POST(self):

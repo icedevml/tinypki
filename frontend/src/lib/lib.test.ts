@@ -211,4 +211,11 @@ describe("identity providers", () => {
             expect(settings.issuer === null).toBe(settings.kind === "OAUTH2");
         }
     });
+
+    it("asks GitHub for organizations only with an OAuth app", () => {
+        expect(PRESETS.github.settings.scopes).toBe("user:email read:org");
+        expect(Object.keys(PRESETS.github.settings.data_urls)).toEqual(["user", "emails", "orgs"]);
+        expect(PRESETS.github_app.settings.scopes).toBe("");
+        expect(Object.keys(PRESETS.github_app.settings.data_urls)).toEqual(["user", "emails", "membership"]);
+    });
 });

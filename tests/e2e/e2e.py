@@ -282,7 +282,7 @@ def test_bundle(args, workdir: str) -> None:
             check(status == 403, f"reused invitation code must be rejected, got {status}")
 
         with step("bundle: frontend and API are separate"):
-            for path in ("/", "/code", "/certificates/123", "/ui/x509/certificates"):
+            for path in ("/", "/access", "/certificates/123", "/ui/x509/certificates"):
                 status, content, headers = https.request("GET", path)
                 check(status == 200 and b'<div id="root">' in content, f"{path}: {status} {content[:200]!r}")
                 check("script-src 'self'" in headers.get("Content-Security-Policy", ""), f"{path}: no CSP")
@@ -1204,7 +1204,7 @@ class Browser:
         status, _, headers = self.request("GET", f"/public/api/redeem/sign-in{query}")
         check(status == 303, f"sign-in: {status}")
         status, _, headers = self.request("GET", self.to_provider(user, headers["Location"]))
-        check((status, headers["Location"]) == (303, "/code"), f"callback: {status} {headers}")
+        check((status, headers["Location"]) == (303, "/access"), f"callback: {status} {headers}")
         return self.redeem("GET", "session")
 
     def confirm(self, step_: dict, to: str) -> None:
@@ -1320,8 +1320,8 @@ services:
             check(providers["redirect_uri"] == f"{https.base}/public/api/redeem/callback", f"{providers}")
             check("e2e:secret" not in json.dumps(providers) and "client_secret" not in json.dumps(providers), "secret exposed")
 
-            def test_provider(browser: Browser, user: dict) -> dict:
-                url = browser.json("POST", "/api/identity-providers/Work%20%2F%20SSO/test", cert=adm)["url"]
+            def test_provider(browser: Browser, user: dict, name: str = "Work / SSO") -> dict:
+                url = browser.json("POST", f"/api/identity-providers/{urllib.parse.quote(name, safe='')}/test", cert=adm)["url"]
                 status, _, headers = browser.request("GET", browser.to_provider(user, url))
                 check(headers["Location"] == "/identity-providers?tested", f"back from the test: {status} {headers}")
                 return browser.json("GET", "/api/identity-provider-test", cert=adm)
@@ -1343,6 +1343,20 @@ services:
             check("invalid" in test_provider(browser, {**zoe, "forged": True})["error"], "signature")
             check("another sign-in" in test_provider(browser, {**zoe, "claims": {"nonce": "x"}})["error"], "nonce")
             check("access_denied" in test_provider(browser, {"deny": True})["error"], "denied")
+            # like a GitHub App in an organization: no scopes, and 404 for those who aren't members
+            app = {**github, "scopes": "", "data_urls": {n: f"{mock}/github/api/{n}" for n in ("user", "emails", "membership")},
+                   "mapping": {**github["mapping"], "groups": "[membership][?state=='active'].organization.login"}}
+            admin("POST", "identity-providers", 201, name="GitHub App", **app)
+            check("scope" not in browser.json("POST", "/api/identity-providers/GitHub%20App/test", cert=adm)["url"], "empty scope")
+            for state, groups in (("active", ["staff"]), ("pending", []), (None, [])):
+                user = gh_user(7, "gus")
+                if state:
+                    user["membership"] = {"state": state, "organization": {"login": "staff"}}
+                result = test_provider(browser, user, "GitHub App")
+                check(result["error"] is None and result["profile"]["groups"] == groups, f"membership {state}: {result}")
+            user.pop("user")
+            check("user's id" in test_provider(browser, user, "GitHub App")["error"], "no user data")
+            admin("DELETE", "identity-providers/GitHub%20App", 204)
             # a test never leads to a certificate
             check(browser.redeem("GET", "session") == {**browser.redeem("GET", "session"), "active": False}, "test session")
             browser.redeem("POST", "start", 403)
@@ -1401,9 +1415,9 @@ services:
             location = browser.request("GET", "/public/api/redeem/sign-in?provider=GitHub")[2]["Location"]
             callback = browser.to_provider(ann, location)
             for victim in (Browser(https), other):
-                check(victim.request("GET", callback)[2]["Location"] == "/code?sign-in=expired", "foreign answer")
-            check(browser.request("GET", callback)[2]["Location"] == "/code", "own answer")
-            check(browser.request("GET", callback)[2]["Location"] == "/code?sign-in=expired", "used answer")
+                check(victim.request("GET", callback)[2]["Location"] == "/access?sign-in=expired", "foreign answer")
+            check(browser.request("GET", callback)[2]["Location"] == "/access", "own answer")
+            check(browser.request("GET", callback)[2]["Location"] == "/access?sign-in=expired", "used answer")
             check(browser.redeem("GET", "session")["account"]["username"] == "ann", "the sign-in still counts")
             browser.redeem("DELETE", "session", 204)
             check(not browser.redeem("GET", "session")["active"], "started over")

@@ -27,7 +27,7 @@ _OIDC_MAPPING = {"username": "preferred_username", "name": "name", "email": "ema
 class ProviderSettings(BaseModel):
     kind: ProviderKind = Field(examples=[ProviderKind.OAUTH2])
     client_id: NonEmptyStr = Field(examples=["Iv23liAbCdEfGh123456"])
-    scopes: str = Field(examples=["read:user user:email read:org"], description="Separated by spaces")
+    scopes: str = Field(examples=["user:email read:org"], description="Separated by spaces")
     issuer: Optional[NonEmptyStr] = Field(
         default=None, examples=[None], description="OIDC: the issuer exactly as the provider writes it, e.g. "
                                                    "https://accounts.google.com. Endpoints are read from it")
@@ -107,7 +107,7 @@ class ListProvidersResponse(BaseModel):
 _EXAMPLES = {
     "github": ("GitHub (OAuth 2.0)", {
         "kind": "OAUTH2", "client_id": "Iv23liAbCdEfGh123456", "client_secret": "0123456789abcdef0123456789abcdef01234567",
-        "scopes": "read:user user:email read:org", "authorization_url": "https://github.com/login/oauth/authorize",
+        "scopes": "user:email read:org", "authorization_url": "https://github.com/login/oauth/authorize",
         "token_url": "https://github.com/login/oauth/access_token", "data_urls": _GITHUB_DATA, "mapping": _GITHUB_MAPPING}),
     "keycloak": ("Keycloak (OpenID Connect)", {
         "kind": "OIDC", "client_id": "tinypki", "client_secret": "0123456789abcdef0123456789abcdef",

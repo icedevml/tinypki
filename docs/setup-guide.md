@@ -294,12 +294,29 @@ Each provider names its data differently. The mapping says where the attributes 
 
 With OpenID Connect, the expressions are applied to the claims of the ID token and of the userinfo endpoint. With OAuth 2.0,
 you enter the addresses to read the user's data from, each with a name, and the expressions start with these names: for GitHub,
-`user.login`, or `emails[?primary].email | [0]`.
+`user.login`, or `emails[?primary].email | [0]`. If an address answers "404 Not Found", its data are `null`.
+
+### GitHub
+
+There are two ways to connect it:
+
+| | GitHub OAuth | GitHub App in an organization |
+|---|---|---|
+| Create it in | your or an organization's Developer settings → OAuth Apps | the organization's Developer settings → GitHub Apps |
+| `groups` | all organizations of the user that let the app see them | only this organization, if the user is a member |
+| GitHub asks people for | their e-mail addresses and read access to all their organizations, teams and projects (the scope `read:org`; GitHub has no narrower one) | their e-mail addresses, and in general terms to "act on your behalf", although the app can only read what is below |
+
+A GitHub App needs no webhook, and these permissions, all read-only: "Members" of the organization and "Email addresses" of
+the account. Use the redirect URI as its callback URL, generate a client secret, and install the app in the organization.
+
+For a condition on the organization, use `groups` and its name as in `https://github.com/<name>`. If it's missing from
+`groups` of an OAuth app, the organization hasn't approved the app: an owner can do so in the organization's settings, under
+Third-party Access.
 
 ### Certificates without an invitation
 
 A blueprint that is "Available without an invitation" gives certificates to people who sign in at
-`https://TINYPKI_HOSTNAME/code` with the provider chosen there:
+`https://TINYPKI_HOSTNAME/access` with the provider chosen there:
 
 * **Conditions** limit who gets one: an attribute has to be one of the given values (for lists such as `groups`, any element),
   or the e-mail address has to be in one of the given domains. All conditions have to be met.

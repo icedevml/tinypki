@@ -344,7 +344,7 @@ async def create_admin_invitation(identity: str, created_by: Optional[str] = Non
             "id": invitation.id,
             "common_name": identity,
             "code": code,
-            "url": f"{TINYPKI_PUBLIC_URL}/code" if TINYPKI_PUBLIC_URL else "/code",
+            "url": f"{TINYPKI_PUBLIC_URL}/access" if TINYPKI_PUBLIC_URL else "/access",
             "expires_at": invitation.expires_at.isoformat(),
         }
 

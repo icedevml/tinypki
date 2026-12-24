@@ -43,3 +43,11 @@ html, body, #root {
     word-break: normal;
     overflow-wrap: anywhere;
 }
+
+/* "Authentication" doesn't fit in a quarter of a phone's screen otherwise */
+@media (max-width: 480px) {
+    .redeem-steps .ant-steps-item-title {
+        font-size: 12px;
+        white-space: nowrap;
+    }
+}

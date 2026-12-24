@@ -163,7 +163,9 @@ def map_profile(provider: IdentityProvider, data: dict) -> Profile:
 
 # --- the protocols ---
 
-async def _request(client: httpx.AsyncClient, what: str, method: str, url: str, **kwargs) -> dict | list:
+async def _request(client: httpx.AsyncClient, what: str, method: str, url: str, *, optional: bool = False,
+                   **kwargs) -> dict | list | None:
+    """optional: None if the provider answers that there is no such thing (404)"""
     try:
         async with client.stream(method, url, **kwargs) as response:
             body = b""
@@ -175,6 +177,9 @@ async def _request(client: httpx.AsyncClient, what: str, method: str, url: str, 
                     raise IdentityError(f"{what}: the response is too long.")
     except httpx.HTTPError as e:
         raise IdentityError(f"{what}: unable to reach {httpx.URL(url).host} ({e.__class__.__name__}: {e}).")
+
+    if optional and response.status_code == 404:
+        return None
 
     try:
         content = json.loads(body)
@@ -232,11 +237,13 @@ async def authorization_request(provider: IdentityProvider, *, state: str, nonce
         "response_type": "code",
         "client_id": provider.client_id,
         "redirect_uri": redirect_uri(),
-        "scope": provider.scopes,
         "state": state,
         "code_challenge": new_code_verifier_challenge(verifier),
         "code_challenge_method": "S256",
     }
+
+    if provider.scopes:
+        params["scope"] = provider.scopes
 
     if choose_account:
         params["prompt"] = "select_account"
@@ -320,7 +327,8 @@ async def fetch_user_data(provider: IdentityProvider, *, code: str, nonce: str, 
             if not isinstance(access_token, str):
                 raise IdentityError("The provider sent no access token.")
 
-            return {name: await _request(client, f"Reading \"{name}\"", "GET", url, headers=bearer)
+            # e.g. GitHub's answer about an organization that the user isn't a member of
+            return {name: await _request(client, f"Reading \"{name}\"", "GET", url, headers=bearer, optional=True)
                     for name, url in provider.data_urls.items()}
 
         keys = await _request(client, "Reading the provider's keys", "GET", _https(metadata, "jwks_uri"))

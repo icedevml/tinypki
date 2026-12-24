@@ -291,14 +291,14 @@ async def route_public_api_sign_in(
         choose_account: Annotated[bool, Query(description="Ask the provider to offer other accounts")] = False,
         session: Session = Depends(get_session)
 ):
-    """For browsers: redirects to the provider, and afterwards back to the page /code. Errors are shown there too."""
+    """For browsers: redirects to the provider, and afterwards back to the page /access. Errors are shown there too."""
     response = Response(status_code=303)
 
     if provider is None:
         enrollment = find_enrollment(session, request)
 
         if not enrollment or enrollment.kind is EnrollmentKind.TEST or not enrollment.provider_name:
-            response.headers["Location"] = "/code?sign-in=expired"
+            response.headers["Location"] = "/access?sign-in=expired"
             return response
     elif provider in {s.provider for _, s in self_service_blueprints(session)}:
         enrollment = start_enrollment(session, response, EnrollmentKind.SELF_SERVICE, provider_name=provider)
@@ -311,7 +311,7 @@ async def route_public_api_sign_in(
         enrollment.error = e.message
         session.add(enrollment)
         session.commit()
-        response.headers["Location"] = "/code"
+        response.headers["Location"] = "/access"
 
     return response
 
@@ -325,15 +325,15 @@ async def route_public_api_callback(
 ):
     """The redirect URI to register at identity providers."""
     enrollment = find_enrollment(session, request)
-    location = "/code?sign-in=expired"
+    location = "/access?sign-in=expired"
 
     if enrollment:
-        location = "/identity-providers?tested" if enrollment.kind is EnrollmentKind.TEST else "/code"
+        location = "/identity-providers?tested" if enrollment.kind is EnrollmentKind.TEST else "/access"
 
         try:
             await finish_sign_in(session, enrollment, state=state, code=code, error=error, issuer=iss)
         except TinyPKIError:
-            location = "/code?sign-in=expired"
+            location = "/access?sign-in=expired"
 
     return Response(status_code=303, headers={"Location": location})
 

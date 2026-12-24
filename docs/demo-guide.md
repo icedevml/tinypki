@@ -29,7 +29,7 @@ blueprint `admin`, and an invitation for the first administrator. Look for the b
 
 ```
 First administrator setup link:
-  1. Open https://tinypki.localhost/code
+  1. Open https://tinypki.localhost/access
   2. Enter the code: XXXX-XXXX-XXXX-XXXX-XXXX
 ```
 
@@ -38,7 +38,7 @@ First administrator setup link:
 `tinypki.localhost` works only on the machine that runs TinyPKI. Browsers resolve `*.localhost` names to it by
 themselves, so there is no need to edit `/etc/hosts`.
 
-1. Open https://tinypki.localhost/code (accept the certificate warning for now), enter the code from the logs and
+1. Open https://tinypki.localhost/access (accept the certificate warning for now), enter the code from the logs and
    follow the steps to obtain your administrator certificate (`CN=tinyadmin`).
 2. Download the root certificate from https://tinypki.localhost/public/api/roots.pem and compare its SHA-256
    fingerprint with the one printed in the bootstrap box.
