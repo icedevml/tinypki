@@ -205,8 +205,8 @@ def main(argv=None) -> int:
                         "the same password; for a new Step CA whose provisioner nobody uses yet")
     p.add_argument("--provisioner", help="Use this existing JWK provisioner instead (manual mode)")
     p.add_argument("--provisioner-password-file", help="File with that provisioner's password")
-    p.add_argument("--max-duration", default="17760h",
-                   help="Max certificate duration for the managed provisioner (default: 17760h, ~2 years)")
+    p.add_argument("--max-duration", default="17520h",
+                   help="Max certificate duration for the managed provisioner (default: 17520h, 2 years)")
     p.add_argument("--first-admin", default=os.environ.get("TINYPKI_BOOTSTRAP_FIRST_ADMIN", "tinyadmin"),
                    help="Identity (CN) of the first panel administrator (default: tinyadmin)")
     p.add_argument("--wait", type=float, default=120, help="Seconds to wait for Step CA (default: 120)")
