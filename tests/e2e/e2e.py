@@ -1382,7 +1382,6 @@ services:
             admin("POST", "blueprints", 201, name="guests", **{**blueprint, "subject_mode": "SIMPLE_EMAIL"},
                   available_to_operators=True)
             admin("POST", "blueprints", 201, name="operators", **blueprint, grants_role="OPERATOR")
-            check(admin("DELETE", "identity-providers/GitHub", 400)["error"], "used by a blueprint")
             check(Browser(https).redeem("GET", "providers") == {"providers": ["GitHub", "Work / SSO"]}, "self-service")
 
         with step("access: certificates without an invitation (OAuth 2.0)"):
@@ -1565,6 +1564,49 @@ services:
             admin("GET", "admins", cert=olga)
             admin("PUT", "admins/olga/role", 204, role="OPERATOR")
             admin("GET", "admins", 403, olga)
+
+        with step("access: deleting identity providers ends access through them"):
+            def certificates(username: str) -> list[str]:
+                return next(a for a in admin("GET", "accounts")["accounts"] if a["username"] == username)["valid_certificates"]
+
+            def self_service_of(name: str):
+                return next(b for b in admin("GET", "blueprints")["blueprints"] if b["name"] == name)["self_service"]
+
+            path = "identity-providers/Work%20%2F%20SSO"
+            zoe_browser = Browser(https)
+            zoe_browser.sign_in(zoe, "Work / SSO")
+            check(admin("GET", f"{path}/usage") == {"blueprints": ["it"], "pending_invitations": 0, "valid_certificates": 1,
+                                                    "panel_certificates": 0}, "usage")
+            admin("DELETE", path, 204)
+            check(self_service_of("it") is None and self_service_of("members"), "only this provider's blueprint")
+            check(len(certificates("zoe")) == 1, "certificates stay valid")
+            zoe_browser.redeem("POST", "start", 403, blueprint="it")
+
+            # a panel user's certificate, a certificate about to be issued, and an invitation that is half-way redeemed
+            inv = invite("operators", **named("otto"), sign_in={"provider": "GitHub", "username": "otto"})
+            browser = Browser(https)
+            browser.redeem("POST", "init", redeem_code=inv["redeem_code"])
+            browser.sign_in(gh_user(9, "otto"))
+            otto = browser.collect(workdir, "otto", "/CN=otto", "DNS:otto")
+            late, half = Browser(https), Browser(https)
+            late.sign_in(gh_user(10, "lea", "staff"), "GitHub")
+            init = late.redeem("POST", "start", blueprint="members")
+            half.redeem("POST", "init", redeem_code=invite("guests", **to_email("hal@e2e.test"), sign_in={
+                "provider": "GitHub", "username": "hal"})["redeem_code"])
+            check(half.sign_in(gh_user(11, "hal"))["error"] is None, "signed in")
+            usage = admin("GET", "identity-providers/GitHub/usage")
+            check(usage == {"blueprints": ["members"], "pending_invitations": 1, "valid_certificates": 1,
+                            "panel_certificates": 1}, f"{usage}")
+            admin("DELETE", "identity-providers/GitHub?revoke_certificates=true", 204)
+            check(self_service_of("members") is None and admin("GET", "identity-providers")["providers"] == [], "deleted")
+            check(certificates("eve") == [] and len(certificates("otto")) == 1, "revoked, except for panel users")
+            check(https.json("GET", "/api/me", cert=otto)["role"] == "OPERATOR", "panel user")
+            _, csr = new_csr(workdir, "lea", "/CN=lea", "email:lea@e2e.test")
+            check(late.request("POST", "/public/api/redeem/client-side",
+                               body={"token": init["token"], "csr": open(csr).read()})[0] == 403, "about to be issued")
+            half.redeem("POST", "start", 403)
+            check(Browser(https).redeem("GET", "providers") == {"providers": []}, "no self-service")
+            admin("DELETE", "identity-providers/GitHub", 404)
 
         with step("access: doctor, and the migration in both directions"):
             out = dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", "--deep", check_rc=False)

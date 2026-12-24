@@ -8,6 +8,8 @@ interface ConfirmModalProps {
     /** What the user has to type to confirm. */
     expected: string;
     children?: ReactNode;
+    /** false: what is being confirmed hasn't been loaded yet. */
+    ready?: boolean;
     onConfirm: () => Promise<unknown>;
     onClose: () => void;
 }
@@ -20,11 +22,11 @@ export function ConfirmModal({open, onClose, ...props}: ConfirmModalProps) {
     return open && <ConfirmModalBody {...props} onClose={onClose} busy={busy} setBusy={setBusy}/>;
 }
 
-function ConfirmModalBody({title, okText, expected, children, onConfirm, onClose, busy, setBusy}:
+function ConfirmModalBody({title, okText, expected, children, ready = true, onConfirm, onClose, busy, setBusy}:
     Omit<ConfirmModalProps, "open"> & { busy: boolean; setBusy: (busy: boolean) => void }) {
     const [typed, setTyped] = useState("");
     const [error, setError] = useState<Error | null>(null);
-    const matches = typed.trim() === expected;
+    const matches = ready && typed.trim() === expected;
 
     const confirm = async () => {
         if (!matches || busy) {

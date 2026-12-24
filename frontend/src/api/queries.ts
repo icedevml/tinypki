@@ -3,7 +3,7 @@ import {keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClien
 import {request} from "./client";
 import type {
     Account, Admin, Blueprint, BlueprintSettings, CertificateDetails, CertificateList, CreatedInvitation, CRLStatus,
-    IdentityProvider, IdentityProviderSettings, IdentityProviderTest, IndexStatus, Invitation, InvitationCreate,
+    IdentityProvider, IdentityProviderSettings, IdentityProviderTest, IdentityProviderUsage, IndexStatus, Invitation, InvitationCreate,
     InvitationOptions, Me, NamePolicy, NamePolicyResponse, PanelRole, Provisioner, ProvisionerCreate, ProvisionerUpdate,
     StepAdmin, StepAdminType, StepCAStatus, StepProvisioner, StepProvisionerDetails, SuperAdminLogin, WebhookSettings,
 } from "./types";
@@ -89,6 +89,13 @@ export const useInvitationOptions = () => useQuery({
 export const useIdentityProviders = () => useQuery({
     queryKey: ["identity-providers"],
     queryFn: () => request<{ redirect_uri: string; providers: IdentityProvider[] }>("GET", "/api/identity-providers"),
+});
+
+export const useIdentityProviderUsage = (name: string) => useQuery({
+    queryKey: ["identity-provider-usage", name],
+    queryFn: () => request<IdentityProviderUsage>("GET", `/api/identity-providers/${enc(name)}/usage`),
+    // it's what the administrator confirms
+    gcTime: 0,
 });
 
 /** The result of the test that the browser has just come back from. */
@@ -184,8 +191,9 @@ export const useSaveIdentityProvider = () => useApiMutation(
 );
 
 export const useDeleteIdentityProvider = () => useApiMutation(
-    (name: string) => request<void>("DELETE", `/api/identity-providers/${enc(name)}`),
-    ["identity-providers", "invitation-options"],
+    ({name, revoke}: { name: string; revoke: boolean }) =>
+        request<void>("DELETE", `/api/identity-providers/${enc(name)}?revoke_certificates=${revoke}`),
+    ["identity-providers", "invitation-options", "blueprints", "invitations", "accounts", "certificates", "certificate", "admins"],
 );
 
 /** Returns the address to open. */

@@ -228,6 +228,14 @@ export interface IdentityProvider extends IdentityProviderSettings {
     name: string;
 }
 
+/** What deleting the provider affects. */
+export interface IdentityProviderUsage {
+    blueprints: string[];
+    pending_invitations: number;
+    valid_certificates: number;
+    panel_certificates: number;
+}
+
 export interface IdentityProviderTest {
     provider: string;
     error: string | null;

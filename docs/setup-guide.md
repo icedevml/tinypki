@@ -340,6 +340,16 @@ The "Accounts" page lists everybody who got a certificate by signing in, with th
 > removing them from a group. Block the account in TinyPKI: that revokes all certificates it obtained and prevents new ones.
 > A short validity (e.g. 30 days) limits how long a forgotten certificate works.
 
+### Ending access
+
+| To stop | |
+|---|---|
+| one person | Block the account: revokes its certificates and prevents new ones |
+| new certificates without an invitation | Turn off "Available without an invitation" in the blueprint |
+| everything through a provider | Delete the provider. Its blueprints then only work with invitations, and pending invitations that require signing in with it are deleted. You choose whether to revoke the certificates its users have; otherwise they work until they expire |
+
+Certificates of panel users are never revoked together with a provider: remove those people on the "Panel users" page.
+
 Changing a provider's issuer (or, with OAuth 2.0, its authorization URL) makes all of its accounts new ones, because ids are
 only unique within one provider.
 
