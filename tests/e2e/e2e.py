@@ -374,8 +374,10 @@ def test_bundle(args, workdir: str) -> None:
             check(len(algorithms) == len(set(algorithms)) and "Ed25519" in algorithms, f"{algorithms}")
             check(algorithms[0] == "ECDSA/P-384/SHA-384", f"default algorithm: {algorithms}")
             blueprints = https.json("GET", "/api/blueprints", cert=adm)["blueprints"]
-            check([(b["name"], b["grants_admin"], b["key_algorithm"]) for b in blueprints]
-                  == [("admin", True, algorithms[0])], f"bootstrap's blueprint: {blueprints}")
+            check([(b["name"], b["grants_admin"], b["key_algorithm"], b["not_after"]) for b in blueprints]
+                  == [("admin", True, algorithms[0], "1y")], f"bootstrap's blueprint: {blueprints}")
+            own = https.json("GET", "/api/step-ca/provisioners/tinypki", cert=adm)
+            check(own["max_duration"] == "17520h", f"longest validity: {own['max_duration']}")
             users = https.json("POST", "/api/blueprints", cert=adm, expect=201, body={
                 "name": "users", "provisioner_name": "tinypki", "subject_mode": "DEFAULT", "not_after": "1y"})
             check(not users["grants_admin"] and users["key_algorithm"] == algorithms[0], f"defaults: {users}")
@@ -405,13 +407,19 @@ def test_bundle(args, workdir: str) -> None:
             # hours, and what the provisioner or the API don't accept: too short, administrators by invitation
             two_hours = {"subject_mode": "DEFAULT", "not_after": "2h",
                          "req_default": {"subject_common_name": "hours", "subject_alt_names": ["dns:hours.lan"]}}
-            for wrong, expect in (({"not_after": "1m"}, 400), ({"not_after": "99y"}, 400), ({"grants_admin": True}, 422)):
+            for wrong, expect in (({"not_after": "1m"}, 400), ({"not_after": "731d"}, 400), ({"grants_admin": True}, 422)):
                 https.json("POST", "/api/invitations/users", cert=adm, expect=expect, body={**two_hours, **wrong})
             inv = https.json("POST", "/api/invitations/users", cert=adm, body=two_hours)
             hours = redeem_client_side(https, workdir, inv["redeem_code"], "hours", "/CN=hours", "DNS:hours.lan")
             cert = https.json("GET", f"/api/x509/certs/{serial_of(hours[0])}", cert=adm)
             valid = datetime.fromisoformat(cert["time_not_after"]) - datetime.fromisoformat(cert["time_not_before"])
             check(timedelta(hours=2) <= valid <= timedelta(hours=2, minutes=2), f"validity in hours: {valid}")
+            # the provisioner's longest validity can be used in full, however much certificates are backdated
+            https.json("POST", "/api/blueprints", cert=adm, expect=201, body={
+                "name": "longest", "provisioner_name": "tinypki", "subject_mode": "DEFAULT", "not_before": "-1h"})
+            for blueprint in ("users", "longest"):
+                inv = https.json("POST", f"/api/invitations/{blueprint}", cert=adm, body={**two_hours, "not_after": "2y"})
+                redeem_client_side(https, workdir, inv["redeem_code"], "longest", "/CN=hours", "DNS:hours.lan")
             https.json("POST", "/api/invitations/users", cert=adm, expect=422, body={
                 "subject_mode": "DEFAULT",
                 "req_default": {"subject_common_name": "x", "subject_alt_names": ["dns:not a name"]}})

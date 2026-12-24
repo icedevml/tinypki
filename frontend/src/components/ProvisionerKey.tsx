@@ -50,7 +50,9 @@ function KeyForm({provisioner, onSaved}: { provisioner: StepProvisionerDetails; 
             <Alert type="warning" showIcon style={{marginBottom: 24}} title={mode === "unpublish"
                 ? "The provisioner won't work in Step CLI any more, unless the key is given in a file. Keep a copy of the key if you may need it; TinyPKI doesn't show it."
                 : "The current key stops working immediately, for everyone who uses the provisioner in Step CLI or in scripts. Issued certificates stay valid."}/>
-            {mode !== "unpublish" && <KeyFields mode={mode} passwordRequired={!registered || needsPublishedKey}/>}
+            {mode !== "unpublish" && (
+                <KeyFields mode={mode} password={!registered || needsPublishedKey ? "required" : "optional"}/>
+            )}
             {mode === "generate" && registered && (
                 <Alert type="info" style={{marginBottom: 24}} title="TinyPKI's copy of the key is replaced too."/>
             )}

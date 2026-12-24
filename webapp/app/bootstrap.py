@@ -53,7 +53,7 @@ MANAGED_PROVISIONER = TINYPKI_MANAGED_PROVISIONER
 DEFAULT_FIRST_ADMIN = "tinyadmin"
 ACME_PROVISIONER = "acme"
 ADMIN_BLUEPRINT = "admin"
-MAX_ADMIN_VALIDITY = "365d"
+MAX_ADMIN_VALIDITY = "1y"
 
 
 class BootstrapError(RuntimeError):
@@ -73,7 +73,7 @@ class BootstrapOptions:
     provisioner: Optional[str] = None
     provisioner_password: Optional[str] = None
 
-    max_duration: str = "17760h"
+    max_duration: str = "17520h"
     first_admin: str = DEFAULT_FIRST_ADMIN
     wait_seconds: float = 120
 

@@ -45,7 +45,7 @@ def upgrade() -> None:
         name = next(n for n in itertools.chain(['admin'], (f'admin-{i}' for i in itertools.count(2))) if n not in names)
         conn.execute(sa.text(
             "INSERT INTO tinyblueprint (name, provisioner_name, not_before, not_after, invitation_validity, "
-            "key_algorithm, keygen_flow, subject_mode, grants_admin) VALUES (:name, :provisioner, '-1m', '365d', '7d', "
+            "key_algorithm, keygen_flow, subject_mode, grants_admin) VALUES (:name, :provisioner, '-1m', '1y', '7d', "
             "'ECDSA/P-384/SHA-384', 'CLIENT_SIDE', 'DEFAULT', true)"), {'name': name, 'provisioner': provisioner})
 
 

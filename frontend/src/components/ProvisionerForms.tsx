@@ -84,11 +84,11 @@ function CreateForm() {
                     </Form.Item>
                     {mode === "generate" && (
                         <Form.Item name="register" valuePropName="checked"
-                                   extra="TinyPKI keeps the key, encrypted, and can issue certificates through the provisioner.">
+                                   extra="Only TinyPKI has the key, and issues certificates with it. Otherwise you set a password, for use in Step CLI.">
                             <Checkbox>Use it in TinyPKI</Checkbox>
                         </Form.Item>
                     )}
-                    <KeyFields mode={mode} passwordRequired={!register}/>
+                    <KeyFields mode={mode} password={register ? "hidden" : "required"}/>
                 </>
             )}
             <Flex vertical gap={16}>
@@ -107,16 +107,20 @@ export const keyFromForm = (values: KeyValues): ProvisionerKey =>
         : {mode: "import", public_key: values.public_key ?? "", encrypted_key: values.encrypted_key ?? ""};
 
 /** Fields named algorithm, password, public_key and encrypted_key. */
-export const KeyFields = ({mode, passwordRequired}: { mode: string; passwordRequired: boolean }) => mode === "generate" ? (
+export const KeyFields = ({mode, password}: {
+    mode: string; password: "required" | "optional" | "hidden";
+}) => mode === "generate" ? (
     <>
         <Form.Item name="algorithm" label="Key algorithm" rules={[{required: true}]}
                    extra="Signs requests for certificates. Keys of the certificates themselves are chosen in blueprints.">
             <Select options={KEY_ALGORITHMS}/>
         </Form.Item>
-        <Form.Item name="password" label="Password" rules={[{required: passwordRequired}, {min: MIN_PASSWORD}]}
-                   extra={`${passwordRequired ? "" : "Optional. "}With a password, Step CA publishes the key encrypted with it, so that the provisioner works in Step CLI. TinyPKI doesn't store the password.`}>
-            <Input.Password autoComplete="new-password"/>
-        </Form.Item>
+        {password !== "hidden" && (
+            <Form.Item name="password" label="Password" rules={[{required: password === "required"}, {min: MIN_PASSWORD}]}
+                       extra={`${password === "required" ? "" : "Optional. "}With a password, Step CA publishes the key encrypted with it, so that the provisioner works in Step CLI. TinyPKI doesn't store the password.`}>
+                <Input.Password autoComplete="new-password"/>
+            </Form.Item>
+        )}
     </>
 ) : (
     <>
