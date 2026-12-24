@@ -1,16 +1,19 @@
 from typing import Annotated, Optional
 
 import jmespath
-from fastapi import APIRouter, Body, Depends, Path, Request, Response
+from fastapi import APIRouter, Body, Depends, Path, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlmodel import Session, select
 
-from ..dbmodels.tinypki import EnrollmentKind, IdentityProvider, ProviderKind
+from ..dbmodels.tinypki import Account, EnrollmentKind, IdentityProvider, InvitationStatus, ProviderKind, TinyInvitation
 from ..dependencies import get_session
+from ..internal.account_revocation import REVOCATION_ERRORS, revoke_account_certificates, split_by_panel_access
 from ..internal.api_examples import errors, examples
-from ..internal.enrollment import begin_sign_in, get_enrollment, self_service_blueprints, start_enrollment
+from ..internal.enrollment import begin_sign_in, get_enrollment, self_service_blueprints, start_enrollment, utc_now
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.identity import ATTRIBUTE_NAME, Profile, encrypt_client_secret, redirect_uri
+from ..internal.invitation_logic import delete_invitation
+from ..internal.self_service import cancel_pending
 from ..internal.validators import NonEmptyStr
 from ..middleware import app_logger
 
@@ -169,22 +172,80 @@ def route_api_update_identity_provider(
     return _save(session, _get_provider(session, name), body, request)
 
 
+class ProviderUsage(BaseModel):
+    blueprints: list[str] = Field(examples=[["members"]], description="Available without an invitation to its users")
+    pending_invitations: int = Field(examples=[2], description="Not redeemed yet, and require signing in with it")
+    valid_certificates: int = Field(examples=[14], description="Obtained by accounts that last signed in with it, without "
+                                                               "the ones of panel users")
+    panel_certificates: int = Field(examples=[0], description="The same accounts' certificates with names of panel users")
+
+
+def _pending_invitations(session: Session, name: str) -> list[int]:
+    pending = session.exec(select(TinyInvitation).where(
+        TinyInvitation.status.in_([InvitationStatus.CREATED, InvitationStatus.OPENED]),
+        TinyInvitation.expires_at > utc_now(), TinyInvitation.sign_in.is_not(None))).all()
+    return [i.id for i in pending if i.sign_in["provider"] == name]
+
+
+def _account_ids(session: Session, name: str) -> list[int]:
+    return list(session.exec(select(Account.id).where(Account.provider_name == name)).all())
+
+
+@router.get("/api/identity-providers/{name:path}/usage", summary="What deleting an identity provider would affect",
+            responses=errors((404, TinyPKIErrorReason.OBJECT_NOT_FOUND)))
+def route_api_identity_provider_usage(name: ProviderName, session: Session = Depends(get_session)) -> ProviderUsage:
+    _get_provider(session, name)
+    ordinary, panel = split_by_panel_access(session, _account_ids(session, name))
+    return ProviderUsage(blueprints=[b.name for b, _ in self_service_blueprints(session, name)],
+                         pending_invitations=len(_pending_invitations(session, name)),
+                         valid_certificates=len(ordinary), panel_certificates=len(panel))
+
+
 @router.delete("/api/identity-providers/{name:path}", status_code=204, summary="Delete an identity provider",
-               responses=errors((400, TinyPKIErrorReason.UNABLE_TO_DELETE_RESOURCE_HAS_DEPENDENCIES),
-                                (404, TinyPKIErrorReason.OBJECT_NOT_FOUND)))
-def route_api_delete_identity_provider(name: ProviderName, request: Request, session: Session = Depends(get_session)):
+               responses=errors((404, TinyPKIErrorReason.OBJECT_NOT_FOUND), *REVOCATION_ERRORS))
+async def route_api_delete_identity_provider(
+        name: ProviderName, request: Request,
+        revoke_certificates: Annotated[bool, Query(
+            description="Also revoke the valid certificates of accounts that last signed in with it (reason: "
+                        "affiliationChanged), except those of panel users")] = False,
+        session: Session = Depends(get_session)):
     """
-    Refused while a blueprint uses it. Pending invitations that require signing in with it can't be redeemed any more;
-    certificates that were issued stay valid.
+    Nobody can get a certificate with it any more: blueprints that were available to its users without an invitation can
+    only be used for invitations from now on, and pending invitations that require signing in with it are deleted.
+    Certificates that were issued stay valid, unless revoke_certificates is set. If revoking fails, the provider remains,
+    without the blueprints and invitations, and the request can be repeated.
     """
     provider = _get_provider(session, name)
+    account_ids = _account_ids(session, name)
 
-    if self_service_blueprints(session, name):
-        raise TinyPKIError(400, TinyPKIErrorReason.UNABLE_TO_DELETE_RESOURCE_HAS_DEPENDENCIES)
+    # first, so that no certificate is issued after the existing ones have been looked up
+    blueprints = [b for b, _ in self_service_blueprints(session, name)]
+
+    for blueprint in blueprints:
+        blueprint.self_service = None
+        session.add(blueprint)
+
+    session.commit()
+    blueprint_names = [b.name for b in blueprints]
+
+    for account_id in account_ids:
+        cancel_pending(session, account_id)
+
+    invitations = _pending_invitations(session, name)
+
+    for invitation_id in invitations:
+        try:
+            await delete_invitation(session, invitation_id)
+        except TinyPKIError:
+            # redeemed in the meantime
+            pass
+
+    revoked = await revoke_account_certificates(session, account_ids, except_panel_users=True) if revoke_certificates else []
 
     session.delete(provider)
     session.commit()
-    app_logger.info("Identity provider deleted", name=name, by=request.state.auth_client_cert["identity"])
+    app_logger.info("Identity provider deleted", name=name, blueprints=blueprint_names, deleted_invitations=invitations,
+                    revoked_certificates=revoked, by=request.state.auth_client_cert["identity"])
 
 
 class TestStartResponse(BaseModel):

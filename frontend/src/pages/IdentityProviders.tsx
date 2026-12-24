@@ -1,13 +1,13 @@
 import {DeleteOutlined, EditOutlined, ExperimentOutlined, PlusOutlined} from "@ant-design/icons";
 import {
-    Alert, App, Button, Card, Drawer, Flex, Form, Input, Select, Skeleton, Table, type TableColumnsType, Tooltip, Typography,
+    Alert, App, Button, Card, Checkbox, Drawer, Flex, Form, Input, Select, Skeleton, Table, type TableColumnsType, Tooltip, Typography,
 } from "antd";
 import {useState} from "react";
 import {useSearchParams} from "react-router";
 
 import {
-    useDeleteIdentityProvider, useIdentityProviders, useIdentityProviderTest, useSaveIdentityProvider,
-    useTestIdentityProvider,
+    useDeleteIdentityProvider, useIdentityProviders, useIdentityProviderTest, useIdentityProviderUsage,
+    useSaveIdentityProvider, useTestIdentityProvider,
 } from "../api/queries";
 import type {IdentityProvider, ProviderKind} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
@@ -237,12 +237,65 @@ function TestResult() {
     );
 }
 
+const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
+function DeleteProvider({name, onClose}: { name: string; onClose: () => void }) {
+    const {message} = App.useApp();
+    const {data: usage, error} = useIdentityProviderUsage(name);
+    const deleteProvider = useDeleteIdentityProvider();
+    const [revoke, setRevoke] = useState(false);
+
+    return (
+        <ConfirmModal
+            open
+            title={`Delete identity provider ${name}?`}
+            okText={revoke ? "Delete and revoke" : "Delete"}
+            expected={name}
+            ready={!!usage}
+            onClose={onClose}
+            onConfirm={async () => {
+                await deleteProvider.mutateAsync({name, revoke});
+                message.success("Identity provider deleted");
+            }}
+        >
+            <Typography.Paragraph>Nobody will be able to get a certificate by signing in with it.</Typography.Paragraph>
+            {error && <QueryError error={error}/>}
+            {!usage && !error && <Skeleton active/>}
+            {usage && <>
+                {(usage.blueprints.length > 0 || usage.pending_invitations > 0) && (
+                    <ul style={{paddingInlineStart: 20}}>
+                        {usage.blueprints.length > 0 && <li>
+                            Only invitations will work with {usage.blueprints.length === 1 ? "the blueprint" : "the blueprints"}
+                            {" "}<strong>{usage.blueprints.join(", ")}</strong>; the conditions set there are lost.
+                        </li>}
+                        {usage.pending_invitations > 0 && <li>
+                            {count(usage.pending_invitations, "pending invitation")} requiring it will be deleted.
+                        </li>}
+                    </ul>
+                )}
+                {usage.valid_certificates > 0 && (
+                    <Form.Item extra="Otherwise they work until they expire. Revoking can't be undone.">
+                        <Checkbox checked={revoke} onChange={(e) => setRevoke(e.target.checked)}>
+                            Also revoke {count(usage.valid_certificates, "valid certificate")} of its users
+                        </Checkbox>
+                    </Form.Item>
+                )}
+                {usage.panel_certificates > 0 && (
+                    <Typography.Paragraph type="secondary">
+                        {count(usage.panel_certificates, "certificate")} of panel users won't be revoked. Remove their access on
+                        the page Panel users.
+                    </Typography.Paragraph>
+                )}
+            </>}
+        </ConfirmModal>
+    );
+}
+
 export default function IdentityProviders() {
     const {message} = App.useApp();
     const {data, error, isPending, refetch} = useIdentityProviders();
     const [params, setParams] = useSearchParams();
     const test = useTestIdentityProvider();
-    const deleteProvider = useDeleteIdentityProvider();
     const [editing, setEditing] = useState<{ open: boolean; provider: IdentityProvider | null }>({open: false, provider: null});
     const [deleting, setDeleting] = useState<IdentityProvider | null>(null);
     const close = () => setEditing((state) => ({...state, open: false}));
@@ -305,24 +358,7 @@ export default function IdentityProviders() {
                     onClose={() => setParams({}, {replace: true})}>
                 <TestResult/>
             </Drawer>
-            {deleting && (
-                <ConfirmModal
-                    open
-                    title={`Delete identity provider ${deleting.name}?`}
-                    okText="Delete"
-                    expected={deleting.name}
-                    onClose={() => setDeleting(null)}
-                    onConfirm={async () => {
-                        await deleteProvider.mutateAsync(deleting.name);
-                        message.success("Identity provider deleted");
-                    }}
-                >
-                    <Typography.Paragraph>
-                        Pending invitations that require signing in with it can't be redeemed any more. Certificates that
-                        were issued stay valid. A provider that a blueprint uses can't be deleted.
-                    </Typography.Paragraph>
-                </ConfirmModal>
-            )}
+            {deleting && <DeleteProvider name={deleting.name} onClose={() => setDeleting(null)}/>}
         </Page>
     );
 }

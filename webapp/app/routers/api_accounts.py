@@ -1,23 +1,20 @@
-import asyncio
 from datetime import datetime
 from typing import Annotated, Optional
 
-import httpx
 from fastapi import APIRouter, Depends, Path, Query, Request
 from pydantic import BaseModel, Field
 from sqlmodel import Session, func, or_, select
 
-from ..dbmodels.tinypki import Account, InvitationStatus, TinyInvitation
+from ..dbmodels.tinypki import Account
 from ..dependencies import get_session
 from ..internal.access import is_operator, operator_access
+from ..internal.account_revocation import REVOCATION_ERRORS, revoke_account_certificates
 from ..internal.admins import is_panel_certificate
 from ..internal.api_examples import ISSUED_AT, SERIAL_NO, errors
 from ..internal.enrollment import utc_now
-from ..internal.exc import NoDefaultProvisioner, RevokeReqStalledError, TinyPKIError, TinyPKIErrorReason
+from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.self_service import account_certificates, cancel_pending
-from ..internal.x509_revoke import common_revoke
 from ..middleware import app_logger
-from ..stepapi.revoke import CertAlreadyRevokedError, RevocationReason
 
 router = APIRouter()
 
@@ -81,9 +78,7 @@ AccountId = Annotated[int, Path(examples=[7])]
              responses=errors(
                  (403, TinyPKIErrorReason.PANEL_USER_PROTECTED),
                  (404, TinyPKIErrorReason.OBJECT_NOT_FOUND),
-                 (404, TinyPKIErrorReason.NO_DEFAULT_PROVISIONER),
-                 (500, TinyPKIErrorReason.REVOKE_REQ_STALLED),
-                 (502, TinyPKIErrorReason.REVOKE_GENERIC_ERR)))
+                 *REVOCATION_ERRORS))
 @operator_access
 async def route_api_block_account(account_id: AccountId, request: Request, session: Session = Depends(get_session)):
     """
@@ -103,32 +98,7 @@ async def route_api_block_account(account_id: AccountId, request: Request, sessi
     session.commit()
     cancel_pending(session, account_id)
 
-    for _ in range(20):
-        # a certificate that Step CA is issuing at this moment has to be revoked too
-        if not session.exec(select(TinyInvitation.id).where(
-                TinyInvitation.account_id == account_id, TinyInvitation.status == InvitationStatus.LOCKED,
-                TinyInvitation.expires_at > utc_now())).first():
-            break
-        session.rollback()
-        await asyncio.sleep(0.5)
-
-    serials = [c.serial_no for c in account_certificates(session, [account_id], utc_now())[account_id]]
-
-    for serial_no in serials:
-        try:
-            await common_revoke(session, serial_no, RevocationReason.affiliationChanged)
-        except CertAlreadyRevokedError:
-            pass
-        except NoDefaultProvisioner:
-            raise TinyPKIError(404, TinyPKIErrorReason.NO_DEFAULT_PROVISIONER)
-        except RevokeReqStalledError:
-            raise TinyPKIError(500, TinyPKIErrorReason.REVOKE_REQ_STALLED)
-        except TinyPKIError:
-            raise
-        except (RuntimeError, httpx.HTTPError) as e:
-            app_logger.exception("Unable to revoke an account's certificate", serial_no=serial_no, exc_info=e)
-            raise TinyPKIError(502, TinyPKIErrorReason.REVOKE_GENERIC_ERR)
-
+    serials = await revoke_account_certificates(session, [account_id])
     app_logger.info("Account blocked", account_id=account_id, revoked_certificates=serials,
                     by=request.state.auth_client_cert["identity"])
 
