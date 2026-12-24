@@ -11,7 +11,8 @@ import {CreateProvisionerDrawer, RegisterProvisionerDrawer} from "../components/
 import {ForgetProvisionerButton} from "../components/ForgetProvisioner";
 import {SignInPermissionButton} from "../components/SignInPermission";
 import {Empty, Tags} from "../components/Tags";
-import {formatDuration, provisionerUrl} from "../lib/stepca";
+import {formatDuration} from "../lib/duration";
+import {provisionerUrl} from "../lib/stepca";
 
 export default function Provisioners() {
     const {data, error, isPending, refetch} = useStepProvisioners();

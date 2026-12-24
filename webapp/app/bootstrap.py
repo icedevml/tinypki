@@ -8,14 +8,17 @@ password once, to:
   2. create a Step CA admin (type ADMIN, not SUPER_ADMIN) bound to that provisioner, so that TinyPKI
      can manage provisioners later with short-lived certificates it issues to itself,
   3. make sure an ACME provisioner exists (used by the reverse proxy for the panel's certificate).
+With rotate_admin_key (the bundle, whose Step CA is new), the super admin's provisioner first gets a P-384 key,
+encrypted with the same password, instead of the P-256 one that Step CA creates.
 
 Manual mode registers an existing JWK provisioner by name and password instead.
 
-Both modes then create a default blueprint and an invitation for the first panel administrator.
+Both modes then create a blueprint for administrators and an invitation for the first panel administrator.
 Every step is idempotent: running bootstrap again repairs what's missing and changes nothing else.
 """
 import asyncio
 import base64
+import itertools
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -25,29 +28,32 @@ import httpx
 import structlog
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
-from jwcrypto import jwk
-from sqlmodel import Session, select, func
+from sqlmodel import Session, select
 
 from .config import (STEPCA_URL, TINYPKI_STEP_ADMIN_SUBJECT, TINYPKI_PUBLIC_URL, TINYPKI_MANAGED_PROVISIONER, TINYPKI_CRL_URL,
                      LOG_NAME)
 from .dbmodels.tinypki import TinyBlueprint, TinyJWKProvisioner, KeygenFlow, SubjectMode
 from .dependencies import engine
 from .internal.admins import sign_in_provisioners
+from .internal.duration import shorter_duration
 from .internal.exc import TinyPKIError
 from .internal.invitation_logic import create_invitation
+from .internal.key_spec import DEFAULT_KEY_ALGORITHM
 from .internal.provisioner_store import save_provisioner, load_provisioner
 from .internal.settings import get_setting, set_setting, SETTING_BOOTSTRAP
+from .internal.step_ca_config import generate_key
 from .internal.x509_template import CSR_SUBJECT, crl_idp_urls, render
 from .stepapi.admin import StepAdminClient, issue_admin_identity, ADMIN_TYPE_ADMIN
 from .stepapi.ca_fingerprint import get_step_ca_root_pem, get_step_ca_verify
-from .stepapi.provisioner import get_provisioner_jwk
+from .stepapi.provisioner import encrypt_jwk, get_provisioner_jwk
 
 logger = structlog.stdlib.get_logger(LOG_NAME)
 
 MANAGED_PROVISIONER = TINYPKI_MANAGED_PROVISIONER
 DEFAULT_FIRST_ADMIN = "tinyadmin"
 ACME_PROVISIONER = "acme"
-DEFAULT_BLUEPRINT = "default"
+ADMIN_BLUEPRINT = "admin"
+MAX_ADMIN_VALIDITY = "365d"
 
 
 class BootstrapError(RuntimeError):
@@ -60,6 +66,8 @@ class BootstrapOptions:
     admin_provisioner: Optional[str] = None
     admin_subject: str = "step"
     admin_password: Optional[str] = None
+    # replace that provisioner's P-256 key, only when bootstrapping for the first time
+    rotate_admin_key: bool = False
 
     # manual mode: an existing JWK provisioner TinyPKI should use
     provisioner: Optional[str] = None
@@ -165,8 +173,7 @@ async def _ensure_managed_provisioner(sa: StepAdminClient, opts: BootstrapOption
         await sa.delete_provisioner(MANAGED_PROVISIONER)
         result.actions.append(f"Deleted provisioner '{MANAGED_PROVISIONER}' whose key TinyPKI didn't hold")
 
-    key = jwk.JWK.generate(kty="EC", crv="P-256", alg="ES256", use="sig")
-    key["kid"] = key.thumbprint()
+    key = generate_key()
     public = key.export_public(as_dict=True)
 
     created = await sa.create_provisioner({
@@ -191,6 +198,33 @@ async def _ensure_managed_provisioner(sa: StepAdminClient, opts: BootstrapOption
 
     result.actions.append(f"Created provisioner '{MANAGED_PROVISIONER}' (key stored in TinyPKI only)")
     return provisioner
+
+
+async def _rotate_admin_key(sa: StepAdminClient, provisioner: dict, opts: BootstrapOptions,
+                            result: BootstrapResult) -> bool:
+    """
+    Step CA always creates its first provisioner with a P-256 key. Nobody has used it yet in a new installation, so
+    it's replaced at once. The password stays the same, so nothing changes for Step CLI. Returns whether it was replaced.
+    """
+    name = opts.admin_provisioner
+
+    if (provisioner["key"].get("kty"), provisioner["key"].get("crv")) != ("EC", "P-256"):
+        return False
+
+    with Session(engine) as session:
+        if load_provisioner(session, name):
+            # TinyPKI's copy of the key would stop working
+            return False
+
+    key = generate_key()
+    record = await sa.get_provisioner(name)
+    record["details"] = {"JWK": {
+        "publicKey": _b64(json.dumps(key.export_public(as_dict=True))),
+        "encryptedPrivateKey": _b64(encrypt_jwk(key, opts.admin_password)),
+    }}
+    await sa.update_provisioner(name, record)
+    result.actions.append(f"Replaced the P-256 key of provisioner '{name}' with a P-384 one (same password)")
+    return True
 
 
 async def _ensure_acme_provisioner(sa: StepAdminClient, result: BootstrapResult) -> None:
@@ -239,57 +273,71 @@ def _ensure_sign_in(provisioner_name: str, result: BootstrapResult) -> None:
     result.actions.append(f"Allowed signing in to TinyPKI with certificates of provisioner '{provisioner_name}'")
 
 
-def _ensure_default_blueprint(provisioner_name: str, result: BootstrapResult) -> TinyBlueprint:
-    with Session(engine) as session:
-        blueprint = session.get(TinyBlueprint, DEFAULT_BLUEPRINT)
+def _create_admin_blueprint(session: Session, provisioner_name: str) -> TinyBlueprint:
+    # the name may be taken by a blueprint for something else
+    names = set(session.exec(select(TinyBlueprint.name)).all())
+    name = ADMIN_BLUEPRINT if ADMIN_BLUEPRINT not in names else next(
+        n for n in (f"{ADMIN_BLUEPRINT}-{i}" for i in itertools.count(2)) if n not in names)
 
-        if blueprint:
-            return blueprint
-
-        if session.exec(select(func.count()).select_from(TinyBlueprint)).one() > 0:
-            blueprint = session.exec(select(TinyBlueprint)).first()
-            return blueprint
-
-        blueprint = TinyBlueprint(
-            name=DEFAULT_BLUEPRINT,
-            provisioner_name=provisioner_name,
-            not_before="-1m",
-            not_after_days=365,
-            invitation_validity_days=7,
-            key_algorithm="ECDSA/P-256/SHA-256",
-            keygen_flow=KeygenFlow.CLIENT_SIDE,
-            subject_mode=SubjectMode.DEFAULT,
-        )
-        session.add(blueprint)
-        session.commit()
-        session.refresh(blueprint)
-
-    result.actions.append(f"Created blueprint '{DEFAULT_BLUEPRINT}'")
+    blueprint = TinyBlueprint(
+        name=name,
+        provisioner_name=provisioner_name,
+        not_before="-1m",
+        not_after=MAX_ADMIN_VALIDITY,
+        invitation_validity="7d",
+        key_algorithm=DEFAULT_KEY_ALGORITHM,
+        keygen_flow=KeygenFlow.CLIENT_SIDE,
+        subject_mode=SubjectMode.DEFAULT,
+        grants_admin=True,
+    )
+    session.add(blueprint)
+    session.commit()
+    session.refresh(blueprint)
     return blueprint
+
+
+def _admin_blueprints(session: Session) -> list[TinyBlueprint]:
+    return list(session.exec(select(TinyBlueprint).where(TinyBlueprint.grants_admin == True)  # noqa: E712
+                             .order_by(TinyBlueprint.name)).all())
+
+
+def _ensure_admin_blueprint(provisioner_name: str, result: BootstrapResult) -> None:
+    with Session(engine) as session:
+        if _admin_blueprints(session):
+            return
+
+        allowed = sign_in_provisioners(session)
+        blueprint = _create_admin_blueprint(session, provisioner_name if provisioner_name in allowed else allowed[0])
+        result.actions.append(f"Created blueprint '{blueprint.name}' for administrators")
 
 
 async def create_admin_invitation(identity: str, created_by: Optional[str] = None) -> dict:
     """Invitation that makes `identity` a panel administrator (CN and DNS SAN = identity)."""
     with Session(engine) as session:
-        blueprints = session.exec(select(TinyBlueprint).order_by(TinyBlueprint.name)).all()
-
-        if not blueprints:
-            raise BootstrapError("No blueprint exists; run bootstrap first.")
-
-        # the default one, if its certificates can sign in
+        blueprints = _admin_blueprints(session)
         allowed = sign_in_provisioners(session)
+
+        if not blueprints and allowed:
+            # deleted; this is how access is regained, so it must not depend on it
+            blueprints = [_create_admin_blueprint(
+                session, MANAGED_PROVISIONER if MANAGED_PROVISIONER in allowed else allowed[0])]
+
         usable = [b for b in blueprints if b.provisioner_name in allowed]
-        blueprint = next((b for b in usable if b.name == DEFAULT_BLUEPRINT), usable[0] if usable else None)
+        blueprint = next((b for b in usable if b.name == ADMIN_BLUEPRINT), usable[0] if usable else None)
 
         if not blueprint:
-            raise BootstrapError("No blueprint uses a provisioner that is allowed for signing in to TinyPKI. Allow one "
-                                 "of theirs with `python -m app.cli allow-sign-in <provisioner>`: "
-                                 f"{', '.join(sorted({b.provisioner_name for b in blueprints}))}.")
+            names = {b.provisioner_name for b in blueprints} or set(session.exec(select(TinyJWKProvisioner.name)).all())
 
-        not_after_days = min(blueprint.not_after_days, 365)
+            if not names:
+                raise BootstrapError("TinyPKI holds no provisioner; run bootstrap first.")
+
+            raise BootstrapError("No blueprint for administrators uses a provisioner that is allowed for signing in to "
+                                 "TinyPKI. Allow one with `python -m app.cli allow-sign-in <provisioner>`: "
+                                 f"{', '.join(sorted(names))}.")
+
         invitation, code = await create_invitation(
-            session, blueprint, not_after_days, identity, [f"dns:{identity}"],
-            grants_admin=True, created_by=created_by,
+            session, blueprint, shorter_duration(blueprint.not_after, MAX_ADMIN_VALIDITY), identity, [f"dns:{identity}"],
+            created_by=created_by,
         )
 
         return {
@@ -330,6 +378,12 @@ async def bootstrap(opts: BootstrapOptions) -> BootstrapResult:
         superadmin_provisioner = await get_provisioner_jwk(opts.admin_provisioner, password=opts.admin_password)
         superadmin = StepAdminClient(await issue_admin_identity(superadmin_provisioner, opts.admin_subject))
 
+        if (opts.rotate_admin_key and not state.get("completed_at")
+                and await _rotate_admin_key(superadmin, superadmin_provisioner, opts, result)):
+            # certificates issued with the old key aren't an administrator's any more
+            superadmin_provisioner = await get_provisioner_jwk(opts.admin_provisioner, password=opts.admin_password)
+            superadmin = StepAdminClient(await issue_admin_identity(superadmin_provisioner, opts.admin_subject))
+
         provisioner = await _ensure_managed_provisioner(superadmin, opts, result)
         await _ensure_step_admin(superadmin, provisioner, result)
         await _ensure_acme_provisioner(superadmin, result)
@@ -350,7 +404,7 @@ async def bootstrap(opts: BootstrapOptions) -> BootstrapResult:
         result.actions.append(f"Registered provisioner '{provisioner_name}'")
 
     _ensure_sign_in(provisioner_name, result)
-    _ensure_default_blueprint(provisioner_name, result)
+    _ensure_admin_blueprint(provisioner_name, result)
 
     if not state.get("admin_invitation_created"):
         await _create_first_admin_invitation(first_admin, result)

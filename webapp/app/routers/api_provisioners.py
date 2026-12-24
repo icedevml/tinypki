@@ -1,7 +1,8 @@
 from datetime import datetime, timezone
+from typing import Annotated
 
 import psycopg2
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
@@ -10,6 +11,7 @@ from ..config import TINYPKI_MANAGED_PROVISIONER
 from ..dbmodels.tinypki import TinyJWKProvisioner
 from ..dependencies import get_session
 from ..internal.admins import check_not_last_sign_in_provisioner, set_sign_in
+from ..internal.api_examples import errors
 from ..internal.exc import ProvisionerNotFound, TinyPKIError, TinyPKIErrorReason
 from ..internal.provisioner_store import save_provisioner
 from ..internal.validators import NonEmptyStr
@@ -21,9 +23,9 @@ router = APIRouter()
 
 class ProvisionerOut(BaseModel):
     name: str = Field(examples=["tinypki"])
-    is_default: bool
-    allows_sign_in: bool = Field(description="Administrators can sign in to TinyPKI with certificates issued through it")
-    registered_at: datetime
+    is_default: bool = Field(examples=[True], description="Certificates are revoked through it")
+    allows_sign_in: bool = Field(examples=[True], description="Administrators can sign in to TinyPKI with certificates issued through it")
+    registered_at: datetime = Field(examples=["2026-01-05T09:12:43.917264"])
 
     model_config = {"from_attributes": True}
 
@@ -33,8 +35,8 @@ class ListProvisionersResponse(BaseModel):
 
 
 class ProvisionerCreateRequest(BaseModel):
-    name: NonEmptyStr = Field(description="Name of an existing JWK provisioner in Step CA")
-    password: str = Field(min_length=1, description="Password of the provisioner's encrypted key")
+    name: NonEmptyStr = Field(examples=["office"], description="Name of an existing JWK provisioner in Step CA")
+    password: str = Field(min_length=1, examples=["the-provisioner-password"], description="Password of the provisioner's encrypted key")
     make_default: bool = Field(default=False, description="The first registered provisioner is always the default one")
 
 
@@ -45,7 +47,11 @@ def route_api_list_provisioners(session: Session = Depends(get_session)) -> List
     ).all()))
 
 
-@router.post("/api/provisioners", status_code=201, summary="Register a JWK provisioner")
+@router.post("/api/provisioners", status_code=201, summary="Register a JWK provisioner", responses=errors(
+    (400, TinyPKIErrorReason.PROVISIONER_FAILED_LOGIN),
+    (400, TinyPKIErrorReason.UNSUPPORTED_PROVISIONER_KEY),
+    (409, TinyPKIErrorReason.PROVISIONER_ALREADY_EXISTS),
+))
 async def route_api_create_provisioner(
         body: ProvisionerCreateRequest,
         session: Session = Depends(get_session)
@@ -72,13 +78,21 @@ def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+_NAME = Path(examples=["office"])
+
+
 class SignInRequest(BaseModel):
-    allowed: bool
+    allowed: bool = Field(examples=[True])
 
 
 @router.put("/api/provisioners/{name:path}/sign-in", status_code=204,
-            summary="Allow or forbid signing in with a provisioner's certificates")
-def route_api_set_sign_in(name: str, body: SignInRequest, request: Request, session: Session = Depends(get_session)):
+            summary="Allow or forbid signing in with a provisioner's certificates", responses=errors(
+                (404, TinyPKIErrorReason.OBJECT_NOT_FOUND),
+                (409, TinyPKIErrorReason.ADMIN_NAME_HAS_CERTIFICATES),
+                (409, TinyPKIErrorReason.LAST_SIGN_IN_PROVISIONER),
+            ))
+def route_api_set_sign_in(name: Annotated[str, _NAME], body: SignInRequest, request: Request,
+                          session: Session = Depends(get_session)):
     """
     Anyone who has the provisioner's password can issue a certificate with an administrator's name through it, with
     Step CLI, and sign in to TinyPKI when this is allowed. Refused while valid certificates with names of administrators
@@ -94,8 +108,13 @@ def route_api_set_sign_in(name: str, body: SignInRequest, request: Request, sess
                     by=request.state.auth_client_cert["identity"])
 
 
-@router.delete("/api/provisioners/{name:path}", status_code=204, summary="Remove a registered JWK provisioner")
-def route_api_delete_provisioner(name: str, session: Session = Depends(get_session)):
+@router.delete("/api/provisioners/{name:path}", status_code=204, summary="Remove a registered JWK provisioner",
+               responses=errors(
+                   (400, TinyPKIErrorReason.UNABLE_TO_DELETE_RESOURCE_HAS_DEPENDENCIES),
+                   (404, TinyPKIErrorReason.OBJECT_NOT_FOUND),
+                   (409, TinyPKIErrorReason.LAST_SIGN_IN_PROVISIONER),
+               ))
+def route_api_delete_provisioner(name: Annotated[str, _NAME], session: Session = Depends(get_session)):
     """
     Removes TinyPKI's copy of the key only; the provisioner itself stays in Step CA. If it was the default one,
     another registered provisioner becomes the default (TinyPKI's own, or else the one registered first), because

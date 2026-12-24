@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 
 from pydantic import AfterValidator, StringConstraints
 
+from .duration import parse_duration
 from .san_utils import map_san
 
 _DNS_LABEL = r'[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?'
@@ -58,6 +59,21 @@ def validate_go_duration(value: str) -> str:
     return value
 
 
+MAX_DURATION = "100y"
+
+
+def validate_duration(value: str) -> str:
+    try:
+        seconds = parse_duration(value)
+    except ValueError:
+        raise ValueError("invalid duration (expected a number and a unit: m, h, d or y, e.g. 12h or 90d)")
+
+    if not 0 < seconds <= parse_duration(MAX_DURATION):
+        raise ValueError(f"the duration must be greater than 0 and at most {MAX_DURATION}")
+
+    return value
+
+
 def _san_value(prefix: str):
     def validate(value: str) -> str:
         return validate_subject_alt_name(f"{prefix}:{value}").partition(":")[2]
@@ -68,6 +84,8 @@ def _san_value(prefix: str):
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 SubjectAltName = Annotated[str, AfterValidator(validate_subject_alt_name)]
 GoDuration = Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(validate_go_duration)]
+# TinyPKI's own durations: Go's notation with days and years added (internal/duration.py)
+Duration = Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(validate_duration)]
 # the value alone, for requests that name only one DNS name or e-mail address
 DNSNameStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1), AfterValidator(_san_value("dns"))]
 EmailStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1), AfterValidator(_san_value("email"))]

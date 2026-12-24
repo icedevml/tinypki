@@ -35,3 +35,11 @@ html, body, #root {
     grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
     column-gap: 16px;
 }
+
+/* long keys and signatures; the width of 21 bytes, so that lines break between them */
+.hex {
+    display: inline-block;
+    max-width: 63ch;
+    word-break: normal;
+    overflow-wrap: anywhere;
+}

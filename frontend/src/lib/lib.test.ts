@@ -3,10 +3,11 @@ import {describe, expect, it} from "vitest";
 import {parseError} from "../api/client";
 import type {Certificate, Invitation} from "../api/types";
 import {certificateStatus, certificateTitle, flatten, invitationStatus} from "./certificates";
+import {formatDuration, parseDuration, splitDuration} from "./duration";
 import {generatePKCS12Password, normalizeRedeemCode, parseKeyAlgorithm} from "./redeem";
 import {sanProblem} from "./san";
 import {
-    cleanClaims, cleanSimple, cleanTemplate, crlMismatch, emptyPolicy, formatDuration, NEW_CLAIMS, provisionerUrl, refusedNames,
+    cleanClaims, cleanSimple, cleanTemplate, crlMismatch, durationProblem, emptyPolicy, NEW_CLAIMS, provisionerUrl, refusedNames,
     renderTemplate, withDefaults,
 } from "./stepca";
 
@@ -94,6 +95,27 @@ describe("SANs", () => {
     ] as const)("rejects %s:%s", (type, value) => expect(sanProblem(type, value)).not.toBeNull());
 });
 
+describe("durations", () => {
+    it("reads Go's notation, days and years", () => {
+        expect(["1h30m", "90d", "1y", "0.5s", "2160h0m0s"].map(parseDuration)).toEqual([5400, 7776000, 31536000, 0.5, 7776000]);
+        expect(["", "5", "1w", "-1m", "1h x"].map(parseDuration)).toEqual([null, null, null, null, null]);
+    });
+
+    it("finds the largest unit that fits, but keeps a chosen one", () => {
+        expect(splitDuration("2160h0m0s")).toEqual({amount: 90, unit: "d"});
+        expect(splitDuration("24h")).toEqual({amount: 24, unit: "h"});
+        expect(splitDuration("8760h")).toEqual({amount: 1, unit: "y"});
+        expect(splitDuration("365d")).toEqual({amount: 365, unit: "d"});
+        expect(splitDuration("1d")).toEqual({amount: 1, unit: "d"});
+        expect(splitDuration("1h30m0s")).toEqual({amount: 90, unit: "m"});
+    });
+
+    it("writes them for people", () => {
+        expect(["17760h0m0s", "24h", "5m0s", "30s", "1y", "2y", "?"].map(formatDuration))
+            .toEqual(["740 days", "24 hours", "5 minutes", "30 seconds", "1 year", "2 years", "?"]);
+    });
+});
+
 describe("Step CA name policy", () => {
     const x509 = (allow: string[], deny: string[] = [], ips: string[] = []) => {
         const rules = emptyPolicy().x509;
@@ -148,9 +170,18 @@ describe("Step CA provisioner settings", () => {
         expect(crlMismatch("http://b/crl", {...crl, idp_urls: []})).toBe(false);
     });
 
-    it("shortens durations", () => {
-        expect(["17760h0m0s", "24h", "5m0s", "1h30m0s", "30s", "0h10m0s"].map(formatDuration))
-            .toEqual(["17760h (740 days)", "24h", "5m", "1h30m", "30s", "0h10m"]);
+    it("notices durations that contradict each other or inherited ones", () => {
+        const problem = (field: "min" | "default" | "max", d: object, kind: "x509" | "ssh_host" = "x509") =>
+            durationProblem(kind, field, d);
+
+        expect(problem("default", {default: "48h"})).toBe("Longer than the longest one, which is 24 hours by default. Set it too.");
+        expect(problem("default", {default: "48h", max: "90d"})).toBeNull();
+        expect(problem("default", {default: "1m"})).toContain("Shorter than the shortest one, which is 5 minutes");
+        expect(problem("max", {max: "1h"})).toContain("Shorter than the default one");
+        expect(problem("min", {min: "2h", default: "1h"})).toBe("Longer than the default one.");
+        expect(problem("default", {min: "2h", default: "1h"})).toBeNull();
+        expect(problem("default", {default: "20d"}, "ssh_host")).toBeNull();
+        expect(problem("max", {})).toBeNull();
     });
 
     it("escapes names in addresses", () => {

@@ -159,6 +159,7 @@ configs:
       {
       	acme_ca {$$STEPCA_ACME_DIRECTORY}
       	acme_ca_root /run/tinypki/ca/root.pem
+      	key_type p384
       }
 
       http://{$$TINYPKI_HOSTNAME} {

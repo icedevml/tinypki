@@ -23,8 +23,8 @@ nor getting a broader understanding of the TinyPKI ecosystem.
    `docker compose up -d` pulls them instead.
 
 All secrets are generated on the first start (the `secrets` service) and kept in the `secrets` volume. Then
-TinyPKI bootstraps itself (the `bootstrap` service): it creates its own JWK provisioner and Step CA admin, a default
-blueprint, and an invitation for the first administrator. Look for the box in the `bootstrap` logs
+TinyPKI bootstraps itself (the `bootstrap` service): it creates its own JWK provisioner and Step CA admin, the
+blueprint `admin`, and an invitation for the first administrator. Look for the box in the `bootstrap` logs
 (`docker compose logs bootstrap`):
 
 ```
@@ -45,3 +45,5 @@ themselves, so there is no need to edit `/etc/hosts`.
 3. Install the root certificate as a trusted CA and the administrator certificate as a client certificate
    in your browser/system.
 4. Visit https://tinypki.localhost:9443/ for the TinyPKI web dashboard.
+5. To issue certificates for regular users or devices, create another blueprint first: everyone invited with `admin`
+   becomes an administrator of the panel.

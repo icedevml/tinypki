@@ -20,9 +20,11 @@ from jwcrypto.common import JWException
 from jwcrypto.jwk import JWK
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints, model_validator
 
-from .duration import parse_go_duration
+from .api_examples import ENCRYPTED_KEY, PROVISIONER_JWK, X509_TEMPLATE
+from .duration import parse_duration, to_go_duration
 from .x509_template import STEP_DEFAULT, STEP_SUBJECT, recognize, render
-from .validators import GoDuration, NonEmptyStr
+from .validators import Duration, NonEmptyStr
+from ..stepapi.token import describe_key
 
 ACMEChallenge = Literal["HTTP_01", "DNS_01", "TLS_ALPN_01", "DEVICE_ATTEST_01"]
 ACMEAttestationFormat = Literal["APPLE", "STEP", "TPM", "ANDROID_KEY"]
@@ -40,13 +42,6 @@ def decode_base64(data: Optional[str]) -> str:
     return base64.b64decode(data or "").decode("utf-8", errors="replace")
 
 
-def _positive_duration(value: str) -> str:
-    if parse_go_duration(value) <= 0:
-        raise ValueError("the duration must be greater than 0")
-
-    return value
-
-
 def _http_url(value: str) -> str:
     parsed = urlsplit(value)
 
@@ -56,7 +51,8 @@ def _http_url(value: str) -> str:
     return value
 
 
-PositiveDuration = Annotated[GoDuration, AfterValidator(_positive_duration)]
+# may be given in days and years, which Step CA gets as hours
+StepDuration = Annotated[Duration, AfterValidator(to_go_duration)]
 HttpUrl = Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(_http_url)]
 # a part of ACME directory URLs and of admin API paths
 ProvisionerName = Annotated[str, StringConstraints(strip_whitespace=True, max_length=128,
@@ -69,10 +65,13 @@ WebhookName = Annotated[str, StringConstraints(strip_whitespace=True, max_length
 # --- claims ---
 
 class Durations(BaseModel):
-    """Empty values are inherited from the CA's own configuration."""
-    min: Optional[PositiveDuration] = Field(default=None, examples=["5m"])
-    default: Optional[PositiveDuration] = Field(default=None, examples=["24h"])
-    max: Optional[PositiveDuration] = Field(default=None, examples=["2160h"])
+    """
+    Empty values are inherited from the CA's own configuration. Apart from Go's units (h, m, s), days (d) and years (y,
+    365 days) are accepted too; Step CA stores them as hours, so that's how they are returned.
+    """
+    min: Optional[StepDuration] = Field(default=None, examples=["5m"])
+    default: Optional[StepDuration] = Field(default=None, examples=["24h"])
+    max: Optional[StepDuration] = Field(default=None, examples=["2160h"])
 
     @model_validator(mode="after")
     def check_order(self):
@@ -80,21 +79,57 @@ class Durations(BaseModel):
         known = [(name, value) for name in ("min", "default", "max") if (value := getattr(self, name))]
 
         for (a_name, a), (b_name, b) in zip(known, known[1:]):
-            if parse_go_duration(a) > parse_go_duration(b):
+            if parse_duration(a) > parse_duration(b):
                 raise ValueError(f"the {a_name} duration ({a}) is greater than the {b_name} one ({b})")
 
         return self
 
 
+# What Step CA uses for durations that neither the provisioner nor ca.json sets. ca.json can't be read remotely, so
+# these stand for whatever is inherited.
+X509_DEFAULTS = {"min": "5m", "default": "24h", "max": "24h"}
+SSH_USER_DEFAULTS = {"min": "5m", "default": "16h", "max": "24h"}
+SSH_HOST_DEFAULTS = {"min": "5m", "default": "720h", "max": "720h"}
+_DURATION_LABELS = {"min": "shortest", "default": "default", "max": "longest"}
+
+
+def _check_inherited(durations: Durations, defaults: dict[str, str], kind: str) -> None:
+    """
+    Durations that contradict an inherited one. Step CA stores a default outside of the inherited limits without
+    a word, and then can't issue any certificate that doesn't ask for a validity.
+    """
+    for shorter, longer in (("min", "default"), ("default", "max"), ("min", "max")):
+        a, b = getattr(durations, shorter), getattr(durations, longer)
+
+        if bool(a) == bool(b) or parse_duration(a or defaults[shorter]) <= parse_duration(b or defaults[longer]):
+            continue
+
+        (given, value), missing = ((shorter, a), longer) if a else ((longer, b), shorter)
+        raise ValueError(
+            f"the {_DURATION_LABELS[given]} validity of {kind} certificates ({value}) contradicts the "
+            f"{_DURATION_LABELS[missing]} one, which isn't set and is {defaults[missing]} by default in Step CA. "
+            f"Set the {_DURATION_LABELS[missing]} one too")
+
+
 class Claims(BaseModel):
-    x509: Durations = Durations()
+    x509: Durations = Field(default=Durations(), examples=[{"min": "5m", "default": "24h", "max": "2160h"}])
     disable_renewal: bool = False
     allow_renewal_after_expiry: bool = False
     disable_smallstep_extensions: bool = Field(
         default=False, description="Leave out the extension naming the provisioner from certificates")
     ssh_enabled: bool = Field(default=False, description="Allow SSH certificates; needs an SSH CA in Step CA")
-    ssh_user: Durations = Durations()
-    ssh_host: Durations = Durations()
+    ssh_user: Durations = Field(default=Durations(), examples=[{"min": "5m", "default": "16h", "max": "24h"}])
+    ssh_host: Durations = Field(default=Durations(), examples=[{"min": "5m", "default": "720h", "max": "720h"}])
+
+    @model_validator(mode="after")
+    def check_inherited(self):
+        _check_inherited(self.x509, X509_DEFAULTS, "X.509")
+
+        if self.ssh_enabled:
+            _check_inherited(self.ssh_user, SSH_USER_DEFAULTS, "SSH user")
+            _check_inherited(self.ssh_host, SSH_HOST_DEFAULTS, "SSH host")
+
+        return self
 
 
 def claims_from_step(data: Optional[dict]) -> Optional[Claims]:
@@ -138,8 +173,8 @@ def claims_to_step(claims: Optional[Claims]) -> Optional[dict]:
 # --- templates ---
 
 class Template(BaseModel):
-    template: str = Field(default="", description="Go template of the certificate; empty: Step CA's default one")
-    data: str = Field(default="", description="JSON object with additional values for the template")
+    template: str = Field(default="", examples=[X509_TEMPLATE], description="Go template of the certificate; empty: Step CA's default one")
+    data: str = Field(default="", examples=['{"organization": "Example Ltd"}'], description="JSON object with additional values for the template")
 
     @model_validator(mode="after")
     def check_data(self):
@@ -197,13 +232,14 @@ class SimpleX509Template(BaseModel):
     usages: list[CertificateUsage] = Field(default=["server", "client"], min_length=1,
                                            description="Extended key usage: TLS server and client authentication")
     organization: Optional[FixedName] = Field(
-        default=None, description="Put into every certificate. With any of these fields, only the Common Name is taken "
+        default=None, examples=["Example Ltd"], description="Put into every certificate. With any of these fields, only the Common Name is taken "
                                   "from the CSR's subject")
-    organizational_unit: Optional[FixedName] = None
+    organizational_unit: Optional[FixedName] = Field(default=None, examples=["IT"])
     country: Optional[Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True,
-                                                       pattern=r"^([A-Za-z]{2})?$")]] = None
+                                                       pattern=r"^([A-Za-z]{2})?$")]] = Field(default=None, examples=["PL"])
     crl_url: Optional[Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(_crl_url)]] = Field(
-        default=None, description="CRL distribution point put into certificates")
+        default=None, examples=["https://pki.example.com/public/api/crl"],
+        description="CRL distribution point put into certificates")
 
 
 def simple_template_from_step(data: Optional[dict]) -> Optional[SimpleX509Template]:
@@ -276,15 +312,16 @@ class ACMESettings(BaseModel):
     require_eab: bool = Field(
         default=False, description="Refuse new accounts without External Account Binding. Open source Step CA can't "
                                    "create EAB keys, so no new account can be registered")
-    challenges: list[ACMEChallenge] = Field(default=[], description="Empty: " + ", ".join(DEFAULT_CHALLENGES))
+    challenges: list[ACMEChallenge] = Field(default=[], examples=[["HTTP_01", "TLS_ALPN_01"]],
+                                            description="Empty: " + ", ".join(DEFAULT_CHALLENGES))
     attestation_formats: list[ACMEAttestationFormat] = Field(
-        default=[], description="For DEVICE_ATTEST_01. Empty: all of them")
+        default=[], examples=[[]], description="For DEVICE_ATTEST_01. Empty: all of them")
     attestation_roots: Annotated[str, AfterValidator(_pem_bundle)] = Field(
-        default="", description="PEM certificates trusted for attestation instead of the vendors' roots")
-    terms_of_service: Optional[HttpUrl] = None
-    website: Optional[HttpUrl] = None
+        default="", examples=[""], description="PEM certificates trusted for attestation instead of the vendors' roots")
+    terms_of_service: Optional[HttpUrl] = Field(default=None, examples=["https://pki.example.com/terms"])
+    website: Optional[HttpUrl] = Field(default=None, examples=["https://pki.example.com"])
     caa_identities: list[NonEmptyStr] = Field(
-        default=[], description="Host names the CA announces for use in CAA records")
+        default=[], examples=[["ca.example.com"]], description="Host names the CA announces for use in CAA records")
 
 
 def acme_from_step(data: dict) -> ACMESettings:
@@ -329,24 +366,41 @@ def settings_revision(record: dict) -> str:
 
 # --- JWK ---
 
+# the first one is the default
+ProvisionerKeyAlgorithm = Literal["EC P-384", "RSA 2048", "RSA 3072", "RSA 4096", "EC P-256", "EC P-521", "Ed25519"]
+DEFAULT_PROVISIONER_KEY_ALGORITHM: ProvisionerKeyAlgorithm = "EC P-384"
+
+_KEY_PARAMETERS = {
+    "EC P-256": {"kty": "EC", "crv": "P-256", "alg": "ES256"},
+    "EC P-384": {"kty": "EC", "crv": "P-384", "alg": "ES384"},
+    "EC P-521": {"kty": "EC", "crv": "P-521", "alg": "ES512"},
+    "RSA 2048": {"kty": "RSA", "size": 2048, "alg": "RS256"},
+    "RSA 3072": {"kty": "RSA", "size": 3072, "alg": "RS256"},
+    "RSA 4096": {"kty": "RSA", "size": 4096, "alg": "RS256"},
+    "Ed25519": {"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA"},
+}
+
+
 class JWKInfo(BaseModel):
-    key_id: Optional[str]
-    algorithm: str = Field(examples=["EC P-256"])
-    public_key: str = Field(description="JSON Web Key")
-    has_encrypted_key: bool = Field(description="Step CA publishes the private key, encrypted with a password, so that "
+    key_id: Optional[str] = Field(examples=[json.loads(PROVISIONER_JWK)["kid"]])
+    algorithm: str = Field(examples=["EC P-384"])
+    public_key: str = Field(examples=[PROVISIONER_JWK], description="JSON Web Key")
+    has_encrypted_key: bool = Field(examples=[True], description="Step CA publishes the private key, encrypted with a password, so that "
                                                 "Step CLI can use the provisioner")
 
 
 class GenerateKey(BaseModel):
     mode: Literal["generate"]
+    algorithm: ProvisionerKeyAlgorithm = DEFAULT_PROVISIONER_KEY_ALGORITHM
     password: Optional[str] = Field(
-        default=None, min_length=8, description="Publish the private key in Step CA, encrypted with this password")
+        default=None, min_length=8, examples=["choose-a-long-password"],
+        description="Publish the private key in Step CA, encrypted with this password")
 
 
 class ImportKey(BaseModel):
     mode: Literal["import"]
-    public_key: str = Field(description="JSON Web Key or PEM")
-    encrypted_key: str = Field(default="", description="The private key as JWE, encrypted with a password")
+    public_key: str = Field(examples=[PROVISIONER_JWK], description="JSON Web Key or PEM")
+    encrypted_key: str = Field(default="", examples=[ENCRYPTED_KEY], description="The private key as JWE, encrypted with a password")
 
 
 class UnpublishKey(BaseModel):
@@ -358,14 +412,14 @@ def jwk_from_step(data: dict) -> JWKInfo:
 
     return JWKInfo(
         key_id=public.get("kid"),
-        algorithm=" ".join(filter(None, (public.get("kty"), public.get("crv")))),
+        algorithm=describe_key(public),
         public_key=json.dumps(public, indent=2),
         has_encrypted_key=bool(data.get("encryptedPrivateKey")),
     )
 
 
-def generate_key() -> JWK:
-    key = JWK.generate(kty="EC", crv="P-256", alg="ES256", use="sig")
+def generate_key(algorithm: ProvisionerKeyAlgorithm = DEFAULT_PROVISIONER_KEY_ALGORITHM) -> JWK:
+    key = JWK.generate(**_KEY_PARAMETERS[algorithm], use="sig")
     key["kid"] = key.thumbprint()
     return key
 
@@ -400,13 +454,13 @@ def parse_encrypted_key(value: str) -> str:
 
 class BearerAuth(BaseModel):
     type: Literal["bearer"]
-    token: str = Field(min_length=1)
+    token: str = Field(min_length=1, examples=["the-token-your-service-expects"])
 
 
 class BasicAuth(BaseModel):
     type: Literal["basic"]
-    username: NonEmptyStr
-    password: str = Field(min_length=1)
+    username: NonEmptyStr = Field(examples=["step-ca"])
+    password: str = Field(min_length=1, examples=["the-password-your-service-expects"])
 
 
 class NoAuth(BaseModel):
@@ -431,22 +485,24 @@ def _webhook_url(value: str) -> str:
 
 class WebhookSettings(BaseModel):
     url: Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(_webhook_url)] = Field(
+        examples=["https://hooks.example.com/step-ca/{{ .Token.sub }}"],
         description="May be a template, e.g. https://example.com/{{ .Token.sub }}")
     kind: Literal["ENRICHING", "AUTHORIZING"] = Field(
+        examples=["AUTHORIZING"],
         description="ENRICHING: may refuse and adds data for the template; AUTHORIZING: decides about the final certificate")
     cert_type: Literal["ALL", "X509", "SSH"] = "ALL"
     disable_tls_client_auth: bool = Field(default=False, description="Don't present the CA's client certificate")
 
 
 class WebhookOut(BaseModel):
-    name: str
-    url: str
+    name: str = Field(examples=["inventory"])
+    url: str = Field(examples=["https://hooks.example.com/step-ca/{{ .Token.sub }}"])
     # kinds for other provisioner types may already be there
-    kind: str
-    cert_type: str
-    disable_tls_client_auth: bool
-    auth: Literal["none", "bearer", "basic"]
-    username: Optional[str]
+    kind: str = Field(examples=["AUTHORIZING"])
+    cert_type: str = Field(examples=["X509"])
+    disable_tls_client_auth: bool = Field(examples=[False])
+    auth: Literal["none", "bearer", "basic"] = Field(examples=["basic"])
+    username: Optional[str] = Field(examples=["step-ca"], description="For basic")
 
 
 def webhook_from_step(data: dict) -> WebhookOut:
@@ -491,18 +547,18 @@ class X509Names(BaseModel):
     ips: list[NonEmptyStr] = Field(default=[], examples=[["10.0.0.0/24"]])
     emails: list[NonEmptyStr] = Field(default=[], examples=[["@example.com"]])
     uris: list[NonEmptyStr] = Field(default=[], examples=[["*.example.com"]])
-    common_names: list[NonEmptyStr] = Field(default=[], description="Exact Common Names")
+    common_names: list[NonEmptyStr] = Field(default=[], examples=[["Example VPN"]], description="Exact Common Names")
 
 
 class SSHHostNames(BaseModel):
-    dns: list[NonEmptyStr] = []
-    ips: list[NonEmptyStr] = []
-    principals: list[NonEmptyStr] = []
+    dns: list[NonEmptyStr] = Field(default=[], examples=[["*.example.com"]])
+    ips: list[NonEmptyStr] = Field(default=[], examples=[["10.0.0.0/24"]])
+    principals: list[NonEmptyStr] = Field(default=[], examples=[["db1"]])
 
 
 class SSHUserNames(BaseModel):
-    emails: list[NonEmptyStr] = []
-    principals: list[NonEmptyStr] = []
+    emails: list[NonEmptyStr] = Field(default=[], examples=[["@example.com"]])
+    principals: list[NonEmptyStr] = Field(default=[], examples=[["janusz"]])
 
 
 class X509Policy(BaseModel):
@@ -536,6 +592,22 @@ def _has_names(value: Any) -> bool:
 class NamePolicy(BaseModel):
     x509: X509Policy = X509Policy()
     ssh: SSHPolicy = SSHPolicy()
+
+    # as a whole: the same names in "allow" and "deny" would make no sense
+    model_config = {"json_schema_extra": {"examples": [{
+        "x509": {
+            "allow": {"dns": ["*.example.com", "tinypki-admin", "step"], "ips": ["10.0.0.0/24"],
+                      "emails": ["@example.com"], "uris": [], "common_names": []},
+            "deny": {"dns": ["secret.example.com"], "ips": [], "emails": [], "uris": [], "common_names": []},
+            "allow_wildcard_names": False,
+        },
+        "ssh": {
+            "host": {"allow": {"dns": ["*.example.com"], "ips": [], "principals": []},
+                     "deny": {"dns": [], "ips": [], "principals": []}},
+            "user": {"allow": {"emails": ["@example.com"], "principals": []},
+                     "deny": {"emails": [], "principals": ["root"]}},
+        },
+    }]}}
 
     def is_empty(self) -> bool:
         return not _has_names(self.model_dump())

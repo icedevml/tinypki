@@ -1,12 +1,14 @@
-import {Alert, App, Button, Card, Checkbox, Collapse, Flex, Form, Input, Select, Switch} from "antd";
+import {Alert, App, Button, Card, Checkbox, Collapse, Flex, Form, Input, Select, Switch, Typography} from "antd";
 import {useEffect, useRef, useState} from "react";
 import {useNavigate} from "react-router";
 
 import {useStepCA, useUpdateStepProvisioner} from "../api/queries";
 import type {ACMESettings, Claims, ProvisionerUpdate, StepProvisionerDetails, Template} from "../api/types";
 import {
-    ATTESTATION_FORMATS, CHALLENGES, cleanACME, cleanClaims, cleanSimple, cleanTemplate, NEW_CLAIMS, provisionerUrl, withDefaults,
+    ATTESTATION_FORMATS, CHALLENGES, cleanACME, cleanClaims, cleanSimple, cleanTemplate, DEFAULT_DURATIONS, durationProblem,
+    NEW_CLAIMS, provisionerUrl, withDefaults,
 } from "../lib/stepca";
+import {DurationInput} from "./DurationInput";
 import {TemplateFields, X509TemplateCard, type X509Values} from "./TemplateFields";
 
 interface Values extends X509Values {
@@ -33,11 +35,23 @@ export const currentSettings = (
     {name, claims, x509_template, ssh_template, acme, revision}: StepProvisionerDetails,
 ): ProvisionerUpdate => ({name, claims, x509_template, ssh_template, acme, revision});
 
-const DurationFields = ({name}: { name: "x509" | "ssh_user" | "ssh_host" }) => (
+const DURATIONS = [["min", "Shortest", "m"], ["default", "Default", "h"], ["max", "Longest", "d"]] as const;
+
+const DurationFields = ({name}: { name: keyof typeof DEFAULT_DURATIONS }) => (
     <div className="form-row">
-        {([["min", "Shortest"], ["default", "Default"], ["max", "Longest"]] as const).map(([field, label]) => (
-            <Form.Item key={field} name={["claims", name, field]} label={label}>
-                <Input placeholder="CA's default" autoComplete="off"/>
+        {DURATIONS.map(([field, label, unit]) => (
+            <Form.Item key={field} name={["claims", name, field]} label={label}
+                       dependencies={DURATIONS.filter(([other]) => other !== field).map(([other]) => ["claims", name, other])}
+                       rules={[({getFieldValue}) => ({
+                           validator: async () => {
+                               const problem = durationProblem(name, field, getFieldValue(["claims", name]));
+
+                               if (problem) {
+                                   throw new Error(problem);
+                               }
+                           },
+                       })]}>
+                <DurationInput placeholder="CA's default" defaultUnit={unit}/>
             </Form.Item>
         ))}
     </div>
@@ -178,7 +192,11 @@ function SettingsForm({provisioner, outdated, onEdit, onSaved, onReload}: {
                         {ownClaims && (
                             <>
                                 <DurationFields name="x509"/>
-                                <Form.Item extra="Validity as hours, minutes and seconds, e.g. 24h or 2160h (90 days) or 5m.">
+                                <Typography.Paragraph type="secondary" style={{marginTop: -16}}>
+                                    Empty fields are inherited from Step CA: 5 minutes, 24 hours and 24 hours, unless its
+                                    configuration file says otherwise.
+                                </Typography.Paragraph>
+                                <Form.Item>
                                     <Flex vertical gap={8}>
                                         <Form.Item name={["claims", "disable_renewal"]} valuePropName="checked" noStyle>
                                             <Checkbox>Don't allow renewal</Checkbox>

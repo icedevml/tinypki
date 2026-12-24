@@ -52,12 +52,12 @@ class AdminIdentity:
 
 async def issue_admin_identity(provisioner: dict, subject: str, validity: str = "5m") -> AdminIdentity:
     """Issue a short-lived certificate for an admin subject through a JWK provisioner."""
-    key = ec.generate_private_key(ec.SECP256R1())
+    key = ec.generate_private_key(ec.SECP384R1())
     csr = (
         x509.CertificateSigningRequestBuilder()
         .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, subject)]))
         .add_extension(x509.SubjectAlternativeName([x509.DNSName(subject)]), critical=False)
-        .sign(key, hashes.SHA256())
+        .sign(key, hashes.SHA384())
     )
 
     res = await sign_csr(
@@ -93,7 +93,7 @@ class StepAdminClient:
                 "exp": now + timedelta(minutes=5),
             },
             key=self.identity.private_key,
-            algorithm="ES256",
+            algorithm="ES384",
             headers={"x5c": x5c},
         )
 

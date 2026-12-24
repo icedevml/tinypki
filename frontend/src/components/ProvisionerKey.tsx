@@ -2,12 +2,13 @@ import {Alert, App, Button, Card, Descriptions, Drawer, Flex, Form, Radio, Tag, 
 import {useState} from "react";
 
 import {useUpdateStepProvisioner} from "../api/queries";
-import type {ProvisionerKey as Key, StepProvisionerDetails} from "../api/types";
-import {KeyFields, keyFromForm} from "./ProvisionerForms";
+import type {ProvisionerKey as Key, ProvisionerKeyAlgorithm, StepProvisionerDetails} from "../api/types";
+import {DEFAULT_KEY_ALGORITHM, KeyFields, keyFromForm} from "./ProvisionerForms";
 import {currentSettings} from "./ProvisionerSettings";
 
 interface Values {
     mode: "generate" | "import" | "unpublish";
+    algorithm: ProvisionerKeyAlgorithm;
     password?: string;
     public_key?: string;
     encrypted_key?: string;
@@ -34,7 +35,7 @@ function KeyForm({provisioner, onSaved}: { provisioner: StepProvisionerDetails; 
     };
 
     return (
-        <Form form={form} layout="vertical" onFinish={submit} initialValues={{mode: "generate"}}>
+        <Form form={form} layout="vertical" onFinish={submit} initialValues={{mode: "generate", algorithm: DEFAULT_KEY_ALGORITHM}}>
             <Form.Item name="mode">
                 <Radio.Group vertical options={[
                     {value: "generate", label: "Generate a new key"},

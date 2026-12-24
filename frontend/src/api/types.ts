@@ -51,19 +51,39 @@ export interface Certificate {
     revocation: Revocation | null;
 }
 
+/** What `openssl x509 -text` shows; see webapp/app/internal/x509_text.py. */
+export interface CertificateContents {
+    version: number;
+    serial_hex: string;
+    signature_algorithm: { name: string; oid: string; parameters: string[] };
+    public_key: { algorithm: string; oid: string; size: number | null; parameters: { name: string; value: string }[] };
+    extensions: { oid: string; name: string; critical: boolean; value: string[] }[];
+    signature: string;
+}
+
+export interface CertificateDetails extends Certificate {
+    /** null: TinyPKI can't read the certificate. */
+    details: CertificateContents | null;
+}
+
 export interface CertificateList {
     pages: { page_no: number; page_count: number; page_size: number; cursor: string | null };
     result: { count: number; data: Certificate[] };
 }
 
+/** E.g. 12h, 90d or 1y; see lib/duration.ts. */
+export type Duration = string;
+
 export interface BlueprintSettings {
     provisioner_name: string;
     not_before: string;
-    not_after_days: number;
-    invitation_validity_days: number;
+    not_after: Duration;
+    invitation_validity: Duration;
     key_algorithm: string;
     keygen_flow: KeygenFlow;
     subject_mode: SubjectMode;
+    /** Whoever is invited with it becomes an administrator of TinyPKI. */
+    grants_admin: boolean;
 }
 
 export interface Blueprint extends BlueprintSettings {
@@ -89,7 +109,7 @@ export interface Invitation {
     blueprint_name: string;
     subject_common_name: string | null;
     subject_alt_names: string[];
-    not_after_days: number;
+    not_after: Duration;
     grants_admin: boolean;
     status: InvitationStatus;
     created_at: Timestamp;
@@ -104,9 +124,8 @@ export interface InvitationCreate {
     req_simple_dns?: { name: string };
     req_simple_email?: { name: string };
     req_default?: { subject_common_name: string; subject_alt_names: string[] };
-    not_after_days: number;
-    invitation_validity_days: number;
-    grants_admin: boolean;
+    not_after: Duration;
+    invitation_validity: Duration;
 }
 
 export interface CreatedInvitation {
@@ -124,7 +143,7 @@ export interface RedeemInit {
         key_algorithm: string;
         cn: string | null;
         sans: string[];
-        not_after_days: number;
+        not_after: Duration;
     };
     pkcs12_password: string | null;
     token: string;
@@ -213,8 +232,12 @@ export interface ProvisionerSettings {
     acme: ACMESettings | null;
 }
 
+/** The same as in webapp/app/internal/step_ca_config.py. */
+export type ProvisionerKeyAlgorithm =
+    "EC P-384" | "RSA 2048" | "RSA 3072" | "RSA 4096" | "EC P-256" | "EC P-521" | "Ed25519";
+
 export type ProvisionerKey =
-    | { mode: "generate"; password: string | null }
+    | { mode: "generate"; algorithm: ProvisionerKeyAlgorithm; password: string | null }
     | { mode: "import"; public_key: string; encrypted_key: string }
     | { mode: "unpublish" };
 

@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager, suppress
 
 from asgi_correlation_id import CorrelationIdMiddleware
 from fastapi import FastAPI, Request
+from pydantic import BaseModel, Field
 from starlette.responses import JSONResponse
 
 from .middleware import StructLogMiddleware, app_logger
@@ -10,6 +11,7 @@ from .custom_logger import setup_logging
 from .config import LOG_JSON_FORMAT, LOG_LEVEL
 from .config import UNSAFE_OVERRIDE_CLIENT_CN, TINYPKI_CA_BUNDLE_DIR
 from .indexer import indexer
+from .internal.api_examples import AUTH_ERRORS, VALIDATION_ERROR
 from .internal.client_auth import authenticate_client_cert
 from .internal.cross_site import is_cross_site
 from .internal.proxy import client_address, forwarded_client_cert
@@ -137,7 +139,20 @@ app.add_middleware(StructLogMiddleware)
 app.add_middleware(CorrelationIdMiddleware)
 
 
-@app.get("/public/healthz", summary="Health check")
+class IndexHealth(BaseModel):
+    state: str = Field(examples=["healthy"], description="starting, waiting_for_stepca, indexing, healthy or error")
+    stale: bool = Field(examples=[False], description="The index hasn't been updated recently")
+
+
+class HealthResponse(BaseModel):
+    status: str = Field(examples=["ok"], description="ok or degraded")
+    index: IndexHealth
+
+
+@app.get("/public/healthz", summary="Health check", response_model=HealthResponse, responses={
+    503: {"model": HealthResponse, "description": "The index isn't up to date", "content": {"application/json": {
+        "example": {"status": "degraded", "index": {"state": "error", "stale": True}}}}},
+})
 def route_healthz():
     """
     Liveness of the TinyPKI web application and the state of the certificate index.
@@ -157,10 +172,17 @@ app.include_router(public_api_proxy.router)
 app.include_router(public_api_redeem.router)
 
 # API for authenticated users
-app.include_router(api_x509.router)
-app.include_router(api_blueprints.router)
-app.include_router(api_invitations.router)
-app.include_router(api_admins.router)
-app.include_router(api_provisioners.router)
-app.include_router(api_session.router)
-app.include_router(api_step_ca.router)
+for module in (api_x509, api_blueprints, api_invitations, api_admins, api_provisioners, api_session, api_step_ca):
+    app.include_router(module.router, responses=AUTH_ERRORS)
+
+
+def openapi() -> dict:
+    """FastAPI's schema, with a realistic example of its validation errors, which it has no parameter for."""
+    if not app.openapi_schema:
+        schema = FastAPI.openapi(app)
+        schema["components"]["schemas"]["HTTPValidationError"]["examples"] = [VALIDATION_ERROR]
+
+    return app.openapi_schema
+
+
+app.openapi = openapi

@@ -4,17 +4,22 @@ from datetime import datetime
 from enum import Enum
 from typing import Optional, List
 
-from fastapi import APIRouter, Query, Depends
+from cryptography import x509
+from fastapi import APIRouter, Path, Query, Depends
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from ..config import CERTS_PER_PAGE
 from ..dbmodels.index import Revocation, Certificate
 from ..dependencies import get_session, SessionDep
+from ..internal.api_examples import (CERT_PEM, EXPIRES_AT, FINGERPRINT, ISSUED_AT, PROVISIONER_ID, REVOKED_AT, SERIAL_NO,
+                                     errors)
 from ..internal.exc import NoCertificateToRevoke, RevokeReqStalledError, TinyPKIError, TinyPKIErrorReason
 from ..internal.exc import NoDefaultProvisioner
 from ..internal.x509_list_query import common_list_x509_certificates
 from ..internal.x509_revoke import common_revoke
+from ..internal.x509_text import CertificateDetails, describe_certificate
+from ..middleware import app_logger
 from ..stepapi.revoke import RevocationReason, CertAlreadyRevokedError
 
 router = APIRouter()
@@ -28,36 +33,49 @@ class PaginationInfo(BaseModel):
 
 
 class RevocationOut(BaseModel):
-    provisioner_id: str
+    provisioner_id: str = Field(examples=[PROVISIONER_ID])
     reason_code: int = Field(examples=[1])
     reason: str = Field(examples=["keyCompromise"])
-    revoked_at: datetime
-    expires_at: datetime
-    token_id: str
-    mtls: bool
-    acme: bool
+    revoked_at: datetime = Field(examples=[REVOKED_AT])
+    expires_at: datetime = Field(examples=[EXPIRES_AT], description="When the certificate expires")
+    token_id: str = Field(examples=["6f0c1f4c5d1b4f0e9b8a7c3d2e1f0a9b"], description="Id of the token used for the revocation")
+    mtls: bool = Field(examples=[False], description="Requested with the certificate itself")
+    acme: bool = Field(examples=[False], description="Requested through ACME")
 
     model_config = {"from_attributes": True}
+
+
+class RevokedCertificateOut(RevocationOut):
+    serial_no: str = Field(examples=[SERIAL_NO])
 
 
 class CertificateOut(BaseModel):
-    serial_no: str = Field(examples=["126642438540059140742215468660770163299"])
-    subject_name: Optional[str] = Field(examples=["CN=janusz@example.com"])
+    serial_no: str = Field(examples=[SERIAL_NO])
+    subject_name: Optional[str] = Field(examples=[""])
     subject_alt_names: Optional[List[str]] = Field(examples=[["email:janusz@example.com"]])
     key_usage: Optional[List[str]] = Field(examples=[["digitalSignature"]])
     ext_key_usage: Optional[List[str]] = Field(examples=[["serverAuth", "clientAuth"]])
-    issuer_name: str = Field(examples=["CN=Smallstep Intermediate CA,O=Smallstep"])
-    fingerprint_sha256: str = Field(examples=["e394e938cd6d6ba2a88eb680fafccc364381c143e90e1d7ba2b8ef713d9937a5"])
-    time_not_before: datetime = Field(examples=["2026-02-26T14:43:14"])
-    time_not_after: datetime = Field(examples=["2026-02-27T14:43:14"])
-    cert_pem: str
-    provisioner_id: Optional[str]
+    issuer_name: str = Field(examples=["CN=TinyPKI Intermediate CA,O=TinyPKI"])
+    fingerprint_sha256: str = Field(examples=[FINGERPRINT])
+    time_not_before: datetime = Field(examples=[ISSUED_AT])
+    time_not_after: datetime = Field(examples=[EXPIRES_AT])
+    cert_pem: str = Field(examples=[CERT_PEM])
+    provisioner_id: Optional[str] = Field(examples=[PROVISIONER_ID])
     provisioner_name: Optional[str] = Field(examples=["tinypki"])
     provisioner_type: Optional[str] = Field(examples=["JWK"])
-    issuance_data: Optional[dict] = Field(description="Data recorded by Step CA when the certificate was issued")
-    revocation: Optional[RevocationOut] = Field(description="null when the certificate isn't revoked")
+    issuance_data: Optional[dict] = Field(
+        examples=[{"provisioner": {"id": PROVISIONER_ID, "name": "tinypki", "type": "JWK"}}],
+        description="Data recorded by Step CA when the certificate was issued")
+    revocation: Optional[RevocationOut] = Field(examples=[None], description="null when the certificate isn't revoked")
 
     model_config = {"from_attributes": True}
+
+
+class CertificateDetailsOut(CertificateOut):
+    details: Optional[CertificateDetails] = Field(
+        examples=[describe_certificate(x509.load_pem_x509_certificate(CERT_PEM.encode("ascii"))).model_dump()],
+        description="Everything else the certificate contains, as in the output of `openssl x509 -text`; null if TinyPKI "
+                    "can't read the certificate")
 
 
 class CertificateListResult(BaseModel):
@@ -75,7 +93,9 @@ class CertificateListResponse(BaseModel):
     response_model=CertificateListResponse,
     summary="List indexed X.509 certificates",
     responses={
-        200: {"description": "Paginated list of X.509 certificates that were indexed from the Step CA"}
+        200: {"description": "Paginated list of X.509 certificates that were indexed from the Step CA"},
+        # a wrong cursor is reported this way, other parameters as FastAPI's validation errors
+        **errors((422, (TinyPKIErrorReason.INVALID_REQUEST, "cursor: expected an ISO date and time."))),
     }
 )
 def route_api_list_x509_certificates(
@@ -119,15 +139,24 @@ def route_api_list_x509_certificates(
 @router.get(
     "/api/x509/certs/{serial_no}",
     summary="Get an indexed X.509 certificate",
-    responses={404: {"description": "Certificate not found"}}
+    responses=errors((404, TinyPKIErrorReason.OBJECT_NOT_FOUND))
 )
-def route_api_get_x509_certificate(serial_no: str, session: Session = Depends(get_session)) -> CertificateOut:
+def route_api_get_x509_certificate(
+        serial_no: str = Path(description="Serial number, decimal", examples=[SERIAL_NO]),
+        session: Session = Depends(get_session)
+) -> CertificateDetailsOut:
     cert = session.get(Certificate, serial_no)
 
     if not cert:
         raise TinyPKIError(404, TinyPKIErrorReason.OBJECT_NOT_FOUND)
 
-    return cert
+    try:
+        details = describe_certificate(x509.load_pem_x509_certificate(cert.cert_pem.encode("ascii")))
+    except Exception as e:  # noqa: whatever is wrong with the certificate, the rest is worth showing
+        app_logger.warning("Unable to describe a certificate", serial_no=serial_no, error=f"{e.__class__.__name__}: {e}")
+        details = None
+
+    return CertificateDetailsOut(**CertificateOut.model_validate(cert).model_dump(), details=details)
 
 
 class RevocationReasonKey(str, Enum):
@@ -145,23 +174,14 @@ class RevocationReasonKey(str, Enum):
 
 class RevocationRequestData(BaseModel):
     serial_no: str = Field(
-        description="Certificate serial number in colon-separated hex",
-        examples=["124455931156400799172400320153368118881"]
+        description="Serial number of the certificate, decimal",
+        examples=[SERIAL_NO]
     )
     reason: RevocationReasonKey = Field(
         description="RFC 5280 revocation reason. Use 'keyCompromise' for private key exposure, "
                     "'cessationOfOperation' for routine decommission.",
-        examples=[RevocationReasonKey.cessationOfOperation]
+        examples=[RevocationReasonKey.keyCompromise]
     )
-
-    model_config = {
-        "json_schema_extra": {
-            "examples": [
-                {"serial_no": "124455931156400799172400320153368118881", "reason": "keyCompromise"},
-                {"serial_no": "82779304335531386946508913999602037863", "reason": "cessationOfOperation"},
-            ]
-        }
-    }
 
 
 class RevocationResponseData(BaseModel):
@@ -174,10 +194,14 @@ class RevocationResponseData(BaseModel):
     summary="Revoke an X.509 certificate",
     responses={
         200: {"description": "Certificate successfully revoked"},
-        400: {"description": "Certificate is already revoked"},
-        404: {"description": "Certificate not found, or no default provisioner configured"},
-        500: {"description": "Generic revocation error, or revocation request stalled"},
-        502: {"description": "Step CA is unavailable or refused the revocation"},
+        **errors(
+            (400, TinyPKIErrorReason.REVOKE_ALREADY_REVOKED),
+            (404, TinyPKIErrorReason.REVOKE_NO_CERT_FOUND),
+            (404, TinyPKIErrorReason.NO_DEFAULT_PROVISIONER),
+            (500, TinyPKIErrorReason.REVOKE_REQ_STALLED),
+            (500, TinyPKIErrorReason.REVOKE_GENERIC_ERR),
+            (502, (TinyPKIErrorReason.STEPCA_ERROR, "Unable to reach Step CA (ConnectError).")),
+        ),
     }
 )
 async def route_api_x509_revoke(
@@ -212,8 +236,8 @@ async def route_api_x509_revoke(
     "/api/x509/revoked",
     summary="List all revoked certificates"
 )
-def route_api_x509_revoked(session: SessionDep):
+def route_api_x509_revoked(session: SessionDep) -> list[RevokedCertificateOut]:
     """
     List all revoked certificates.
     """
-    return session.exec(select(Revocation)).all()
+    return list(session.exec(select(Revocation)).all())

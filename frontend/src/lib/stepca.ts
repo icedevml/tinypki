@@ -1,6 +1,7 @@
 import type {
     ACMESettings, CertificateUsage, Claims, CRLStatus, Durations, NamePolicy, SimpleX509Template, Template,
 } from "../api/types";
+import {formatDuration, parseDuration} from "./duration";
 
 export const CHALLENGES = [
     {value: "HTTP_01", label: "http-01"},
@@ -44,6 +45,43 @@ export const cleanClaims = (claims: Claims): Claims => ({
     ...claims,
     x509: cleanDurations(claims.x509), ssh_user: cleanDurations(claims.ssh_user), ssh_host: cleanDurations(claims.ssh_host),
 });
+
+/** Used by Step CA for what neither the provisioner nor the CA's own configuration file sets. */
+export const DEFAULT_DURATIONS = {
+    x509: {min: "5m", default: "24h", max: "24h"},
+    ssh_user: {min: "5m", default: "16h", max: "24h"},
+    ssh_host: {min: "5m", default: "720h", max: "720h"},
+};
+
+const DURATION_FIELDS = [["min", "shortest"], ["default", "default"], ["max", "longest"]] as const;
+
+/** Why one of the durations can't be used with the others; the same check as in webapp/app/internal/step_ca_config.py. */
+export function durationProblem(
+    kind: keyof typeof DEFAULT_DURATIONS, field: keyof Durations, durations: Partial<Durations> | undefined,
+): string | null {
+    const seconds = (value: string) => parseDuration(value) ?? 0;
+    const value = durations?.[field];
+    const position = DURATION_FIELDS.findIndex(([name]) => name === field);
+
+    if (!value) {
+        return null;
+    }
+
+    for (const [i, [other, label]] of DURATION_FIELDS.entries()) {
+        const set = durations[other];
+        const inherited = DEFAULT_DURATIONS[kind][other];
+        const wrong = i > position ? seconds(value) > seconds(set || inherited)
+            // a contradiction of two values is reported once, at the shorter one
+            : i < position && !set && seconds(value) < seconds(inherited);
+
+        if (wrong) {
+            const comparison = `${i > position ? "Longer" : "Shorter"} than the ${label} one`;
+            return set ? `${comparison}.` : `${comparison}, which is ${formatDuration(inherited)} by default. Set it too.`;
+        }
+    }
+
+    return null;
+}
 
 export const cleanTemplate = (template: Partial<Template> | null | undefined): Template | null =>
     text(template?.template) || text(template?.data)
@@ -91,13 +129,6 @@ export function refusedNames(x509: NamePolicy["x509"], names: string[]): string[
 }
 
 export const provisionerUrl = (name: string) => `/provisioners/${encodeURIComponent(name)}`;
-
-/** A duration as Go prints it (17760h0m0s), in a shorter form. */
-export function formatDuration(value: string): string {
-    const short = value.replace(/^(\d+h)0m0s$/, "$1").replace(/^((?:\d+h)?\d+m)0s$/, "$1");
-    const hours = /^(\d+)h$/.exec(short)?.[1];
-    return hours && Number(hours) >= 48 && Number(hours) % 24 === 0 ? `${short} (${Number(hours) / 24} days)` : short;
-}
 
 export const USAGES: { value: CertificateUsage; label: string }[] = [
     {value: "server", label: "Server"}, {value: "client", label: "Client"},

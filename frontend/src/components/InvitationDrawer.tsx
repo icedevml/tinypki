@@ -1,12 +1,11 @@
 import {DeleteOutlined, PlusOutlined} from "@ant-design/icons";
-import {
-    Alert, Button, Checkbox, Descriptions, Drawer, Flex, Form, Input, InputNumber, Select, Space, Typography,
-} from "antd";
+import {Alert, Button, Descriptions, Drawer, Flex, Form, Input, Select, Space, Typography} from "antd";
 import {useState} from "react";
 
 import {useBlueprints, useCreateInvitation} from "../api/queries";
 import type {Blueprint, CreatedInvitation, InvitationCreate} from "../api/types";
 import {SAN_PLACEHOLDERS, SAN_TYPES, sanProblem, type SanType} from "../lib/san";
+import {DurationInput} from "./DurationInput";
 import {Tags} from "./Tags";
 import {TimeText} from "./TimeText";
 
@@ -15,9 +14,8 @@ interface FormValues {
     name?: string;
     common_name?: string;
     sans?: { type: SanType; value: string }[];
-    invitation_validity_days: number;
-    not_after_days: number;
-    grants_admin: boolean;
+    invitation_validity: string;
+    not_after: string;
 }
 
 const DEFAULT_SANS: FormValues["sans"] = [{type: "dns", value: ""}];
@@ -35,9 +33,8 @@ const sanRule = (type: SanType) => ({
 function buildRequest(blueprint: Blueprint, values: FormValues): InvitationCreate {
     const common = {
         subject_mode: blueprint.subject_mode,
-        not_after_days: values.not_after_days,
-        invitation_validity_days: values.invitation_validity_days,
-        grants_admin: values.grants_admin,
+        not_after: values.not_after,
+        invitation_validity: values.invitation_validity,
     };
 
     switch (blueprint.subject_mode) {
@@ -116,9 +113,9 @@ function SubjectFields({blueprint}: { blueprint: Blueprint }) {
     );
 }
 
-function InvitationForm({blueprints, admin, onCreated}: {
+function InvitationForm({blueprints, onCreated}: {
+    /** The first one is selected. */
     blueprints: Blueprint[];
-    admin: boolean;
     onCreated: (invitation: CreatedInvitation) => void;
 }) {
     const [form] = Form.useForm<FormValues>();
@@ -128,8 +125,8 @@ function InvitationForm({blueprints, admin, onCreated}: {
 
     const defaults = (o: Blueprint) => ({
         blueprint: o.name,
-        invitation_validity_days: o.invitation_validity_days,
-        not_after_days: o.not_after_days,
+        invitation_validity: o.invitation_validity,
+        not_after: o.not_after,
     });
 
     const submit = async (values: FormValues) => {
@@ -142,25 +139,26 @@ function InvitationForm({blueprints, admin, onCreated}: {
 
     return (
         <Form form={form} layout="vertical" onFinish={submit}
-              initialValues={{...defaults(blueprints[0]), sans: DEFAULT_SANS, grants_admin: admin}}>
+              initialValues={{...defaults(blueprints[0]), sans: DEFAULT_SANS}}>
             <Form.Item name="blueprint" label="Blueprint" rules={[{required: true}]}
                        extra={`${blueprint.key_algorithm}, key generated `
                            + (blueprint.keygen_flow === "CLIENT_SIDE" ? "in the user's browser" : "on the server")}>
-                <Select options={blueprints.map(({name}) => ({value: name, label: name}))}
+                <Select options={blueprints.map(({name, grants_admin}) => (
+                    {value: name, label: grants_admin ? `${name} (administrators)` : name}))}
                         onChange={(name) => form.setFieldsValue(defaults(blueprints.find((o) => o.name === name)!))}/>
             </Form.Item>
+            {blueprint.grants_admin && (
+                <Alert type="warning" showIcon style={{marginBottom: 24}} title="This invitation is for an administrator"
+                       description="Its identity (the common name, or else the first DNS or e-mail name) becomes a TinyPKI administrator, and the issued certificate can sign in to this panel."/>
+            )}
             <SubjectFields blueprint={blueprint}/>
-            <Form.Item name="invitation_validity_days" label="Invitation validity" rules={[{required: true}]}
+            <Form.Item name="invitation_validity" label="Invitation validity" rules={[{required: true}]}
                        extra="How long the user can redeem this invitation.">
-                <InputNumber min={1} precision={0} suffix="days" style={{width: 160}}/>
+                <DurationInput/>
             </Form.Item>
-            <Form.Item name="not_after_days" label="Certificate validity" rules={[{required: true}]}
+            <Form.Item name="not_after" label="Certificate validity" rules={[{required: true}]}
                        extra="Counted from the moment the user redeems the invitation.">
-                <InputNumber min={1} precision={0} suffix="days" style={{width: 160}}/>
-            </Form.Item>
-            <Form.Item name="grants_admin" valuePropName="checked"
-                       extra="The invitation's identity (its common name, or else the first DNS or e-mail name) becomes a TinyPKI administrator, and the issued certificate can sign in to this panel.">
-                <Checkbox>Grants access to the TinyPKI panel</Checkbox>
+                <DurationInput/>
             </Form.Item>
             <Flex vertical gap={16}>
                 {create.error && <Alert type="error" showIcon title={create.error.message}/>}
@@ -204,6 +202,9 @@ export function InvitationDrawer({open, admin = false, onClose}: {
 }) {
     const {data: blueprints} = useBlueprints();
     const [created, setCreated] = useState<CreatedInvitation | null>(null);
+    const forAdmins = blueprints?.filter((o) => o.grants_admin) ?? [];
+    const forUsers = blueprints?.filter((o) => !o.grants_admin) ?? [];
+    const choices = admin ? forAdmins : [...forUsers, ...forAdmins];
 
     return (
         <Drawer
@@ -219,9 +220,7 @@ export function InvitationDrawer({open, admin = false, onClose}: {
         >
             {created
                 ? <InvitationResult invitation={created}/>
-                : !!blueprints?.length && (
-                    <InvitationForm blueprints={blueprints} admin={admin} onCreated={setCreated}/>
-                )}
+                : choices.length > 0 && <InvitationForm blueprints={choices} onCreated={setCreated}/>}
         </Drawer>
     );
 }

@@ -45,7 +45,7 @@ class Certificate(SQLModel, table=True):
 
     subject_name: Optional[str] = Field(
         index=True,
-        schema_extra={"examples": ["CN=janusz@example.com"]}
+        schema_extra={"examples": [""]}
     )
     subject_alt_names: Optional[List[str]] = Field(
         sa_column=Column(ARRAY(String), index=True, nullable=True),

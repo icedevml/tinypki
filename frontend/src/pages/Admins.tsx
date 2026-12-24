@@ -18,6 +18,7 @@ export default function Admins() {
     const removeAdmin = useRemoveAdmin();
     const [inviting, setInviting] = useState(false);
     const [removing, setRemoving] = useState<Admin | null>(null);
+    const canInvite = !!blueprints?.some((o) => o.grants_admin);
     // the last one who can still sign in: identities without a valid certificate don't count
     const isLast = (admin: Admin) => data?.length === 1 || (admin.valid_certificates.length > 0
         && !data?.some((other) => other.identity !== admin.identity && other.valid_certificates.length > 0));
@@ -53,12 +54,13 @@ export default function Admins() {
     return (
         <Page
             title="Administrators"
-            description="Administrators sign in to this panel and the API with a client certificate issued through TinyPKI. Its common name, DNS name or e-mail address must equal the administrator's identity."
+            description="Administrators sign in to this panel and the API with a client certificate issued through TinyPKI. Its common name, DNS name or e-mail address must equal the administrator's identity. New ones are invited with a blueprint for administrators."
             actions={
-                <Button type="primary" icon={<PlusOutlined/>} disabled={!blueprints?.length}
-                        onClick={() => setInviting(true)}>
-                    Invite administrator
-                </Button>
+                <Tooltip title={blueprints && !canInvite && "Create a blueprint for administrators first"}>
+                    <Button type="primary" icon={<PlusOutlined/>} disabled={!canInvite} onClick={() => setInviting(true)}>
+                        Invite administrator
+                    </Button>
+                </Tooltip>
             }
         >
             <QueryError error={error} onRetry={() => void refetch()}/>

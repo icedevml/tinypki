@@ -223,8 +223,8 @@ class Ed25519KeySpec(KeySpec):
 
 
 SUPPORTED_KEY_SPECS = [
-    # Common
-    ECDSAKeySpec(algorithm="ECDSA", curve="P-256", hash_algorithm="SHA-256"),
+    # Common; the first one is the default
+    ECDSAKeySpec(algorithm="ECDSA", curve="P-384", hash_algorithm="SHA-384"),
     RSAKeySpec(algorithm="RSASSA-PKCS1-v1_5", key_size=2048, hash_algorithm="SHA-256"),
     RSAKeySpec(algorithm="RSASSA-PKCS1-v1_5", key_size=4096, hash_algorithm="SHA-256"),
 
@@ -241,6 +241,7 @@ SUPPORTED_KEY_SPECS = [
     RSAKeySpec(algorithm="RSA-PSS", key_size=4096, hash_algorithm="SHA-384"),
 
     # Other ECDSA
+    ECDSAKeySpec(algorithm="ECDSA", curve="P-256", hash_algorithm="SHA-256"),
     ECDSAKeySpec(algorithm="ECDSA", curve="P-384", hash_algorithm="SHA-256"),
     ECDSAKeySpec(algorithm="ECDSA", curve="P-384", hash_algorithm="SHA-384"),
     ECDSAKeySpec(algorithm="ECDSA", curve="P-521", hash_algorithm="SHA-512"),
@@ -250,3 +251,4 @@ SUPPORTED_KEY_SPECS = [
 ]
 
 SUPPORTED_KEY_SPECS_STR = list(map(lambda spec: spec.to_string(), SUPPORTED_KEY_SPECS))
+DEFAULT_KEY_ALGORITHM = SUPPORTED_KEY_SPECS_STR[0]
