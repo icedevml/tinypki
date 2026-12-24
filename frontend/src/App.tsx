@@ -27,7 +27,9 @@ export function App() {
         <Suspense fallback={<Spin fullscreen/>}>
             <Routes>
                 {/* the only page available without a client certificate */}
-                <Route path="/code" element={<Redeem/>}/>
+                <Route path="/access" element={<Redeem/>}/>
+                {/* its earlier address, in invitations that people have already received */}
+                <Route path="/code" element={<Navigate to="/access" replace/>}/>
                 <Route element={<AdminLayout/>}>
                     <Route index element={<Navigate to="/certificates" replace/>}/>
                     <Route path="/certificates" element={<Certificates/>}/>

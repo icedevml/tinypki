@@ -417,8 +417,8 @@ export default function Redeem() {
                 <Card>
                     <Flex vertical gap={24}>
                         <Typography.Title level={3} style={{margin: 0}}>Get your certificate</Typography.Title>
-                        <Steps size="small" current={STEP[stage.name]} titlePlacement="vertical" responsive={false}
-                               items={["Code", "Request", "Password", "Download"].map((title) => ({title}))}/>
+                        <Steps className="redeem-steps" size="small" current={STEP[stage.name]} titlePlacement="vertical" responsive={false}
+                               items={["Authentication", "Request", "Password", "Download"].map((title) => ({title}))}/>
                         {content}
                     </Flex>
                 </Card>

@@ -49,6 +49,13 @@ function toForm({mapping, data_urls, ...provider}: Omit<IdentityProvider, "clien
 }
 
 const HTTPS = {pattern: /^https:\/\//, message: "The address must start with https://"};
+/** Presets have parts such as <organization> to be replaced. */
+const COMPLETE = {
+    validator: (_: unknown, value?: string) => {
+        const part = value?.match(/<[^>]*>/);
+        return part ? Promise.reject(new Error(`Replace ${part[0]}`)) : Promise.resolve();
+    },
+};
 const NAME = {pattern: /^[a-z][a-z0-9_]*$/, message: "Use a-z, 0-9 and _"};
 
 function PairList({name, addText, valuePlaceholder, rules = []}: {
@@ -150,7 +157,7 @@ function ProviderForm({provider, redirectUri, onSaved}: {
                 <Input.Password autoComplete="new-password"/>
             </Form.Item>
             {kind === "OIDC" ? (
-                <Form.Item name="issuer" label="Issuer" rules={[{required: true, whitespace: true}, HTTPS]}>
+                <Form.Item name="issuer" label="Issuer" rules={[{required: true, whitespace: true}, HTTPS, COMPLETE]}>
                     <Input autoComplete="off"/>
                 </Form.Item>
             ) : <>
@@ -163,7 +170,7 @@ function ProviderForm({provider, redirectUri, onSaved}: {
                 </Form.Item>
                 <Form.Item label="User data" extra="Addresses of the provider's API. Expressions below use these names.">
                     <PairList name="data_urls" addText="Add address" valuePlaceholder="https://api.example.com/user"
-                              rules={[HTTPS]}/>
+                              rules={[HTTPS, COMPLETE]}/>
                 </Form.Item>
             </>}
             <Form.Item name="scopes" label="Scopes">
