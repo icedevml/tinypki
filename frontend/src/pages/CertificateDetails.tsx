@@ -1,17 +1,17 @@
-import {ArrowLeftOutlined, CopyOutlined, DownloadOutlined, StopOutlined} from "@ant-design/icons";
-import {Alert, App, Button, Card, Descriptions, Flex, Form, Select, Skeleton, Tag, Typography} from "antd";
-import {type ReactNode, useState} from "react";
+import {ArrowLeftOutlined, StopOutlined} from "@ant-design/icons";
+import {Alert, App, Button, Card, Descriptions, Flex, Form, Select, Skeleton, Typography} from "antd";
+import {useState} from "react";
 import {Link, useParams} from "react-router";
 
 import {useCertificate, useMe, useRevokeCertificate} from "../api/queries";
-import type {Certificate, CertificateContents, CertificateDetails as Details} from "../api/types";
+import type {Certificate, CertificateDetails as Details} from "../api/types";
+import {CertificateDownloads, Contents, DESCRIPTIONS_PROPS, Mono} from "../components/CertificateContents";
 import {ConfirmModal} from "../components/ConfirmModal";
 import {Page, QueryError} from "../components/Page";
 import {ServiceAccessCard} from "../components/ServiceAccess";
 import {Empty, StatusTag, Tags} from "../components/Tags";
 import {TimeText} from "../components/TimeText";
 import {certificateStatus, certificateTitle, flatten} from "../lib/certificates";
-import {downloadFile} from "../lib/redeem";
 
 // RFC 5280 reasons accepted by the API
 const REASONS = [
@@ -25,16 +25,6 @@ const REASONS = [
     {value: "privilegeWithdrawn", label: "Privilege withdrawn"},
     {value: "aACompromise", label: "AA compromise"},
 ];
-
-const DESCRIPTIONS_PROPS = {
-    column: 1,
-    bordered: true,
-    size: "small" as const,
-    styles: {label: {width: 220}, content: {wordBreak: "break-word" as const}},
-};
-
-const Mono = ({children, copyable}: { children: ReactNode; copyable?: boolean }) =>
-    <Typography.Text className="mono" copyable={copyable}>{children}</Typography.Text>;
 
 function RevokeModal({cert, open, onClose}: { cert: Certificate; open: boolean; onClose: () => void }) {
     const {message} = App.useApp();
@@ -63,67 +53,9 @@ function RevokeModal({cert, open, onClose}: { cert: Certificate; open: boolean; 
     );
 }
 
-/** Long values as openssl shows them, in short lines, but without line breaks when copied. */
-const Hex = ({children}: { children: string }) => (
-    <Typography.Text className="mono hex" copyable>{children}</Typography.Text>
-);
-
-const HEX = /^[0-9A-F]{2}(:[0-9A-F]{2})+$/;
-
-const nameWithOid = (name: string, oid: string) => (
-    <>{name}{name !== oid && <Typography.Text type="secondary"> ({oid})</Typography.Text>}</>
-);
-
-function Contents({contents}: { contents: CertificateContents }) {
-    const {public_key: key, signature_algorithm: algorithm} = contents;
-
-    return (
-        <>
-            <Descriptions {...DESCRIPTIONS_PROPS} title="Public key" items={[
-                {key: "alg", label: "Algorithm", children: nameWithOid(key.algorithm, key.oid)},
-                ...(key.size ? [{key: "size", label: "Size", children: `${key.size} bits`}] : []),
-                ...key.parameters.map(({name, value}) => (
-                    {key: name, label: name, children: HEX.test(value) ? <Hex>{value}</Hex> : <Mono>{value}</Mono>}
-                )),
-            ]}/>
-            <Descriptions {...DESCRIPTIONS_PROPS} title="Extensions" items={contents.extensions.length
-                ? contents.extensions.map((o, i) => ({
-                    key: i,
-                    label: (
-                        <Flex vertical gap={4} align="flex-start">
-                            {o.name}
-                            {o.name !== o.oid && <Typography.Text type="secondary" className="mono">{o.oid}</Typography.Text>}
-                            {o.critical && <Tag color="warning">Critical</Tag>}
-                        </Flex>
-                    ),
-                    children: o.value.length
-                        ? <Flex vertical>{o.value.map((line, n) => (
-                            HEX.test(line) ? <Hex key={n}>{line}</Hex> : <Mono key={n}>{line}</Mono>
-                        ))}</Flex>
-                        : <Empty/>,
-                }))
-                : [{key: "none", label: "None", children: <Empty/>}]}/>
-            <Descriptions {...DESCRIPTIONS_PROPS} title="Signature" items={[
-                {key: "alg", label: "Algorithm", children: nameWithOid(algorithm.name, algorithm.oid)},
-                ...algorithm.parameters.map((line) => {
-                    const [label, value] = line.split(": ", 2);
-                    return {key: label, label, children: <Mono>{value}</Mono>};
-                }),
-                {key: "value", label: "Value", children: <Hex>{contents.signature}</Hex>},
-            ]}/>
-        </>
-    );
-}
-
 function Sections({cert}: { cert: Details }) {
-    const {message} = App.useApp();
     const {data: me} = useMe();
     const {revocation} = cert;
-
-    const copyPem = async () => {
-        await navigator.clipboard.writeText(cert.cert_pem);
-        message.success("PEM copied");
-    };
 
     return (
         <>
@@ -180,15 +112,7 @@ function Sections({cert}: { cert: Details }) {
                     ))}/>
                 </Card>
             )}
-            <Card title="PEM" extra={
-                <Flex gap={8}>
-                    <Button size="small" icon={<CopyOutlined/>} onClick={copyPem}>Copy</Button>
-                    <Button size="small" icon={<DownloadOutlined/>}
-                            onClick={() => downloadFile(cert.cert_pem, "application/x-pem-file", `${cert.serial_no}.pem`)}>
-                        Download
-                    </Button>
-                </Flex>
-            }>
+            <Card title="PEM" extra={<CertificateDownloads pem={cert.cert_pem} name={cert.serial_no}/>}>
                 <pre className="mono pem">{cert.cert_pem}</pre>
             </Card>
         </>

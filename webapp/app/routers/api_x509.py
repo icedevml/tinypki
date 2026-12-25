@@ -2,9 +2,11 @@ import math
 import traceback
 from datetime import datetime
 from enum import Enum
-from typing import Optional, List
+from typing import Literal, Optional, List
 
 from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.serialization import Encoding
 from fastapi import APIRouter, Path, Query, Depends, Request
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
@@ -14,8 +16,9 @@ from ..dbmodels.index import Revocation, Certificate
 from ..dependencies import get_session, SessionDep
 from ..internal.access import is_operator, operator_access
 from ..internal.admins import is_panel_certificate
-from ..internal.api_examples import (CERT_PEM, EXPIRES_AT, FINGERPRINT, ISSUED_AT, PROVISIONER_ID, REVOKED_AT, SERIAL_NO,
-                                     errors)
+from ..internal.api_examples import (CERT_PEM, EXPIRES_AT, FINGERPRINT, ISSUED_AT, PROVISIONER_ID, REVOKED_AT, ROOT_PEM,
+                                     SERIAL_NO, errors)
+from ..internal.cached_upstream import cached_upstream_request
 from ..internal.exc import NoCertificateToRevoke, RevokeReqStalledError, TinyPKIError, TinyPKIErrorReason
 from ..internal.exc import NoDefaultProvisioner
 from ..internal.x509_list_query import common_list_x509_certificates
@@ -78,6 +81,50 @@ class CertificateDetailsOut(CertificateOut):
         examples=[describe_certificate(x509.load_pem_x509_certificate(CERT_PEM.encode("ascii"))).model_dump()],
         description="Everything else the certificate contains, as in the output of `openssl x509 -text`; null if TinyPKI "
                     "can't read the certificate")
+
+
+def _describe(cert_pem: str, serial_no: str) -> Optional[CertificateDetails]:
+    try:
+        return describe_certificate(x509.load_pem_x509_certificate(cert_pem.encode("ascii")))
+    except Exception as e:  # noqa: whatever is wrong with the certificate, the rest is worth showing
+        app_logger.warning("Unable to describe a certificate", serial_no=serial_no, error=f"{e.__class__.__name__}: {e}")
+        return None
+
+
+class AuthorityOut(BaseModel):
+    type: Literal["ROOT", "INTERMEDIATE"] = Field(examples=["ROOT"])
+    serial_no: str = Field(description="Decimal")
+    subject_name: str
+    issuer_name: str
+    fingerprint_sha256: str
+    time_not_before: datetime
+    time_not_after: datetime
+    cert_pem: str
+    details: Optional[CertificateDetails] = Field(
+        description="Everything else the certificate contains; null if TinyPKI can't read it")
+
+    @classmethod
+    def of(cls, cert: x509.Certificate, type_: str) -> "AuthorityOut":
+        pem = cert.public_bytes(Encoding.PEM).decode("ascii")
+        serial_no = str(cert.serial_number)
+
+        return cls(
+            type=type_,
+            serial_no=serial_no,
+            subject_name=cert.subject.rfc4514_string(),
+            issuer_name=cert.issuer.rfc4514_string(),
+            fingerprint_sha256=cert.fingerprint(hashes.SHA256()).hex(),
+            # in UTC without saying so, as everywhere in the API
+            time_not_before=cert.not_valid_before_utc.replace(tzinfo=None),
+            time_not_after=cert.not_valid_after_utc.replace(tzinfo=None),
+            cert_pem=pem,
+            details=_describe(pem, serial_no),
+        )
+
+
+class AuthoritiesResponse(BaseModel):
+    authorities: list[AuthorityOut] = Field(
+        examples=[[AuthorityOut.of(x509.load_pem_x509_certificate(ROOT_PEM.encode("ascii")), "ROOT").model_dump(mode="json")]])
 
 
 class CertificateListResult(BaseModel):
@@ -154,13 +201,24 @@ def route_api_get_x509_certificate(
     if not cert:
         raise TinyPKIError(404, TinyPKIErrorReason.OBJECT_NOT_FOUND)
 
-    try:
-        details = describe_certificate(x509.load_pem_x509_certificate(cert.cert_pem.encode("ascii")))
-    except Exception as e:  # noqa: whatever is wrong with the certificate, the rest is worth showing
-        app_logger.warning("Unable to describe a certificate", serial_no=serial_no, error=f"{e.__class__.__name__}: {e}")
-        details = None
+    return CertificateDetailsOut(**CertificateOut.model_validate(cert).model_dump(), details=_describe(cert.cert_pem, serial_no))
 
-    return CertificateDetailsOut(**CertificateOut.model_validate(cert).model_dump(), details=details)
+
+@router.get("/api/x509/authorities", summary="Get the certificates of the CA",
+            responses=errors((502, TinyPKIErrorReason.STEPCA_ERROR)))
+@operator_access
+async def route_api_list_x509_authorities() -> AuthoritiesResponse:
+    """
+    Step CA's root and intermediate certificates. Without signing in, they are available as
+    `/public/api/roots.pem` and `/public/api/intermediates.pem`.
+    """
+    authorities = []
+
+    for type_, path in (("ROOT", "/roots.pem"), ("INTERMEDIATE", "/intermediates.pem")):
+        certs = x509.load_pem_x509_certificates((await cached_upstream_request(path)).body)
+        authorities += [AuthorityOut.of(cert, type_) for cert in certs]
+
+    return AuthoritiesResponse(authorities=authorities)
 
 
 class RevocationReasonKey(str, Enum):

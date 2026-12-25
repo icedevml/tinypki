@@ -855,6 +855,16 @@ def test_bundle(args, workdir: str) -> None:
                 status, content, _ = https.request("POST", "/api/blueprints", cert=adm, body={}, headers=headers)
                 check(status == 422, f"{headers}: {status} {content[:200]!r}")
 
+        with step("bundle: certificates of the CA"):
+            authorities = https.json("GET", "/api/x509/authorities", cert=adm)["authorities"]
+            check([a["type"] for a in authorities] == ["ROOT", "INTERMEDIATE"], f"{authorities}")
+            for authority, file in zip(authorities, ("root_ca.crt", "intermediate_ca.crt")):
+                pem = dc("exec", "-T", "ca", "cat", f"/home/step/certs/{file}").stdout
+                check(ssl.PEM_cert_to_DER_cert(authority["cert_pem"]) == ssl.PEM_cert_to_DER_cert(pem), f"{file}: {authority}")
+                shown = openssl("x509", "-noout", "-fingerprint", "-sha256", input=pem).split("=")[1].strip()
+                check(authority["fingerprint_sha256"] == shown.replace(":", "").lower(), f"{file}: {authority}")
+                check("X509v3 Basic Constraints" in [e["name"] for e in authority["details"]["extensions"]], f"{authority}")
+
         with step("bundle: a regular user is not an administrator"):
             inv = https.json("POST", "/api/invitations/users", cert=adm, body={
                 "subject_mode": "DEFAULT", "req_default": {"subject_common_name": "alice",
@@ -1850,7 +1860,7 @@ services:
             olga = redeem_client_side(https, workdir, inv["redeem_code"], "olga", "/CN=olga", "DNS:olga")
             check(https.json("GET", "/api/me", cert=olga)["role"] == "OPERATOR", "role")
 
-            for path in ("x509/certs", f"x509/certs/{serial_of(adm[0])}", "invitations", "accounts", "index/status"):
+            for path in ("x509/certs", f"x509/certs/{serial_of(adm[0])}", "x509/authorities", "invitations", "accounts", "index/status"):
                 admin("GET", path, cert=olga)
             check([b["name"] for b in admin("GET", "blueprints", cert=olga)["blueprints"]] == ["guests"], "blueprints")
             for path in ("admins", "provisioners", "identity-providers", "identity-provider-test", "key-algorithms", "step-ca",

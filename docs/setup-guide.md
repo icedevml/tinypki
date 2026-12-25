@@ -495,6 +495,12 @@ docker compose up -d
 `restore` refuses to run unless the `secrets`, `step` and `pgdata` volumes are empty. Caddy's certificate isn't part
 of the backup; it obtains a new one on start.
 
+## CA certificates
+
+The page "CA certificates" (and `/api/x509/authorities`) shows Step CA's root and intermediate certificates, and downloads each
+as PEM or DER. Operators see it too. Everybody else gets them, as PEM, from `https://TINYPKI_HOSTNAME/public/api/roots.pem` and
+`/public/api/intermediates.pem`.
+
 ## Configuring Step CA
 
 The "Step CA" section of the panel (and `/api/step-ca`) covers Step CA's remote provisioner management:

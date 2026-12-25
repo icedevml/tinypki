@@ -84,6 +84,13 @@ export interface CertificateDetails extends Certificate {
     details: CertificateContents | null;
 }
 
+/** A certificate of Step CA itself. */
+export interface Authority extends Pick<CertificateDetails, "serial_no" | "issuer_name" | "fingerprint_sha256" | "time_not_before"
+    | "time_not_after" | "cert_pem" | "details"> {
+    type: "ROOT" | "INTERMEDIATE";
+    subject_name: string;
+}
+
 export interface CertificateList {
     pages: { page_no: number; page_count: number; page_size: number; cursor: string | null };
     result: { count: number; data: Certificate[] };

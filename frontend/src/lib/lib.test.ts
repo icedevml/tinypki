@@ -2,7 +2,7 @@ import {describe, expect, it} from "vitest";
 
 import {parseError} from "../api/client";
 import type {Certificate, Invitation} from "../api/types";
-import {certificateStatus, certificateTitle, flatten, invitationStatus} from "./certificates";
+import {certificateStatus, certificateTitle, fileName, flatten, invitationStatus, pemToDer} from "./certificates";
 import {formatDuration, parseDuration, splitDuration} from "./duration";
 import {EMAIL_DOMAIN, fromSelfServiceForm, PRESETS, toSelfServiceForm} from "./identityProviders";
 import {describeRule, fromRuleForm, toRuleForm, toServiceSettings} from "./gateway";
@@ -218,6 +218,19 @@ describe("identity providers", () => {
         expect(Object.keys(PRESETS.github.settings.data_urls)).toEqual(["user", "emails", "orgs"]);
         expect(PRESETS.github_app.settings.scopes).toBe("");
         expect(Object.keys(PRESETS.github_app.settings.data_urls)).toEqual(["user", "emails", "membership"]);
+    });
+});
+
+describe("downloads of certificates", () => {
+    it("converts PEM to DER", () => {
+        const pem = "-----BEGIN CERTIFICATE-----\nMIIB\nAP8=\n-----END CERTIFICATE-----\n";
+        expect([...pemToDer(pem)]).toEqual([0x30, 0x82, 0x01, 0x00, 0xff]);
+    });
+
+    it("names files after the certificate", () => {
+        expect(fileName("Example Ltd. Root CA")).toBe("example-ltd-root-ca");
+        expect(fileName("Łódź / CA")).toBe("łódź-ca");
+        expect(fileName("../")).toBe("certificate");
     });
 });
 

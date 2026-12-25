@@ -2,7 +2,7 @@ import {keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClien
 
 import {request} from "./client";
 import type {
-    AccessGroup, AccessRule, Account, Admin, Blueprint, BlueprintSettings, CertificateDetails, CertificateList, CreatedInvitation, CRLStatus,
+    AccessGroup, AccessRule, Account, Admin, Authority, Blueprint, BlueprintSettings, CertificateDetails, CertificateList, CreatedInvitation, CRLStatus,
     IdentityProvider, IdentityProviderSettings, IdentityProviderTest, IdentityProviderUsage, IndexStatus, Invitation, InvitationCreate,
     InvitationOptions, Me, NamePolicy, NamePolicyResponse, PanelRole, Provisioner, ProvisionerCreate, ProvisionerUpdate,
     Service, ServiceAccess, ServiceSettings,
@@ -48,6 +48,11 @@ export function useCertificates(params: { search: string; page: number; cursor: 
 export const useCertificate = (serialNo: string) => useQuery({
     queryKey: ["certificate", serialNo],
     queryFn: () => request<CertificateDetails>("GET", `/api/x509/certs/${enc(serialNo)}`),
+});
+
+export const useAuthorities = () => useQuery({
+    queryKey: ["authorities"],
+    queryFn: async () => (await request<{ authorities: Authority[] }>("GET", "/api/x509/authorities")).authorities,
 });
 
 export const useInvitations = () => useInfiniteQuery({

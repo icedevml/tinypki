@@ -7,6 +7,7 @@ import {AdminLayout, AdminOnly} from "./components/AdminLayout";
 const AccessGroups = lazy(() => import("./pages/AccessGroups"));
 const Accounts = lazy(() => import("./pages/Accounts"));
 const Admins = lazy(() => import("./pages/Admins"));
+const Authorities = lazy(() => import("./pages/Authorities"));
 const Blueprints = lazy(() => import("./pages/Blueprints"));
 const CertificateDetails = lazy(() => import("./pages/CertificateDetails"));
 const Certificates = lazy(() => import("./pages/Certificates"));
@@ -31,6 +32,7 @@ export function App() {
                     <Route index element={<Navigate to="/certificates" replace/>}/>
                     <Route path="/certificates" element={<Certificates/>}/>
                     <Route path="/certificates/:serialNo" element={<CertificateDetails/>}/>
+                    <Route path="/authorities" element={<Authorities/>}/>
                     <Route path="/invitations" element={<Invitations/>}/>
                     <Route path="/accounts" element={<Accounts/>}/>
                     <Route element={<AdminOnly/>}>

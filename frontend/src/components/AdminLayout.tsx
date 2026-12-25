@@ -1,5 +1,5 @@
 import {
-    ApiOutlined, AppstoreOutlined, FileTextOutlined, FilterOutlined, IdcardOutlined, KeyOutlined, LoginOutlined, MenuOutlined,
+    ApiOutlined, AppstoreOutlined, BankOutlined, FileTextOutlined, FilterOutlined, IdcardOutlined, KeyOutlined, LoginOutlined, MenuOutlined,
     SafetyCertificateOutlined, SafetyOutlined, TeamOutlined, UserAddOutlined, UsergroupAddOutlined, UserOutlined,
 } from "@ant-design/icons";
 import {Alert, Button, Flex, Layout, Menu, Result, Spin, theme, Typography} from "antd";
@@ -17,6 +17,7 @@ import {ThemeSwitch} from "./ThemeSwitch";
 /** Operators only see what isn't marked with adminOnly; the API refuses the rest. */
 const MENU = [
     {key: "/certificates", icon: <SafetyCertificateOutlined/>, label: <Link to="/certificates">Certificates</Link>},
+    {key: "/authorities", icon: <BankOutlined/>, label: <Link to="/authorities">CA certificates</Link>},
     {key: "/invitations", icon: <UserAddOutlined/>, label: <Link to="/invitations">Invitations</Link>},
     {key: "/accounts", icon: <IdcardOutlined/>, label: <Link to="/accounts">Accounts</Link>},
     {
