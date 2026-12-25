@@ -298,7 +298,10 @@ configs:
       # CRL over plain HTTP (its URL is in every certificate), everything else goes to HTTPS
       http://{$$TINYPKI_HOSTNAME} {
       	handle /public/api/crl {
-      		reverse_proxy webapp:8080
+      		reverse_proxy webapp:8080 {
+      			# no client certificate here: whatever the client sent in the proxy's header must not reach the webapp
+      			header_up -X-TinyPKI-Proxy
+      		}
       	}
       	handle {
       		redir {$$TINYPKI_PUBLIC_URL}{uri}
@@ -319,7 +322,9 @@ configs:
       		}
       	}
       	handle {
-      		reverse_proxy frontend:8080
+      		reverse_proxy frontend:8080 {
+      			header_up -X-TinyPKI-Proxy
+      		}
       	}
       	tls {$$CADDY_TLS_FILES} {
       		client_auth {
