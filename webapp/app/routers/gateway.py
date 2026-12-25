@@ -55,11 +55,6 @@ def _refusal(request: Request, error: TinyPKIError) -> Response:
         content = (f"<p>Hello <strong>{escape(error.facts.name)}</strong>, your certificate doesn't give access to "
                    f"<strong>{escape(error.service)}</strong>.</p>"
                    '<p class="note">If you think this is a mistake, contact the administrator.</p>')
-    elif error.reason is TinyPKIErrorReason.AUTH_NO_CLIENT_CERT:
-        title = "A certificate is required"
-        content = (f"<p>This service is only for people with a certificate.</p>{link}"
-                   '<p class="note">Have you just installed one? Close all windows of the browser and open this page again. '
-                   "Browsers remember that no certificate was chosen before.</p>")
     elif error.status_code == 401:
         content += link
 
@@ -83,7 +78,8 @@ async def route_gateway_authorize(request: Request, hostname: Optional[str] = Qu
         cert_der = forwarded_client_cert(request)
 
         if not cert_der:
-            raise TinyPKIError(401, TinyPKIErrorReason.AUTH_NO_CLIENT_CERT, "A client certificate is required to use this service.")
+            # Caddy closes such connections without asking (gateway_config.py)
+            raise TinyPKIError(401, TinyPKIErrorReason.AUTH_NO_CLIENT_CERT)
 
         grant, is_new = await authorize(hostname or "", cert_der)
     except TinyPKIError as e:

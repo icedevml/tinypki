@@ -173,7 +173,10 @@ http://{host} {{
 		}}
 	}}
 	header >Strict-Transport-Security "max-age=31536000"
+	# no answer at all without a certificate, so that scanners don't learn what is here (Base64 DER begins with "MI")
+	@anonymous not vars_regexp {{tls_client_certificate_der_base64}} ^MI
 	route {{
+		abort @anonymous
 		request_header -X-TinyPKI-Proxy
 {removed}
 		forward_auth webapp:8080 {{

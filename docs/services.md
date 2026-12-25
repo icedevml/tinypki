@@ -113,16 +113,21 @@ GF_AUTH_PROXY_HEADERS=Name:Remote-Name Email:Remote-Email
 
 ## What people see
 
-* **Without a certificate**: a page with a link to `/access`, where they can get one. Browsers remember that no certificate was
-  chosen, so they have to be restarted after installing one.
+* **Without a certificate**: nothing. Caddy closes the connection without an answer, and the browser shows an error of its own.
+  Whoever scans your addresses doesn't learn what the service is, or how to get in. Tell people to get their certificate at
+  `https://TINYPKI_HOSTNAME/access` first, and to restart the browser after installing it: browsers remember that no
+  certificate was chosen.
 * **With a certificate that gives no access**: a page that says who they are and which service it is.
 * **At `https://TINYPKI_HOSTNAME`**: the list of services they can use.
 
 Administrators see on a certificate's page which services it gives access to, and why. The webapp's log has a line for every refused
-request, and for granted access at most one every 5 seconds per person and service.
+request, and for granted access at most one every 5 seconds per person and service. Connections closed because
+there was no certificate aren't in it.
 
 ## Limits
 
+* A service isn't invisible: its hostname is in DNS, and whoever connects to it sees the server's certificate and that a client
+  certificate of your CA, by its name, is asked for. TLS works that way. The service itself gets no request from them.
 * An open WebSocket isn't checked again until it's closed, which Caddy does after an hour. After revoking a certificate, existing
   connections can last that long; restart `gateway` to close them at once.
 * If Caddy can't start with the configuration of the services, it starts without them, so that you can fix it in the panel.

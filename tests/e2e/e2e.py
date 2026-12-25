@@ -216,6 +216,20 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def no_answer(http: Http, path: str = "/") -> bool:
+    """Whether the server closes the connection of somebody without a certificate, once it's encrypted, and says nothing."""
+    host, port = http.base.removeprefix("https://").split(":")
+
+    with socket.create_connection(("127.0.0.1", int(port)), timeout=10) as sock:
+        with ssl.create_default_context(cafile=http.cafile).wrap_socket(sock, server_hostname=host) as tls:
+            tls.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: text/html\r\n\r\n".encode())
+
+            try:
+                return tls.recv(1) == b""
+            except (ConnectionResetError, ssl.SSLEOFError):
+                return True
+
+
 def openssl(*args: str, input: str | None = None) -> str:
     return run(["openssl", *args], input=input).stdout
 
@@ -1213,8 +1227,8 @@ networks:
             service = Http(https.json("POST", "/api/services", cert=adm, expect=201, body={
                 "name": "Service", "hostname": ATTACH_SERVICE_HOST, "upstream": "http://10.255.255.1:1",
                 "people": ["tinyadmin"]})["url"], https.cafile)
-            wait_until(lambda: service.request("GET", "/")[0] == 401, "Caddy to take it over", timeout=60)
-            check(service.request("GET", "/", cert=adm)[0] == 502, "allowed, but nothing answers there")
+            wait_until(lambda: service.request("GET", "/", cert=adm)[0] == 502, "Caddy to take it over (nothing answers behind it)", timeout=60)
+            check(no_answer(service), "nothing is said without a certificate")
             https.json("DELETE", "/api/services/Service", cert=adm, expect=204)
 
         with step("attach: doctor --deep"):
@@ -1654,7 +1668,7 @@ services:
 
             def reachable(http: Http) -> bool:
                 try:
-                    return bool(http.request("GET", "/"))
+                    return bool(http.request("GET", "/", cert=adm))
                 except (urllib.error.URLError, OSError):
                     return False
 
@@ -1668,10 +1682,8 @@ services:
 
         with step("access: services behind the reverse proxy: who gets in"):
             page = {"Accept": "text/html"}
-            status, content, headers = service.request("GET", "/", headers=page)
-            check(status == 401 and f"{https.base}/access".encode() in content and b"Grafana" not in content, f"{status} {content}")
-            check("no-store" in headers["Cache-Control"] and "Strict-Transport-Security" in headers, f"{headers}")
-            check(code_of(json.loads(service.request("GET", "/")[1])) == "AUTH_NO_CLIENT_CERT", "for programs")
+            check(no_answer(service), "nothing is said without a certificate")
+            check(no_answer(service, "/any/path"), "nothing is said without a certificate, wherever")
             status, content, _ = service.request("GET", "/", cert=grazyna, headers=page)
             check(status == 403 and "Hello <strong>grażyna</strong>".encode() in content and b"Grafana / main" in content, f"{content}")
             check([status_of(c) for c in (janusz, adm, ann_cert, zoe_cert, partner)] == [200, 403, 403, 403, 403], "by name")
