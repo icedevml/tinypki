@@ -25,6 +25,7 @@ from the hostname. The panel has [an address of its own](#panel-and-extranet). T
 | `TINYPKI_LANDING_URL` | | see [Certificates without access to the panel](#certificates-without-access-to-the-panel) |
 | `TINYPKI_SMTP_...`, `TINYPKI_TWILIO_...` | | see [Verifying invited people](#verifying-invited-people) |
 | `TINYPKI_DISABLE_...`, `TINYPKI_REQUIRE_CODE` | | turn off features you don't use, or always require a one-time code: see [Feature switches](feature-switches.md) |
+| `TINYPKI_SERVICES_HSTS`, `TINYPKI_PORTAL_HSTS` | `false` | browsers use only HTTPS and don't ignore certificate errors: see [HSTS](#hsts) |
 
 ### Panel and extranet
 
@@ -198,8 +199,28 @@ served over plain HTTP.
 > these certificates elsewhere, have such servers fetch the CRL themselves, for example with `curl` every hour. TinyPKI and
 > its services aren't affected: they ask TinyPKI about every request.
 
-TinyPKI always sends `Strict-Transport-Security`: after their first visit, browsers use HTTPS for a hostname only and don't offer to
-ignore certificate errors. Don't serve anything else over plain HTTP under the same hostnames.
+### HSTS
+
+With HSTS (`Strict-Transport-Security`), browsers use only HTTPS for a hostname after the first visit, on every port, and for a year
+don't offer to ignore certificate errors. It's off by default, with two separate switches for `.env`:
+
+| Variable | With `true` |
+|---|---|
+| `TINYPKI_SERVICES_HSTS` | every published [service](services.md) sends it. Otherwise only a service that does so itself |
+| `TINYPKI_PORTAL_HSTS` | the portal sends it, where people redeem invitations |
+
+The panel never sends it.
+
+Turn a switch on once all the browsers trust the certificates of these hostnames, and nothing else is served over plain HTTP under
+them. Too early, it locks people out: with certificates from TinyPKI's own CA they couldn't even download its root from the portal. That
+also happens when you set up TinyPKI anew under the same hostname, since the new CA has another root.
+
+Turning it off doesn't reach browsers that have remembered it already. To make one forget a hostname:
+
+* Chrome, Edge and others based on Chromium: `chrome://net-internals/#hsts`, "Delete domain security policies",
+* Firefox: History, "Manage history", find the site, "Forget About This Site" (which also deletes its cookies and other data).
+
+### Limit for redeeming
 
 Redeeming invitations (`/public/api/redeem/*`) is limited to 30 requests per minute and client address; change it
 with `TINYPKI_REDEEM_RATE_LIMIT` in the `webapp` service's environment (`0` turns it off).
@@ -713,8 +734,8 @@ The panel and the portal need an address each, and each address its own token. F
         ssl_client_certificate  /etc/nginx/ssl/client_chain.crt;
         ssl_verify_client       optional;
 
-        # required: browsers must never use plain HTTP for this host
-        add_header Strict-Transport-Security "max-age=31536000" always;
+        # once all the browsers trust the certificate, see "HSTS"
+        # add_header Strict-Transport-Security "max-age=31536000" always;
 
         # everything, also the pages. Never let this server connect to tinypki-container
         location / {
@@ -735,8 +756,6 @@ The panel and the portal need an address each, and each address its own token. F
         ssl_client_certificate  /etc/nginx/ssl/client_chain.crt;
         # "optional" if servers obtain certificates with ACME, which they can't do with "on"
         ssl_verify_client       on;
-
-        add_header Strict-Transport-Security "max-age=31536000" always;
 
         # every path that isn't listed here belongs to the frontend
         location ~ ^/(api/|public/docs|public/healthz$|openapi\.json$) {
@@ -790,7 +809,6 @@ the environment of `webapp` (`https://pki-admin.example.lan/acme`), so that the 
 
 Your proxy must also:
 
-* send `Strict-Transport-Security` (as above),
 * remove the client's `X-TinyPKI-Proxy` header wherever it doesn't set its own (`frontend`),
 * pass the client's address in `X-Forwarded-For` (the last entry is used), for the rate limit of
   `/public/api/redeem/*` (`TINYPKI_REDEEM_RATE_LIMIT`, 30 requests per minute and address by default); without it

@@ -216,6 +216,10 @@ WILDCARD_DOMAIN = get_env_var("TINYPKI_WILDCARD_DOMAIN") if PUBLIC_ACME and PUBL
 if PUBLIC_ACME and PUBLIC_ACME_CHALLENGE == "dns-01" and not WILDCARD_DOMAIN:
     raise ConfigError("dns-01 needs TINYPKI_WILDCARD_DOMAIN, e.g. example.com for *.example.com")
 
+# Whether the gateway sends Strict-Transport-Security for the services. Off, since browsers then don't let anybody past a
+# certificate error. The portal has a switch of its own, in its reverse proxy (see compose.yml); the panel never sends it
+SERVICES_HSTS = get_env_bool("TINYPKI_SERVICES_HSTS")
+
 # How many certificates per page the API returns
 CERTS_PER_PAGE = int(get_env_var("CERTS_PER_PAGE", "100"))
 

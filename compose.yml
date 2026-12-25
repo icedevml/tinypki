@@ -30,6 +30,8 @@ x-tinypki-env: &tinypki-env
   TINYPKI_DISABLE_SELF_SERVICE: "${TINYPKI_DISABLE_SELF_SERVICE:-}"
   TINYPKI_DISABLE_GATEWAY: "${TINYPKI_DISABLE_GATEWAY:-}"
   TINYPKI_REQUIRE_CODE: "${TINYPKI_REQUIRE_CODE:-}"
+  # true: browsers use only HTTPS for the services and don't ignore certificate errors; see "HSTS" in docs/setup-guide.md
+  TINYPKI_SERVICES_HSTS: "${TINYPKI_SERVICES_HSTS:-}"
 
 x-webapp-options: &webapp-options
   # where people whose certificate doesn't give access to the panel are sent, e.g. https://intranet.example.com
@@ -255,6 +257,8 @@ services:
     environment:
       TINYPKI_HOSTNAME: ${TINYPKI_HOSTNAME:-tinypki.localhost}
       TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME:-tinypki.localhost}:${TINYPKI_PORTAL_PORT:-8443}"
+      # the same for the portal
+      TINYPKI_PORTAL_HSTS: "${TINYPKI_PORTAL_HSTS:-}"
       # where the certificates of the portal and the services are from, see "Certificates of TinyPKI's addresses" in
       # docs/setup-guide.md. Unset: TinyPKI issues them, and no public CA is ever contacted
       TINYPKI_PUBLIC_ACME: "${TINYPKI_PUBLIC_ACME:-}"
@@ -477,8 +481,6 @@ configs:
       			}
       		}
       	}
-      	# browsers never use plain HTTP for this host again, and don't offer to ignore certificate errors
-      	header Strict-Transport-Security "max-age=31536000"
       	# ACME for servers, the only part of Step CA's API that can be reached from outside, once an administrator creates a
       	# provisioner for it. Servers have no certificate yet. Step CA decodes names once more than Caddy, hence no "%"
       	handle /acme/* {
@@ -610,6 +612,12 @@ configs:
       set -eu
       export PROXY_AUTH_TOKEN="$$(cat /run/secrets/proxy/proxy_auth_token)"
       config="--config /etc/caddy/Caddyfile --adapter caddyfile"
+      # an empty line in the Caddyfile unless it's turned on
+      case "$$(echo "$$TINYPKI_PORTAL_HSTS" | tr A-Z a-z)" in
+        true|t|yes|y|on|1) export CADDY_HSTS='header >Strict-Transport-Security "max-age=31536000"' ;;
+        ""|false|f|no|n|off|0) export CADDY_HSTS="" ;;
+        *) echo "TINYPKI_PORTAL_HSTS must be true or false"; exit 1 ;;
+      esac
       . /usr/local/lib/tinypki/public-acme
       if [ "$$CERTIFICATES" != private ]; then
         case "$$TINYPKI_HOSTNAME" in
@@ -666,7 +674,7 @@ configs:
 
       # the portal; people without a certificate can use it too
       {$$TINYPKI_HOSTNAME} {
-      	header >Strict-Transport-Security "max-age=31536000"
+      	{$$CADDY_HSTS}
       	@files path /assets/* /vendor/*
       	encode @files zstd gzip
       	reverse_proxy dmz:8080 {

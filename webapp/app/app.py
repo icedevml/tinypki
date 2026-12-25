@@ -25,9 +25,6 @@ from .routers import public_api_proxy, public_api_redeem, api_x509, api_blueprin
     api_accounts, api_identity_providers, api_provisioners, api_services, api_session, api_step_ca, gateway, public_docs
 
 
-# browsers must not use plain HTTP for this host again, even if a certificate warning could be clicked through
-HSTS = "max-age=31536000"
-
 setup_logging(json_logs=LOG_JSON_FORMAT, log_level=LOG_LEVEL)
 
 
@@ -144,7 +141,6 @@ async def add_security_headers(request: Request, call_next):
     response.headers.update({
         "Cross-Origin-Opener-Policy": "same-origin",
         "Referrer-Policy": "strict-origin-when-cross-origin",
-        "Strict-Transport-Security": HSTS,
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
     })

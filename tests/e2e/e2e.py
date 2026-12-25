@@ -398,8 +398,8 @@ def test_bundle(args, workdir: str) -> None:
             for asset in re.findall(r'(?:src|href)="(/public/docs/[^"]+)"', content.decode()):
                 check(panel.request("GET", asset, cert=adm)[0] == 200, f"{asset} must be served")
             for site, path in ((portal, "/"), (portal, "/public/healthz"), (panel, "/"), (panel, "/public/docs")):
-                hsts = site.request("GET", path)[2].get("Strict-Transport-Security", "")
-                check("max-age=31536000" in hsts, f"{path}: no HSTS ({hsts!r})")
+                # it would keep people from downloading the root, unless it's turned on
+                check("Strict-Transport-Security" not in site.request("GET", path)[2], f"{path}: HSTS by default")
 
         with step("bundle: the panel is apart from the extranet"):
             # nothing of the panel's on the extranet, whoever asks
@@ -1480,7 +1480,7 @@ services:
     env = {"TINYPKI_HOSTNAME": ACCESS_HOST, "TINYPKI_PORTAL_PORT": str(ACCESS_HTTPS_PORT),
            "TINYPKI_HTTP_PORT": str(ACCESS_HTTP_PORT), "STEPCA_PORT": "19001", "TINYPKI_CA_NAME": "E2E Works",
            "TINYPKI_ADMIN_HOSTNAME": ACCESS_ADMIN_HOST, "TINYPKI_ADMIN_PORT": str(ACCESS_ADMIN_PORT),
-           "TINYPKI_SERVICES_PORT": str(ACCESS_SERVICES_PORT),
+           "TINYPKI_SERVICES_PORT": str(ACCESS_SERVICES_PORT), "TINYPKI_SERVICES_HSTS": "True",
            "TINYPKI_PUBLIC_ACME": "https://ca:9000/acme/public/directory", "TINYPKI_PUBLIC_ACME_EMAIL": "pki@e2e.test",
            "TINYPKI_LANDING_URL": "https://intranet.e2e.test",
            "TINYPKI_SMTP_HOST": MOCK_HOST, "TINYPKI_SMTP_USERNAME": "mailer", "TINYPKI_SMTP_PASSWORD": "e2e-smtp",
@@ -1787,6 +1787,11 @@ services:
                     return False
 
             wait_until(lambda: reachable(service), "the service's certificate", timeout=60)
+
+            # only the services' switch is on here
+            for site, expected in ((Http(https.base, https.cafile), None), (https.panel, None), (service, "max-age=31536000")):
+                headers = site.request("GET", "/", cert=adm)[2]
+                check(headers.get("Strict-Transport-Security") == expected, f"HSTS of {site.base}: {headers}")
 
             def allow(**settings) -> None:
                 admin("PUT", "services/Grafana%20%2F%20main", **plain, **settings)
@@ -2327,7 +2332,7 @@ services:
 """)
     env = {"TINYPKI_HOSTNAME": WILDCARD_HOST, "TINYPKI_PORTAL_PORT": str(WILDCARD_HTTPS_PORT), "STEPCA_PORT": "19002",
            "TINYPKI_HTTP_PORT": str(WILDCARD_HTTP_PORT), "TINYPKI_ADMIN_PORT": str(WILDCARD_ADMIN_PORT),
-           "TINYPKI_SERVICES_PORT": str(WILDCARD_SERVICES_PORT), "COMPOSE_PROFILES": "dns-01",
+           "TINYPKI_SERVICES_PORT": str(WILDCARD_SERVICES_PORT), "TINYPKI_PORTAL_HSTS": "true", "COMPOSE_PROFILES": "dns-01",
            "TINYPKI_PUBLIC_ACME": "https://ca:9000/acme/public/directory", "TINYPKI_PUBLIC_ACME_CHALLENGE": "dns-01",
            "TINYPKI_WILDCARD_DOMAIN": WILDCARD_DOMAIN, "TINYPKI_DNS_PROVIDER": "httpreq",
            "TINYPKI_DNS_CREDENTIALS_FILE": credentials}
@@ -2367,6 +2372,10 @@ services:
             service = Http(publish("App", WILDCARD_SERVICE_HOST)["url"], https.cafile)
             check(service.base == f"https://{WILDCARD_SERVICE_HOST}:{WILDCARD_SERVICES_PORT}", service.base)
             wait_until(lambda: service.request("GET", "/", cert=adm)[0] == 502, "Caddy (nothing answers behind it)", timeout=60)
+            # only the portal's switch is on here
+            for site, expected in ((Http(https.base, https.cafile), "max-age=31536000"), (https.panel, None), (service, None)):
+                headers = site.request("GET", "/", cert=adm)[2]
+                check(headers.get("Strict-Transport-Security") == expected, f"HSTS of {site.base}: {headers}")
             names, key = names_and_key(WILDCARD_SERVICES_PORT, WILDCARD_SERVICE_HOST)
             check(names == f"DNS:*.{WILDCARD_DOMAIN}" and key != portal_key, f"the service's certificate, with a key of its own: {names}")
             # what the certificate isn't for

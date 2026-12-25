@@ -31,7 +31,8 @@ from .exc import NoDefaultProvisioner
 from .features import DISABLED, Feature
 from .gateway import forget_decisions
 from .server_cert import ensure_server_cert, is_issued_here
-from ..config import LOG_NAME, STEPCA_URL, TINYPKI_ADMIN_URL, TINYPKI_GATEWAY_DIR, TINYPKI_PUBLIC_URL, WILDCARD_DOMAIN
+from ..config import LOG_NAME, SERVICES_HSTS, STEPCA_URL, TINYPKI_ADMIN_URL, TINYPKI_GATEWAY_DIR, TINYPKI_PUBLIC_URL, \
+    WILDCARD_DOMAIN
 from ..dbmodels.tinypki import Service
 from ..dependencies import engine
 
@@ -167,6 +168,8 @@ def render_service(service: Service, directory: str) -> str:
     host = service.hostname
     pem = os.path.join(directory, certificate_file(host)) if is_issued_here(host) else WILDCARD_FILE if WILDCARD_DOMAIN else None
     files = f" {pem} {pem}" if pem else ""
+    # otherwise the service's own header, if it sends one, stays as it is
+    hsts = '\n\theader >Strict-Transport-Security "max-age=31536000"' if SERVICES_HSTS else ""
     # programs that get headers as variables can't tell "-" from "_"
     removed = "\n".join(f"\t\trequest_header -{name}" for header in IDENTITY_HEADERS for name in (header, header.replace("-", "_")))
 
@@ -174,8 +177,7 @@ def render_service(service: Service, directory: str) -> str:
 {host} {{
 	tls{files} {{
 		import certificate_required
-	}}
-	header >Strict-Transport-Security "max-age=31536000"
+	}}{hsts}
 	route {{
 		request_header -X-TinyPKI-Proxy
 {removed}

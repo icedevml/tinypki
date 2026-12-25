@@ -28,7 +28,6 @@ const (
 	maxQuery       = 16 << 10
 	timeout        = time.Minute
 
-	hsts       = "max-age=31536000"
 	noContent  = "default-src 'none'; frame-ancestors 'none'"
 	refusalCSP = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
 )
@@ -93,7 +92,6 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Security-Policy", noContent)
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
 	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
-	h.Set("Strict-Transport-Security", hsts)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 
