@@ -224,6 +224,12 @@ class TinyPKI(Http):
     def request(self, method: str, path: str, **kw):
         return self.site(path).request(method, path, **kw)
 
+    def wait_ready(self, what: str) -> None:
+        """Both addresses: each has a reverse proxy of its own, which starts once it has a certificate."""
+        wait_until(lambda: self.request("GET", "/public/healthz")[0] == 200, f"{what} (the portal)")
+        # refused without a certificate, but by TinyPKI
+        wait_until(lambda: self.panel.request("GET", "/")[0] == 401, f"{what} (the panel)")
+
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k):
@@ -341,7 +347,7 @@ def test_bundle(args, workdir: str) -> None:
             check("Created blueprint 'admin' for administrators" in boot, boot[-2000:])
             code = invitation_code(boot)
             fingerprint = re.search(r"root fingerprint \(SHA-256\): ([0-9a-f]{64})", boot).group(1)
-            wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "Caddy to serve TinyPKI")
+            https.wait_ready("Caddy to serve TinyPKI")
 
             status, roots, _ = https.request("GET", "/public/api/roots.pem")
             root = os.path.join(workdir, "root.pem")
@@ -362,7 +368,7 @@ def test_bundle(args, workdir: str) -> None:
             dc("restart", "webapp")
             for site, serial in zip(sites, old):
                 wait_until(lambda: server_serial(*site) != serial, f"the new certificate at {site}", timeout=120)
-            wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "TinyPKI after the restart")
+            https.wait_ready("TinyPKI after the restart")
 
         with step("bundle: first administrator signs in"):
             adm = redeem_client_side(https, workdir, code, "adm", "/CN=tinyadmin", "DNS:tinyadmin")
@@ -1184,7 +1190,7 @@ def test_bundle(args, workdir: str) -> None:
             dc("--profile", "tools", "run", "--rm", "restore", name)
             dc("up", "-d", "--wait", timeout=900)
             check("already bootstrapped" in dc.logs("bootstrap"), "bootstrap must be skipped after restore")
-            wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "TinyPKI after restore")
+            https.wait_ready("TinyPKI after restore")
             check(https.request("GET", "/api/admins", cert=adm)[0] == 200, "administrator certificate after restore")
             status, content, _ = https.request("GET", "/api/admins", cert=adm2)
             check(status == 401, f"revoked certificate after restore: {status}")
@@ -1292,7 +1298,7 @@ networks:
             check("Replaced the P-256 key" not in boot, "keys of an existing Step CA must stay as they are")
             code = invitation_code(boot)
             dc("up", "-d", "--wait", timeout=600)
-            wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "Caddy")
+            https.wait_ready("Caddy")
             check_server_key(ATTACH_HTTPS_PORT, ATTACH_HOST)
             adm = redeem_client_side(https, workdir, code, "attach-adm", "/CN=tinyadmin", "DNS:tinyadmin")
             check(https.request("GET", "/api/admins", cert=adm)[0] == 200, "attach: admin sign-in")
@@ -1496,7 +1502,7 @@ services:
             subject = openssl("x509", "-in", root, "-noout", "-subject", "-nameopt", "RFC2253")
             check("CN=E2E Works Root CA" in subject and "O=E2E Works" in subject, f"root: {subject}")
             https.cafile = root
-            wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "Caddy (certificate via ACME)")
+            https.wait_ready("Caddy (certificate via ACME)")
             issuer = openssl("x509", "-noout", "-issuer", input=server_cert(ACCESS_HTTPS_PORT, ACCESS_HOST))
             check("E2E Works Intermediate CA" in issuer, f"Caddy's certificate: {issuer}")
             adm = redeem_client_side(https, workdir, invitation_code(dc.logs("bootstrap")), "access-adm", "/CN=tinyadmin",
@@ -2347,7 +2353,7 @@ services:
             root = os.path.join(workdir, "wildcard-root.pem")
             open(root, "w").write(dc("exec", "-T", "ca", "cat", "/home/step/certs/root_ca.crt").stdout)
             https.cafile = root
-            wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "the portal")
+            https.wait_ready("TinyPKI")
             names, portal_key = names_and_key(WILDCARD_HTTPS_PORT, WILDCARD_HOST)
             check(names == f"DNS:*.{WILDCARD_DOMAIN}", f"the portal's certificate: {names}")
             adm = redeem_client_side(https, workdir, invitation_code(dc.logs("bootstrap")), "wildcard-adm", "/CN=tinyadmin",
