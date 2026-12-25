@@ -60,7 +60,8 @@ server's proxy takes care of that.
 goes through installation, onboarding of the first administrator, sign-in, direct requests to the webapp without
 the reverse proxy, Step CA's configuration, administrators, revocation, the CRL, doctor, backup and restore, the
 rate limit, attaching to a separate Step CA, and operators, identity providers and one-time codes, for which
-`tests/e2e/mock_services.py` plays an OpenID Connect and an OAuth 2.0 provider, an SMTP server and Twilio. It needs Docker with Compose and `openssl`, and cleans up after itself:
+`tests/e2e/mock_services.py` plays an OpenID Connect and an OAuth 2.0 provider, an SMTP server and Twilio, and services behind the reverse proxy
+(`tests/e2e/echo_service.py`). It needs Docker with Compose and `openssl`, and cleans up after itself:
 
 ```
 python3 tests/e2e/e2e.py              # builds the images from this repository

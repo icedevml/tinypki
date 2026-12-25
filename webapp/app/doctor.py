@@ -319,6 +319,18 @@ async def run_doctor(*, deep: bool = False) -> Report:
             r.add("One-time codes", FAIL, "required for every certificate, but TinyPKI can't send any",
                   "Set TINYPKI_SMTP_... or TINYPKI_TWILIO_..., or unset TINYPKI_REQUIRE_CODE.")
 
+    async def services():
+        from .internal.gateway_config import unpublished
+        enabled, missing = unpublished()
+
+        if missing:
+            r.add("Services", WARN, f"the reverse proxy doesn't get {', '.join(missing)}",
+                  "The log of the webapp says why. Only the bundled reverse proxy can publish services.")
+        elif enabled:
+            r.add("Services", OK, f"{enabled} published through the reverse proxy")
+
+    await _guard(r, "Services", services)
+
     if not TINYPKI_PUBLIC_URL:
         r.add("Public URL", WARN, "TINYPKI_PUBLIC_URL is not set", "Invitation links printed by the CLI are relative.")
 

@@ -13,6 +13,7 @@ from ..internal.admins import sign_in_provisioners
 from ..internal.api_examples import errors, examples
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.features import Feature, check_any_enabled, check_kind_enabled
+from ..internal.gateway import check_not_in_groups
 from ..internal.identity import ATTRIBUTES
 from ..internal.key_spec import DEFAULT_KEY_ALGORITHM, SUPPORTED_KEY_SPECS_STR
 from ..internal.self_service import SelfService
@@ -221,8 +222,9 @@ def route_api_update_blueprint(
                responses=errors((400, TinyPKIErrorReason.UNABLE_TO_DELETE_RESOURCE_HAS_DEPENDENCIES),
                                 (404, TinyPKIErrorReason.OBJECT_NOT_FOUND)))
 def route_api_delete_blueprint(name: BlueprintName, session: Session = Depends(get_session)):
-    """Blueprints with invitations can't be deleted."""
+    """Blueprints with invitations, or in rules of access groups, can't be deleted."""
     blueprint = _get_blueprint(session, name)
+    check_not_in_groups(session, "blueprints", name)
 
     try:
         session.delete(blueprint)

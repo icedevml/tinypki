@@ -4,6 +4,7 @@ import {Link, Navigate, Route, Routes} from "react-router";
 
 import {AdminLayout, AdminOnly} from "./components/AdminLayout";
 
+const AccessGroups = lazy(() => import("./pages/AccessGroups"));
 const Accounts = lazy(() => import("./pages/Accounts"));
 const Admins = lazy(() => import("./pages/Admins"));
 const Blueprints = lazy(() => import("./pages/Blueprints"));
@@ -15,6 +16,7 @@ const NamePolicy = lazy(() => import("./pages/NamePolicy"));
 const ProvisionerDetails = lazy(() => import("./pages/ProvisionerDetails"));
 const Provisioners = lazy(() => import("./pages/Provisioners"));
 const Redeem = lazy(() => import("./pages/Redeem"));
+const Services = lazy(() => import("./pages/Services"));
 const StepAdmins = lazy(() => import("./pages/StepAdmins"));
 
 const NotFound = () => (
@@ -39,6 +41,8 @@ export function App() {
                     <Route element={<AdminOnly/>}>
                         <Route path="/blueprints" element={<Blueprints/>}/>
                         <Route path="/identity-providers" element={<IdentityProviders/>}/>
+                        <Route path="/services" element={<Services/>}/>
+                        <Route path="/access-groups" element={<AccessGroups/>}/>
                         <Route path="/provisioners" element={<Provisioners/>}/>
                         <Route path="/provisioners/:name" element={<ProvisionerDetails/>}/>
                         <Route path="/name-policy" element={<NamePolicy/>}/>

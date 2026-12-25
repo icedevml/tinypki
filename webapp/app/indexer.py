@@ -217,6 +217,8 @@ class StepCAIndexer:
         self._failed: dict[str, set[str]] = {t: set() for t in SOURCE_TABLES}
 
         self.status = IndexStatus()
+        # changes whenever the index does
+        self.generation = 0
 
     # --- public API ---
 
@@ -457,6 +459,7 @@ class StepCAIndexer:
 
             session.commit()
 
+        self.generation += 1
         self._known[table].update(ok_keys)
         self._known[table].update(failed.keys())
         self._failed[table].difference_update(ok_keys)
@@ -500,6 +503,7 @@ class StepCAIndexer:
 
             session.commit()
 
+        self.generation += 1
         self._known[table] -= keys
         self._failed[table] -= keys
 

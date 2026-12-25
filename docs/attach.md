@@ -106,7 +106,7 @@ The bundled Caddy obtains its certificate from Step CA's ACME provisioner `acme`
 certificate itself (see "Hostname" in the setup guide). To use your own reverse proxy instead, start only the webapp
 and the frontend (`docker compose -f compose.attach.yml up -d webapp frontend`, published on `127.0.0.1:8080` and
 `127.0.0.1:8081`) and follow "Using TinyPKI with
-an external reverse proxy" in the setup guide. The bundled Caddy doesn't publish Step CA's ACME provisioners here: clients
+an external reverse proxy" in the setup guide; [services](services.md) can be published with the bundled Caddy only. The bundled Caddy doesn't publish Step CA's ACME provisioners here: clients
 connect to `STEPCA_URL`, as before. Don't publish the `webapp`'s port any further: everything but its
 public endpoints requires the proxy's token.
 

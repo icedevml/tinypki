@@ -52,5 +52,9 @@
 
 11. Turn off what you don't use: identity providers, certificates without an invitation, or invitations. A one-time code can
     be made obligatory for every certificate. See [Feature switches](feature-switches.md).
+12. [Services behind the reverse proxy](services.md) trust it to tell them who somebody is. Make sure that nobody can connect to
+    them past it. Publishing a service gives people on the Internet a way into your network, and every TinyPKI administrator can
+    publish anything that Caddy can reach: if that's too much, limit what Caddy's container can connect to with a firewall, or
+    set `TINYPKI_DISABLE_GATEWAY`.
 
 Also see [Production considerations when running a certificate authority server](https://smallstep.com/docs/step-ca/certificate-authority-server-production/) article.

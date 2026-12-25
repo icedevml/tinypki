@@ -67,10 +67,16 @@ ACME_CLIENT_PORT = 19448
 MOCK = "tinypki-e2e-mock"
 MOCK_HOST = "mock.e2e.test"
 MOCK_PORT = 19446
+ECHO = "tinypki-e2e-echo"
+# services behind Caddy: with a certificate from the "public" CA, and with ones that TinyPKI issues
+SERVICE_HOST = "grafana.e2e.test"
+SERVICE_TLS_HOST = "wiki.access.localhost"
+ATTACH_SERVICE_HOST = "service.e2e.test"
 
 # resolve the test hostnames to localhost without touching /etc/hosts
+TEST_HOSTS = (HOST, ATTACH_HOST, ACCESS_HOST, ACME_CLIENT_HOST, MOCK_HOST, SERVICE_HOST, SERVICE_TLS_HOST, ATTACH_SERVICE_HOST)
 _getaddrinfo = socket.getaddrinfo
-socket.getaddrinfo = lambda host, *a, **k: _getaddrinfo("127.0.0.1" if host in (HOST, ATTACH_HOST, ACCESS_HOST, ACME_CLIENT_HOST, MOCK_HOST) else host, *a, **k)
+socket.getaddrinfo = lambda host, *a, **k: _getaddrinfo("127.0.0.1" if host in TEST_HOSTS else host, *a, **k)
 
 
 class TestFailure(AssertionError):
@@ -1123,6 +1129,14 @@ networks:
             status, content, _ = https.request("GET", "/api/me", cert=cert)
             check(status == 401 and b"CLIENT_CERT_REVOKED" in content, f"removed: {status} {content[:200]!r}")
 
+        with step("attach: a service behind the reverse proxy"):
+            service = Http(https.json("POST", "/api/services", cert=adm, expect=201, body={
+                "name": "Service", "hostname": ATTACH_SERVICE_HOST, "upstream": "http://10.255.255.1:1",
+                "people": ["tinyadmin"]})["url"], https.cafile)
+            wait_until(lambda: service.request("GET", "/")[0] == 401, "Caddy to take it over", timeout=60)
+            check(service.request("GET", "/", cert=adm)[0] == 502, "allowed, but nothing answers there")
+            https.json("DELETE", "/api/services/Service", cert=adm, expect=204)
+
         with step("attach: doctor --deep"):
             out = dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", "--deep", check_rc=False)
             check(out.returncode == 0, out.stdout + out.stderr)
@@ -1247,7 +1261,7 @@ services:
       SSL_CERT_FILE: /run/tinypki/ca/root.pem
     networks:
       default:
-        aliases: [{ACCESS_HOST}]
+        aliases: [{ACCESS_HOST}, {SERVICE_HOST}]
 """)
     env = {"TINYPKI_HOSTNAME": ACCESS_HOST, "TINYPKI_HTTPS_PORT": str(ACCESS_HTTPS_PORT),
            "TINYPKI_HTTP_PORT": str(ACCESS_HTTP_PORT), "STEPCA_PORT": "19001", "TINYPKI_CA_NAME": "E2E Works",
@@ -1491,6 +1505,188 @@ services:
         def named(name: str) -> dict:
             return {"subject_mode": "DEFAULT", "req_default": {"subject_common_name": name, "subject_alt_names": [f"dns:{name}"]}}
 
+        with step("access: services behind the reverse proxy: settings"):
+            tls = {"hostname": SERVICE_TLS_HOST, "upstream": mock, "upstream_ca": open(root).read()}
+            plain = {"hostname": SERVICE_HOST, "upstream": "http://echo_service:8000"}
+            for wrong in ({"hostname": ACCESS_HOST}, {"hostname": "*.e2e.test"}, {"hostname": "grafana"}, {"hostname": "10.0.0.1"},
+                          {"hostname": "a.test {\n}"}, {"hostname": "a.test/x"}, {"upstream": "http://webapp:8080"},
+                          {"upstream": "https://ca:9000"}, {"upstream": "http://localhost:2019"}, {"upstream": "http://127.0.0.1:80"},
+                          {"upstream": "http://127.1"}, {"upstream": "http://0x7f000001"}, {"upstream": "http://[::1]:80"},
+                          {"upstream": "http://[::ffff:127.0.0.1]"}, {"upstream": "http://0.0.0.0"}, {"upstream": "http://169.254.169.254"},
+                          {"upstream": "http://10.0.0.1/path"}, {"upstream": "http://u@10.0.0.1"}, {"upstream": "unix//run/x.sock"},
+                          {"upstream": "http://a {env.X}"}, {"upstream": "http://10.0.0.1:99999"}, {"upstream_host": "a b"},
+                          {"upstream_host": "{env.PROXY_AUTH_TOKEN}"}, {"upstream_ca": "x"}, {"upstream_ca": tls["upstream_ca"]},
+                          {"people": ["*@e2e.test"]}, {"provisioners": []}, {"unknown": 1}):
+                admin("POST", "services", 422, name="x", **{**plain, **wrong})
+            for wrong in ([{}], [{"identities": ["*"]}], [{"identities": ["a*@e2e.test"]}], [{"identities": ["*@*.test"]}], [{"x": ["y"]}]):
+                admin("POST", "access-groups", 422, name="x", rules=wrong)
+            admin("POST", "access-groups", 422, name="a,b", rules=[])
+            admin("POST", "access-groups", 400, name="x", rules=[{"blueprints": ["missing"]}])
+            admin("POST", "access-groups", 400, name="x", rules=[{"identity_providers": ["missing"]}])
+            admin("POST", "services", 400, name="x", **plain, groups=["missing"])
+
+            admin("POST", "blueprints", 201, name="staff", **blueprint)
+            # with an O and OU, from another provisioner
+            admin("POST", "step-ca/provisioners", 201, name="partners", type="JWK", register_in_tinypki=True,
+                  key={"mode": "generate", "password": "e2e-password"}, claims={"x509": {"max": "8760h"}})
+            admin("PUT", "step-ca/provisioners/partners", name="partners", claims={"x509": {"max": "8760h"}}, x509_simple={
+                "usages": ["client"], "organization": "Partner", "organizational_unit": "Sales", "crl_url": None})
+            admin("POST", "blueprints", 201, name="partners", **{**blueprint, "provisioner_name": "partners"})
+
+            def person(name: str, blueprint_: str = "staff", cn: str | None = None) -> tuple[str, str]:
+                cn = cn or name
+                code = admin("POST", f"invitations/{blueprint_}", subject_mode="DEFAULT", req_default={
+                    "subject_common_name": cn, "subject_alt_names": [f"email:{name}@staff.test"]})["redeem_code"]
+                return redeem_client_side(https, workdir, code, f"svc-{name}", f"/CN={cn}", f"email:{name}@staff.test")
+
+            janusz, grazyna, partner = person("janusz"), person("grazyna", cn="Grażyna"), person("partner", "partners")
+            ann_cert, zoe_cert = ((os.path.join(workdir, f"{n}.pem"), os.path.join(workdir, f"{n}.key")) for n in ("ann1", "zoe"))
+            run(["docker", "run", "-d", "--name", ECHO, "--network", f"{ACCESS_PROJECT}_default", "--network-alias", "echo_service",
+                 "-v", f"{os.path.join(ROOT, 'tests', 'e2e', 'echo_service.py')}:/echo.py:ro", f"ghcr.io/icedevml/tinypki:{tag}",
+                 "python3", "/echo.py"])
+
+            admin("POST", "access-groups", 201, name="staff", rules=[{"blueprints": ["staff"], "identities": ["*@staff.test"]}])
+            admin("POST", "access-groups", 201, name="github", rules=[{"identity_providers": ["GitHub"]}])
+            admin("POST", "access-groups", 201, name="sales", rules=[{"organizations": ["Partner"], "organizational_units": ["Sales"]}])
+            admin("POST", "access-groups", 201, name="not-both", rules=[{"organizations": ["Partner"], "blueprints": ["staff"]}])
+            created = admin("POST", "services", 201, name="Grafana / main", **plain, people=["Janusz", "janusz"])
+            check((created["url"], created["people"], created["problem"]) ==
+                  (f"https://{SERVICE_HOST}:{ACCESS_HTTPS_PORT}", ["janusz"], None), f"{created}")
+            admin("POST", "services", 409, name="Other", **plain)
+            admin("POST", "services", 409, name="Grafana / main", **{**plain, "hostname": "other.e2e.test"})
+            service = Http(created["url"], https.cafile)
+
+            def reachable(http: Http) -> bool:
+                try:
+                    return bool(http.request("GET", "/"))
+                except (urllib.error.URLError, OSError):
+                    return False
+
+            wait_until(lambda: reachable(service), "the service's certificate", timeout=60)
+
+            def allow(**settings) -> None:
+                admin("PUT", "services/Grafana%20%2F%20main", **plain, **settings)
+
+            def status_of(cert, http: Http = service) -> int:
+                return http.request("GET", "/", cert=cert)[0]
+
+        with step("access: services behind the reverse proxy: who gets in"):
+            page = {"Accept": "text/html"}
+            status, content, headers = service.request("GET", "/", headers=page)
+            check(status == 401 and f"{https.base}/access".encode() in content and b"Grafana" not in content, f"{status} {content}")
+            check("no-store" in headers["Cache-Control"] and "Strict-Transport-Security" in headers, f"{headers}")
+            check(code_of(json.loads(service.request("GET", "/")[1])) == "AUTH_NO_CLIENT_CERT", "for programs")
+            status, content, _ = service.request("GET", "/", cert=grazyna, headers=page)
+            check(status == 403 and "Hello <strong>grażyna</strong>".encode() in content and b"Grafana / main" in content, f"{content}")
+            check([status_of(c) for c in (janusz, adm, ann_cert, zoe_cert, partner)] == [200, 403, 403, 403, 403], "by name")
+
+            allow(groups=["staff", "github"])
+            check([status_of(c) for c in (janusz, grazyna, adm, ann_cert, zoe_cert, partner)] == [200, 200, 403, 200, 403, 403], "groups")
+            allow(groups=["sales", "not-both"], people=["partner"])
+            check([status_of(c) for c in (janusz, partner)] == [403, 403], "a provisioner that isn't trusted, whatever the name")
+            allow(groups=["sales", "not-both"], provisioners=["partners"])
+            check([status_of(c) for c in (janusz, partner)] == [403, 200], "O and OU, from a trusted provisioner")
+            allow()
+            check(status_of(janusz) == 403, "nobody")
+
+        with step("access: services behind the reverse proxy: what the service gets"):
+            allow(groups=["staff"], people=["janusz"])
+            spoofed = {"Remote-User": "root", "Remote_User": "root", "Remote-Groups": "admins", "remote_groups": "admins",
+                       "Remote-Email": "root@e2e.test", "Remote_Email": "root", "Remote_Name": "root", "X-TinyPKI-Proxy": "x"}
+            got = service.json("POST", "/api/x?a=%2F&b=1", cert=janusz, body={"a": 1}, headers=spoofed)
+            check((got["method"], got["path"], got["body"]) == ("POST", "/api/x?a=%2F&b=1", '{"a": 1}'), f"{got}")
+            seen = {k: v for k, v in got["headers"].items() if k.startswith("remote") or "tinypki" in k}
+            check(seen == {"remote-user": "janusz", "remote-name": "janusz", "remote-email": "janusz@staff.test",
+                           "remote-groups": "staff"}, f"{seen}")
+            check(got["headers"]["host"] == f"{SERVICE_HOST}:{ACCESS_HTTPS_PORT}", f"{got}")
+            got = service.json("GET", "/", cert=grazyna)["headers"]
+            check((got["remote-user"], got["remote-name"]) == ("grażyna", "Grażyna"), f"{got}")
+            allow(groups=["staff"], send_identity=False, upstream_host="echo.lan")
+            got = wait_until(lambda: (lambda h: h if h["host"] == "echo.lan" else None)(
+                service.json("GET", "/", cert=janusz, headers=spoofed)["headers"]), "the new Host header", timeout=60)
+            check(not [k for k in got if k.startswith("remote")], f"{got}")
+
+            def web_socket(cert) -> tuple[int, bytes]:
+                ctx = ssl.create_default_context(cafile=https.cafile)
+                ctx.load_cert_chain(*cert)
+                with socket.create_connection((SERVICE_HOST, ACCESS_HTTPS_PORT), timeout=20) as sock:
+                    with ctx.wrap_socket(sock, server_hostname=SERVICE_HOST) as conn:
+                        conn.sendall(f"GET /ws HTTP/1.1\r\nHost: {SERVICE_HOST}:{ACCESS_HTTPS_PORT}\r\nConnection: Upgrade\r\n"
+                                     "Upgrade: websocket\r\n\r\n".encode())
+                        stream = conn.makefile("rb")
+                        code = int(stream.readline().split()[1])
+                        while stream.readline().strip():
+                            pass
+                        if code != 101:
+                            return code, b""
+                        conn.sendall(b"hello\n")
+                        return code, stream.readline()
+
+            check(web_socket(janusz) == (101, b"echo hello\n"), "WebSocket")
+            check(web_socket(partner)[0] == 403, "WebSocket without access")
+
+            # a certificate issued by TinyPKI, and an upstream with TLS
+            tls_service = Http(admin("POST", "services", 201, name="Wiki", **tls, groups=["staff"])["url"], https.cafile)
+            wait_until(lambda: b"keys" in tls_service.request("GET", "/oidc/jwks", cert=janusz)[1], "the mock behind TLS", timeout=60)
+            openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-subj", "/CN=Other",
+                    "-keyout", os.path.join(workdir, "other.key"), "-out", os.path.join(workdir, "other.pem"))
+            admin("PUT", "services/Wiki", **{**tls, "upstream_ca": open(os.path.join(workdir, "other.pem")).read()}, groups=["staff"])
+            wait_until(lambda: status_of(janusz, tls_service) == 502, "an unknown CA to be refused", timeout=60)
+
+            # one service's connection isn't good for another one's hostname, whoever it belongs to
+            check(tls_service.request("GET", "/", cert=janusz, headers={"Host": SERVICE_HOST})[0] == 421, "Host of another service")
+            redirect = Http(f"http://{SERVICE_HOST}:{ACCESS_HTTP_PORT}", None).request("GET", "/a?b=1")
+            check(redirect[0] in (301, 302) and redirect[2]["Location"] == f"{service.base}/a?b=1", f"{redirect}")
+            # asking is only for the reverse proxy
+            path = f"/internal/gateway/authorize?hostname={SERVICE_HOST}"
+            status, content, _ = https.request("GET", path, cert=janusz)
+            check(b'<div id="root">' in content, f"it's the panel's page: {status} {content[:200]!r}")
+            probe = dc("exec", "-T", "webapp", "python3", "-c", "import http.client\nc = http.client.HTTPConnection('127.0.0.1', 8080)\n"
+                       f"c.request('GET', '{path}')\nprint(c.getresponse().status)").stdout.strip()
+            check(probe == "401", f"without the token: {probe}")
+
+        with step("access: services behind the reverse proxy: the panel, revocation, leftovers"):
+            me = https.json("GET", "/api/me", cert=janusz)
+            check([s["name"] for s in me["services"]] == ["Grafana / main", "Wiki"] and me["role"] is None, f"{me}")
+            check(https.json("GET", "/api/me", cert=partner)["services"] == [], "nothing for others")
+            check(https.request("GET", "/api/services", cert=janusz)[0] in (401, 403), "only for administrators")
+            access = {s["service"]: s for s in admin("GET", f"x509/certs/{serial_of(janusz[0])}/services")["services"]}
+            check(access["Wiki"]["allowed"] and access["Wiki"]["groups"] == ["staff"], f"{access}")
+            access = admin("GET", f"x509/certs/{serial_of(partner[0])}/services")["services"]
+            check([(s["allowed"], s["trusted_provisioner"]) for s in access] == [(False, False)] * 2, f"{access}")
+            admin("GET", "x509/certs/1/services", 404)
+
+            check(status_of(janusz) == 200, "before revoking")
+            admin("POST", "x509/revoke", serial_no=serial_of(janusz[0]), reason="superseded")
+            check(status_of(janusz) == 401 and status_of(grazyna) == 200, "revoked")
+            admin("DELETE", "access-groups/staff", 400)
+            admin("DELETE", "blueprints/staff", 400)
+            admin("DELETE", "identity-providers/GitHub", 400)
+            out = dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", check_rc=False).stdout
+            check("2 published through the reverse proxy" in out, out)
+            allow(groups=["staff"], enabled=False)
+            wait_until(lambda: not reachable(service), "Caddy to stop serving it", timeout=60)
+
+            # nobody gets in while TinyPKI doesn't answer, and Caddy also starts with services it can't use
+            dc("stop", "webapp")
+            check(status_of(grazyna, tls_service) in (502, 503), "TinyPKI is down")
+            dc("start", "webapp")
+            wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "the webapp", interval=0.5)
+            dc("exec", "-T", "webapp", "sh", "-c", "echo 'broken {' > /run/tinypki/ca/gateway.caddy")
+            dc("restart", "caddy")
+            wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "the panel without services", timeout=60)
+            check("starting without them" in dc.logs("caddy"), "Caddy's log")
+            for name in ("Grafana%20%2F%20main", "Wiki"):
+                admin("DELETE", f"services/{name}", 204)
+            files = dc("exec", "-T", "webapp", "sh", "-c", "ls /run/tinypki/ca; cat /run/tinypki/ca/gateway.caddy").stdout
+            check("service-" not in files and "{" not in files, f"leftovers: {files}")
+            for name in ("staff", "github", "sales", "not-both"):
+                admin("DELETE", f"access-groups/{name}", 204)
+            # after starting without the services, they come back once they work
+            admin("POST", "services", 201, name="Again", **plain, people=["grażyna"])
+            wait_until(lambda: status_of(grazyna) == 200, "a service after the failure", timeout=60)
+            admin("DELETE", "services/Again", 204)
+
         with step("access: invitations with additional verification"):
             check(admin("GET", "invitation-options") == {"identity_providers": ["GitHub", "Work / SSO"],
                                                          "disabled_identity_providers": [], "email": True, "phone": True}, "options")
@@ -1666,7 +1862,7 @@ services:
             check(Browser(https).redeem("GET", "providers") == {"providers": [], "invitations": True}, "no self-service")
             admin("DELETE", "identity-providers/GitHub", 404)
 
-        SWITCHES = ("DISABLE_OIDC", "DISABLE_OAUTH", "DISABLE_INVITATIONS", "DISABLE_SELF_SERVICE", "REQUIRE_CODE")
+        SWITCHES = ("DISABLE_OIDC", "DISABLE_OAUTH", "DISABLE_INVITATIONS", "DISABLE_SELF_SERVICE", "DISABLE_GATEWAY", "REQUIRE_CODE")
 
         def switches(*on: str) -> None:
             """Restart the webapp with these switches on and the others off."""
@@ -1776,6 +1972,19 @@ services:
                 refused(Browser(https).redeem(method, path, 403))
             check(Browser(https).redeem("GET", "providers") == {"providers": [], "invitations": False}, "nothing is left")
 
+        with step("access: switches: services behind the reverse proxy"):
+            switches()
+            admin("POST", "services", 201, name="Kept", hostname=SERVICE_HOST, upstream="http://echo_service:8000",
+                  people=["tinyadmin"])
+            wait_until(lambda: service.request("GET", "/", cert=adm)[0] == 200, "the service", timeout=60)
+            switches("DISABLE_GATEWAY")
+            wait_until(lambda: not reachable(service), "Caddy to stop serving it", timeout=60)
+            refused(admin("POST", "access-groups", 403, name="more", rules=[]))
+            refused(admin("PUT", "services/Kept", 403, hostname=SERVICE_HOST, upstream="http://echo_service:8000"))
+            check(admin("GET", "me")["services"] == [], "not offered")
+            check(len(admin("GET", "services")["services"]) == 1, "still listed")
+            admin("DELETE", "services/Kept", 204)
+
         with step("access: switches: a one-time code is always required"):
             switches()
             late = Browser(https)
@@ -1843,7 +2052,7 @@ services:
         raise
     finally:
         if not args.keep:
-            run(["docker", "rm", "-f", MOCK, ACME_CLIENT], check_rc=False)
+            run(["docker", "rm", "-f", MOCK, ACME_CLIENT, ECHO], check_rc=False)
             dc("--profile", "tools", "down", "-v", check_rc=False)
 
 

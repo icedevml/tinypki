@@ -30,6 +30,7 @@ x-tinypki-env: &tinypki-env
   TINYPKI_DISABLE_OAUTH: "${TINYPKI_DISABLE_OAUTH:-}"
   TINYPKI_DISABLE_INVITATIONS: "${TINYPKI_DISABLE_INVITATIONS:-}"
   TINYPKI_DISABLE_SELF_SERVICE: "${TINYPKI_DISABLE_SELF_SERVICE:-}"
+  TINYPKI_DISABLE_GATEWAY: "${TINYPKI_DISABLE_GATEWAY:-}"
   TINYPKI_REQUIRE_CODE: "${TINYPKI_REQUIRE_CODE:-}"
 
 x-webapp-options: &webapp-options
@@ -89,6 +90,8 @@ services:
     restart: unless-stopped
     environment:
       <<: [*tinypki-env, *webapp-options]
+      # with a public CA, Caddy obtains the certificates for services behind it too; otherwise TinyPKI issues them
+      TINYPKI_PUBLIC_ACME: "${TINYPKI_PUBLIC_ACME:-}"
       TINYPKI_CA_BUNDLE_DIR: /run/tinypki/ca
     ports:
       # for an external reverse proxy instead of Caddy (see "Using TinyPKI with an external reverse proxy")
@@ -159,7 +162,9 @@ configs:
   caddy-start:
     # Caddy obtains its certificate with ACME, from Step CA or a public CA (TINYPKI_PUBLIC_ACME), except for
     # *.localhost: no CA can validate these names, so TinyPKI issues the certificate itself (server.pem holds the
-    # chain and the key) and Caddy reloads it when it's renewed
+    # chain and the key). Caddy reloads its configuration when this certificate or the services published in the panel
+    # (gateway.caddy, with their certificates in service-*.pem) change. Services that Caddy can't start with are left out,
+    # so that the panel is always available
     content: |
       set -eu
       export PROXY_AUTH_TOKEN="$$(cat /run/secrets/caddy/proxy_auth_token)"
@@ -185,13 +190,28 @@ configs:
           pem=/run/tinypki/ca/server.pem
           export CADDY_TLS_FILES="$$pem $$pem"
           until [ -s "$$pem" ]; do echo "Waiting for TinyPKI to issue the certificate (after bootstrap)"; sleep 2; done
-          loaded="$$(sha256sum "$$pem")"
-          while sleep 60; do
-            current="$$(sha256sum "$$pem")"
-            [ "$$current" = "$$loaded" ] || { caddy reload --force $$config && loaded="$$current"; } || true
-          done &
           ;;
       esac
+      state() { cat /run/tinypki/ca/server.pem /run/tinypki/ca/gateway.caddy /run/tinypki/ca/service-*.pem 2>/dev/null | sha256sum; }
+      export CADDY_SERVICES="/run/tinypki/ca/gateway*.caddy"
+      loaded="$$(state)"
+      (
+        while sleep 3; do
+          current="$$(state)"
+          [ "$$current" != "$$loaded" ] || continue
+          if caddy reload --force $$config; then
+            loaded="$$current"
+          else
+            echo "Caddy can't use the new configuration of services and keeps the previous one"
+            sleep 30
+          fi
+        done
+      ) &
+      if ! caddy validate $$config >/dev/null 2>&1; then
+        echo "Caddy can't start with the services published in the panel; starting without them:"
+        caddy validate $$config 2>&1 | tail -n 1
+        export CADDY_SERVICES="/run/tinypki/ca/no-services*.caddy"
+      fi
       exec caddy run $$config
 
   caddyfile:
@@ -199,7 +219,12 @@ configs:
       {
       	{$$CADDY_ACME_OPTIONS}
       	key_type p384
+      	# not on a port, which a service published in the panel could lead to
+      	admin unix//run/caddy-admin.sock
       }
+
+      # services published in the panel, written by TinyPKI (webapp: internal/gateway_config.py)
+      import {$$CADDY_SERVICES}
 
       http://{$$TINYPKI_HOSTNAME} {
       	handle /public/api/crl {

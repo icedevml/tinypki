@@ -3,7 +3,8 @@ Certificate of the reverse proxy when TinyPKI's hostname is `localhost` or ends 
 
 These names always point to the machine they are used on, so they work without DNS or /etc/hosts, but for the same
 reason Step CA can't validate them with ACME. TinyPKI issues the certificate through its own provisioner
-instead, and writes it next to Step CA's certificates (TINYPKI_CA_BUNDLE_DIR), where Caddy picks it up.
+instead, and writes it next to Step CA's certificates (TINYPKI_CA_BUNDLE_DIR), where Caddy picks it up. Certificates of
+services behind Caddy are issued in the same way (gateway_config.py).
 """
 import asyncio
 import os
@@ -42,10 +43,10 @@ def local_hostname() -> str | None:
     return host if host == "localhost" or host.endswith(".localhost") else None
 
 
-def _is_current(directory: str, hostname: str) -> bool:
+def _is_current(directory: str, hostname: str, file_name: str) -> bool:
     """Whether the stored certificate is for this hostname and CA, matches its key and isn't due for renewal."""
     try:
-        with open(os.path.join(directory, FILE_NAME), "rb") as f:
+        with open(os.path.join(directory, file_name), "rb") as f:
             pem = f.read()
         with open(os.path.join(directory, "intermediates.pem"), "rb") as f:
             intermediates = x509.load_pem_x509_certificates(f.read())
@@ -71,18 +72,18 @@ def _provisioner() -> dict:
         return load_provisioner(session, TINYPKI_MANAGED_PROVISIONER) or get_default_jwk_provisioner(session)
 
 
-def _write(directory: str, content: bytes) -> None:
-    tmp = os.path.join(directory, f".{FILE_NAME}.tmp")
+def _write(directory: str, content: bytes, file_name: str) -> None:
+    tmp = os.path.join(directory, f".{file_name}.tmp")
 
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
         f.write(content)
 
-    os.replace(tmp, os.path.join(directory, FILE_NAME))
+    os.replace(tmp, os.path.join(directory, file_name))
 
 
-async def ensure_server_cert(directory: str, hostname: str) -> None:
+async def ensure_server_cert(directory: str, hostname: str, file_name: str = FILE_NAME) -> None:
     """Issue the certificate, unless the stored one is still good."""
-    if _is_current(directory, hostname):
+    if _is_current(directory, hostname, file_name):
         return
 
     csr = CSR(cn=hostname, sans=[f"dns:{hostname}"])
@@ -103,7 +104,7 @@ async def ensure_server_cert(directory: str, hostname: str) -> None:
 
     chain = [res["cert"]] + [c for c in res["chain"] if c != res["cert"]]
     _write(directory, b"".join(c.public_bytes(Encoding.PEM) for c in chain)
-           + csr.private_key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+           + csr.private_key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()), file_name)
     logger.info("Issued the reverse proxy's certificate", hostname=hostname,
                 not_after=res["cert"].not_valid_after_utc.isoformat())
 

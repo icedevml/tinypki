@@ -60,7 +60,7 @@ bootstrap by hand (see below), so that new certificates get the new URL.
 ### Caddy's certificate
 
 By default, the panel's own certificate is from your CA, so people see a warning until they trust its root. If TinyPKI can
-be reached from the Internet, a public CA can issue this one certificate instead:
+be reached from the Internet, a public CA can issue this certificate instead:
 ```
 TINYPKI_PUBLIC_ACME=letsencrypt
 TINYPKI_PUBLIC_ACME_EMAIL=pki@example.com
@@ -73,8 +73,13 @@ TINYPKI_PUBLIC_ACME_EMAIL=pki@example.com
   hostname.
 * There is no fallback. If the public CA refuses, Caddy has no certificate and the panel can't be opened; the reason is in
   `docker compose logs caddy`. Remove the variable to return to your own CA.
-* Only the panel's certificate changes. The ones TinyPKI issues, and what Caddy accepts for signing in, are still from your
+* Only certificates of the panel and of [published services](services.md) change. The ones TinyPKI issues, and what Caddy accepts for signing in, are still from your
   CA. Names ending with `.localhost` can't have a public certificate.
+
+### Services
+
+Caddy can also publish other internal websites, for people whose certificate gives them access: see
+[Services behind the reverse proxy](services.md).
 
 ### Plain HTTP
 
@@ -577,7 +582,7 @@ TinyPKI consists of two HTTP services: `webapp` (the API) and `frontend` (static
 served under the same hostname: the paths listed below go to `webapp`, everything else to `frontend`.
 
 By default, TinyPKI is covered behind a Caddy reverse proxy that handles the TLS Client Certificate authentication. You are welcome to drop that layer off
-if you need and use your own external reverse proxy behind TinyPKI.
+if you need and use your own external reverse proxy behind TinyPKI. [Services](services.md) are published by the bundled Caddy only.
 
 This is an example how external nginx configuration would look like:
 ```

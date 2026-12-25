@@ -2,9 +2,10 @@ import {keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClien
 
 import {request} from "./client";
 import type {
-    Account, Admin, Blueprint, BlueprintSettings, CertificateDetails, CertificateList, CreatedInvitation, CRLStatus,
+    AccessGroup, AccessRule, Account, Admin, Blueprint, BlueprintSettings, CertificateDetails, CertificateList, CreatedInvitation, CRLStatus,
     IdentityProvider, IdentityProviderSettings, IdentityProviderTest, IdentityProviderUsage, IndexStatus, Invitation, InvitationCreate,
     InvitationOptions, Me, NamePolicy, NamePolicyResponse, PanelRole, Provisioner, ProvisionerCreate, ProvisionerUpdate,
+    Service, ServiceAccess, ServiceSettings,
     StepAdmin, StepAdminType, StepCAStatus, StepProvisioner, StepProvisionerDetails, SuperAdminLogin, WebhookSettings,
 } from "./types";
 
@@ -151,6 +152,51 @@ export const useSaveBlueprint = () => useApiMutation(
         ? request<Blueprint>("POST", "/api/blueprints", {name, ...settings})
         : request<Blueprint>("PUT", `/api/blueprints/${enc(name)}`, settings),
     ["blueprints"],
+);
+
+// --- services behind the reverse proxy ---
+
+export const useServices = () => useQuery({
+    queryKey: ["services"],
+    queryFn: async () => (await request<{ services: Service[] }>("GET", "/api/services")).services,
+    // a problem may go away by itself
+    refetchInterval: REFRESH_INTERVAL_MS,
+});
+
+export const useAccessGroups = () => useQuery({
+    queryKey: ["access-groups"],
+    queryFn: async () => (await request<{ groups: AccessGroup[] }>("GET", "/api/access-groups")).groups,
+});
+
+export const useCertificateServices = (serialNo: string) => useQuery({
+    queryKey: ["certificate-services", serialNo],
+    queryFn: async () => (await request<{ services: ServiceAccess[] }>("GET", `/api/x509/certs/${enc(serialNo)}/services`)).services,
+});
+
+const ACCESS = ["services", "access-groups", "certificate-services", "me"];
+
+export const useSaveService = () => useApiMutation(
+    ({name, isNew, settings}: { name: string; isNew: boolean; settings: ServiceSettings }) => isNew
+        ? request<Service>("POST", "/api/services", {name, ...settings})
+        : request<Service>("PUT", `/api/services/${enc(name)}`, settings),
+    ACCESS,
+);
+
+export const useDeleteService = () => useApiMutation(
+    (name: string) => request<void>("DELETE", `/api/services/${enc(name)}`),
+    ACCESS,
+);
+
+export const useSaveAccessGroup = () => useApiMutation(
+    ({name, isNew, rules}: { name: string; isNew: boolean; rules: AccessRule[] }) => isNew
+        ? request<AccessGroup>("POST", "/api/access-groups", {name, rules})
+        : request<AccessGroup>("PUT", `/api/access-groups/${enc(name)}`, {rules}),
+    ACCESS,
+);
+
+export const useDeleteAccessGroup = () => useApiMutation(
+    (name: string) => request<void>("DELETE", `/api/access-groups/${enc(name)}`),
+    ACCESS,
 );
 
 export const useDeleteBlueprint = () => useApiMutation(
