@@ -24,6 +24,7 @@ from the hostname. The panel has [an address of its own](#panel-and-extranet). T
 | `TINYPKI_PUBLIC_ACME...`, `TINYPKI_WILDCARD_DOMAIN`, `TINYPKI_DNS_...` | | see [Certificates of TinyPKI's addresses](#certificates-of-tinypkis-addresses) |
 | `TINYPKI_LANDING_URL` | | see [Certificates without access to the panel](#certificates-without-access-to-the-panel) |
 | `TINYPKI_SMTP_...`, `TINYPKI_TWILIO_...` | | see [Verifying invited people](#verifying-invited-people) |
+| `TINYPKI_ENABLE_OIDC`, `TINYPKI_ENABLE_OAUTH` | `false` | allow signing in with [identity providers](#identity-providers) |
 | `TINYPKI_DISABLE_...`, `TINYPKI_REQUIRE_CODE` | | turn off features you don't use, or always require a one-time code: see [Feature switches](feature-switches.md) |
 | `TINYPKI_SERVICES_HSTS`, `TINYPKI_PORTAL_HSTS` | `false` | browsers use only HTTPS and don't ignore certificate errors: see [HSTS](#hsts) |
 
@@ -451,8 +452,11 @@ message can't be sent, the reason is in `docker compose logs webapp`.
 ## Identity providers
 
 People can prove who they are with an account elsewhere: at any OpenID Connect provider (Google, Microsoft Entra ID,
-Keycloak, Authentik, ...), or at a service that only has OAuth 2.0, such as GitHub. Add it on the "Identity providers" page.
-The form is filled in for the best known ones; you need to:
+Keycloak, Authentik, ...), or at a service that only has OAuth 2.0, such as GitHub.
+
+This is off by default. Set `TINYPKI_ENABLE_OIDC=true` for OpenID Connect, or `TINYPKI_ENABLE_OAUTH=true` for GitHub and others with
+only OAuth 2.0, in `.env`, and run `docker compose up -d` (see [Feature switches](feature-switches.md)). Then add the provider on
+the "Identity providers" page. The form is filled in for the best known ones; you need to:
 
 1. register an application at the provider, with the redirect URI that the form shows,
 2. enter its client ID and secret (stored encrypted with TinyPKI's master secret),

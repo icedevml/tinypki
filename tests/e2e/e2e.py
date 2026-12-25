@@ -551,6 +551,10 @@ def test_bundle(args, workdir: str) -> None:
         with step("bundle: API used by the frontend"):
             me = https.json("GET", "/api/me", cert=adm)
             check(me["identity"] == "tinyadmin" and me["serial_no"] == serial_of(adm[0]) and not me["is_debug"], f"{me}")
+            check(me["disabled_features"] == ["OAUTH2", "OIDC"], f"signing in with identity providers is off by default: {me}")
+            for path in ("sign-in", "callback"):
+                status, content, _ = portal.request("GET", f"/public/api/redeem/{path}")
+                check(status == 403 and b"FEATURE_DISABLED" in content, f"{path} by default: {status} {content[:200]!r}")
             check(https.json("GET", "/api/index/status", cert=adm)["failed_rows"] == 0, "index status")
             cert = https.json("GET", f"/api/x509/certs/{serial_of(adm[0])}", cert=adm)
             check(cert["subject_name"] == "CN=tinyadmin" and cert["revocation"] is None, f"certificate: {cert}")
@@ -1530,7 +1534,7 @@ services:
            "TINYPKI_ADMIN_HOSTNAME": ACCESS_ADMIN_HOST, "TINYPKI_ADMIN_PORT": str(ACCESS_ADMIN_PORT),
            "TINYPKI_SERVICES_PORT": str(ACCESS_SERVICES_PORT), "TINYPKI_SERVICES_HSTS": "True",
            "TINYPKI_PUBLIC_ACME": "https://ca:9000/acme/public/directory", "TINYPKI_PUBLIC_ACME_EMAIL": "pki@e2e.test",
-           "TINYPKI_LANDING_URL": "https://intranet.e2e.test",
+           "TINYPKI_LANDING_URL": "https://intranet.e2e.test", "TINYPKI_ENABLE_OIDC": "true", "TINYPKI_ENABLE_OAUTH": "true",
            "TINYPKI_SMTP_HOST": MOCK_HOST, "TINYPKI_SMTP_USERNAME": "mailer", "TINYPKI_SMTP_PASSWORD": "e2e-smtp",
            "TINYPKI_SMTP_FROM": "pki@e2e.test", "TINYPKI_TWILIO_ACCOUNT_SID": "AC" + "0" * 32,
            "TINYPKI_TWILIO_AUTH_TOKEN": "e2e-twilio-token", "TINYPKI_TWILIO_FROM": "+15005550006"}
@@ -2198,11 +2202,12 @@ services:
             check(Browser(https).redeem("GET", "providers") == {"providers": [], "invitations": True}, "no self-service")
             admin("DELETE", "identity-providers/GitHub", 404)
 
-        SWITCHES = ("DISABLE_OIDC", "DISABLE_OAUTH", "DISABLE_INVITATIONS", "DISABLE_SELF_SERVICE", "DISABLE_GATEWAY", "REQUIRE_CODE")
+        SWITCHES = ("DISABLE_INVITATIONS", "DISABLE_SELF_SERVICE", "DISABLE_GATEWAY", "REQUIRE_CODE")
 
-        def switches(*on: str) -> None:
-            """Restart the webapp with these switches on and the others off."""
+        def switches(*on: str, sign_in: tuple[str, ...] = ("OIDC", "OAUTH")) -> None:
+            """Restart the webapp with these switches on and the others off, and with signing in by these protocols."""
             dc.env.update({f"TINYPKI_{name}": "true" if name in on else "" for name in SWITCHES})
+            dc.env.update({f"TINYPKI_ENABLE_{name}": "true" if name in sign_in else "" for name in ("OIDC", "OAUTH")})
             dc("up", "-d", "--no-deps", "--wait", "webapp")
             wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "the webapp", interval=0.5)
 
@@ -2220,7 +2225,7 @@ services:
             sso = {**blueprint, "self_service": {"provider": "SSO", "subject_alt_names": ["email:{email}"], "conditions": []}}
             admin("POST", "blueprints", 201, name="hub", **hub)
             admin("POST", "blueprints", 201, name="sso", **sso)
-            check(admin("GET", "me")["disabled_features"] == [], "everything is on by default")
+            check(admin("GET", "me")["disabled_features"] == [], "everything is on")
 
             def employee(n: int) -> dict:
                 return {"sub": f"sw-{n}", "claims": {"preferred_username": f"sw{n}"},
@@ -2232,7 +2237,7 @@ services:
             late.sign_in(employee(2), "SSO")
             token = late.redeem("POST", "start", blueprint="sso")
 
-            switches("DISABLE_OIDC")
+            switches(sign_in=("OAUTH",))
             check(admin("GET", "me")["disabled_features"] == ["OIDC"], "shown in the panel")
             check(Browser(https).redeem("GET", "providers") == {"providers": ["Hub"], "invitations": True}, "only OAuth 2.0")
             refused(Browser(https).redeem("GET", "sign-in?provider=SSO", 403))
@@ -2260,7 +2265,7 @@ services:
             callback = half.to_provider(gh_user(24, "sw24", "staff"),
                                         half.request("GET", "/public/api/redeem/sign-in?provider=Hub")[2]["Location"])
 
-            switches("DISABLE_OAUTH")
+            switches(sign_in=("OIDC",))
             check(Browser(https).redeem("GET", "providers") == {"providers": ["SSO"], "invitations": True}, "only OpenID Connect")
             refused(half.json("GET", callback, expect=403))
             refused(issue(late, token, "sw22", "/CN=sw22", "email:sw22@e2e.test", 403))
@@ -2302,7 +2307,7 @@ services:
             other.sign_in(employee(4), "SSO")
             other.collect(workdir, "sw4", "/", "email:sw4@e2e.test", blueprint="sso")
 
-            switches("DISABLE_INVITATIONS", "DISABLE_OIDC", "DISABLE_OAUTH")
+            switches("DISABLE_INVITATIONS", sign_in=())
             # correct requests, or the DMZ would refuse them first
             sent = {"token": "a.b.c.d.e"}
             step_ = {"step": "0" * 16}
@@ -2372,9 +2377,9 @@ services:
             check(out.returncode == 0 and "Enter the code" in out.stdout, out.stdout + out.stderr)
 
         with step("access: switches: a value that isn't clear stops the start"):
-            out = dc("run", "--rm", "--no-deps", "-e", "TINYPKI_DISABLE_OIDC=maybe", "webapp", "python", "-c", "import app.config",
+            out = dc("run", "--rm", "--no-deps", "-e", "TINYPKI_ENABLE_OIDC=maybe", "webapp", "python", "-c", "import app.config",
                      check_rc=False)
-            check(out.returncode != 0 and "TINYPKI_DISABLE_OIDC" in out.stderr, out.stdout + out.stderr)
+            check(out.returncode != 0 and "TINYPKI_ENABLE_OIDC" in out.stderr, out.stdout + out.stderr)
             switches()
 
         with step("access: doctor, and the migration in both directions"):

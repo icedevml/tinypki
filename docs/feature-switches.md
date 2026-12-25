@@ -1,15 +1,20 @@
 # Feature switches
 
-Switches that take functions away from the whole installation. They are environment variables of TinyPKI, so nobody can
-change them in the panel, not even an administrator, and they win over everything that is configured there. If you don't
-use a feature, turn it off: its endpoints then refuse every request before they look anything up, send or store anything.
+Switches that turn functions of the whole installation on or off. They are environment variables of TinyPKI, so nobody can
+change them in the panel, not even an administrator, and they win over everything that is configured there. The
+endpoints of a feature that is off refuse every request before they look anything up, send or store anything.
 
-Everything is on by default.
+Signing in with identity providers is **off by default**. Turn on only the protocol that you need:
 
 | Variable | With `true` |
 |---|---|
-| `TINYPKI_DISABLE_OIDC` | OpenID Connect providers (Google, Entra ID, Keycloak, ...) can't be used |
-| `TINYPKI_DISABLE_OAUTH` | OAuth 2.0 providers without OpenID Connect (GitHub, ...) can't be used |
+| `TINYPKI_ENABLE_OIDC` | OpenID Connect providers (Google, Entra ID, Keycloak, ...) can be used |
+| `TINYPKI_ENABLE_OAUTH` | OAuth 2.0 providers without OpenID Connect (GitHub, ...) can be used |
+
+Everything else is on by default. If you don't use a feature, turn it off. The last switch adds a requirement instead:
+
+| Variable | With `true` |
+|---|---|
 | `TINYPKI_DISABLE_SELF_SERVICE` | Signing in alone never gives a certificate; an invitation is always needed |
 | `TINYPKI_DISABLE_INVITATIONS` | Invitations can't be created or redeemed |
 | `TINYPKI_DISABLE_GATEWAY` | The reverse proxy publishes no services |
@@ -17,11 +22,11 @@ Everything is on by default.
 
 Set them in `.env`, in both the bundle and the attach mode, and run `docker compose up -d`:
 ```
-TINYPKI_DISABLE_OIDC=true
-TINYPKI_DISABLE_OAUTH=true
+TINYPKI_ENABLE_OIDC=true
+TINYPKI_DISABLE_GATEWAY=true
 ```
 An empty value means `false`. TinyPKI doesn't start if a value is neither true nor false (`true`, `yes`, `on`, `1`, or
-`false`, `no`, `off`, `0`), so a typo can't leave a feature on unnoticed. `doctor` shows which switches are on.
+`false`, `no`, `off`, `0`), so a typo can't leave a feature on unnoticed. `doctor` shows which features are off.
 
 ## What all of them have in common
 
@@ -38,13 +43,13 @@ An empty value means `false`. TinyPKI doesn't start if a value is neither true n
 The switches are about TinyPKI. They don't affect other ways to get a certificate from Step CA, such as [ACME](setup-guide.md#acme-for-servers) or
 Step CLI with a provisioner's password.
 
-## `TINYPKI_DISABLE_OIDC` and `TINYPKI_DISABLE_OAUTH`
+## `TINYPKI_ENABLE_OIDC` and `TINYPKI_ENABLE_OAUTH`
 
-Each turns off one protocol, on both paths: certificates without an invitation, and invitations that require signing in. TinyPKI
-then makes no connections to providers of that kind.
+Each turns on one protocol, on both paths: certificates without an invitation, and invitations that require signing in. Without it,
+providers of that kind can't be added, and TinyPKI makes no connections to them. What follows is about a protocol that is off.
 
 * An invitation that requires signing in with such a provider can't be redeemed. It isn't enough to have its code.
-* With both of them set, the addresses for signing in (`/public/api/redeem/sign-in` and `/callback`) refuse every request.
+* With both of them off, which is the default, the addresses for signing in (`/public/api/redeem/sign-in` and `/callback`) refuse every request.
 
 GitHub counts as OAuth 2.0. For other providers, see "Protocol" on the page "Identity providers".
 
@@ -102,10 +107,10 @@ is a real second factor only if the mailbox is protected separately. With invita
 
 | You want | Set |
 |---|---|
-| only invitations | `TINYPKI_DISABLE_OIDC`, `TINYPKI_DISABLE_OAUTH` |
-| only invitations, with a second factor | the same and `TINYPKI_REQUIRE_CODE` |
-| only your own OpenID Connect provider | `TINYPKI_DISABLE_OAUTH`, `TINYPKI_DISABLE_INVITATIONS` (once the administrators have their certificates) |
-| to issue nothing through TinyPKI, e.g. during an incident | `TINYPKI_DISABLE_OIDC`, `TINYPKI_DISABLE_OAUTH`, `TINYPKI_DISABLE_INVITATIONS` |
+| only invitations | nothing, it's the default |
+| only invitations, with a second factor | `TINYPKI_REQUIRE_CODE` |
+| only your own OpenID Connect provider | `TINYPKI_ENABLE_OIDC`, `TINYPKI_DISABLE_INVITATIONS` (once the administrators have their certificates) |
+| to issue nothing through TinyPKI, e.g. during an incident | `TINYPKI_DISABLE_INVITATIONS`, and neither `TINYPKI_ENABLE_OIDC` nor `TINYPKI_ENABLE_OAUTH` |
 
 With the last one, the public endpoints for getting certificates refuse everything, while the panel, the list of certificates,
 revoking and the CRL keep working.

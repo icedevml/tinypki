@@ -1,5 +1,5 @@
 """
-Kill switches: features that an installation can turn off with environment variables (TINYPKI_DISABLE_...), and the
+Features that an installation turns on (TINYPKI_ENABLE_...) or off (TINYPKI_DISABLE_...) with environment variables, and the
 one-time code that it can require for every certificate (TINYPKI_REQUIRE_CODE). See docs/feature-switches.md.
 
 A feature that is turned off refuses everything that would use it, on the public endpoints and in the panel, before
@@ -16,7 +16,7 @@ from typing import Callable, Optional
 from sqlmodel import Session, select
 
 from .exc import TinyPKIError, TinyPKIErrorReason
-from ..config import DISABLE_GATEWAY, DISABLE_INVITATIONS, DISABLE_OAUTH, DISABLE_OIDC, DISABLE_SELF_SERVICE, REQUIRE_CODE
+from ..config import DISABLE_GATEWAY, DISABLE_INVITATIONS, DISABLE_SELF_SERVICE, ENABLE_OAUTH, ENABLE_OIDC, REQUIRE_CODE
 from ..dbmodels.tinypki import Account, Enrollment, EnrollmentKind, IdentityProvider, ProviderKind, TinyInvitation
 
 
@@ -40,7 +40,7 @@ _NAMES = {
     Feature.GATEWAY: "Access to services through the reverse proxy is",
 }
 DISABLED = frozenset(feature for feature, disabled in (
-    (Feature.OIDC, DISABLE_OIDC), (Feature.OAUTH2, DISABLE_OAUTH), (Feature.INVITATIONS, DISABLE_INVITATIONS),
+    (Feature.OIDC, not ENABLE_OIDC), (Feature.OAUTH2, not ENABLE_OAUTH), (Feature.INVITATIONS, DISABLE_INVITATIONS),
     (Feature.SELF_SERVICE, DISABLE_SELF_SERVICE), (Feature.GATEWAY, DISABLE_GATEWAY)) if disabled)
 SIGN_IN = (Feature.OIDC, Feature.OAUTH2)
 

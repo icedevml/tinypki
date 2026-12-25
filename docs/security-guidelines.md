@@ -51,8 +51,9 @@
 10. The API documentation (`/public/docs`) and the panel load nothing from other hosts, so TinyPKI works without
     access to the Internet. It connects to other hosts only for what you configure: identity providers, SMTP, Twilio and a
     public ACME server.
-11. Turn off what you don't use: identity providers, certificates without an invitation, or invitations. A one-time code can
-    be made obligatory for every certificate. See [Feature switches](feature-switches.md).
+11. Signing in with identity providers is off by default: turn on only the protocol that you use. Turn off what else you don't
+    use, such as invitations or services behind the reverse proxy. A one-time code can be made obligatory for every certificate.
+    See [Feature switches](feature-switches.md).
 12. [Services behind the reverse proxy](services.md) trust it to tell them who somebody is. Make sure that nobody can connect to
     them past it. Publishing a service gives people on the Internet a way into your network, and every TinyPKI administrator can
     publish anything that `gateway` can reach: if that's too much, limit what this container can connect to with a firewall, or

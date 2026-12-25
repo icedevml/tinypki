@@ -271,7 +271,7 @@ async def run_doctor(*, deep: bool = False) -> Report:
                                                              if a.role is AdminRole.ADMIN], utc_now()).values())
 
     if DISABLED:
-        r.add("Turned off", OK, f"{', '.join(sorted(f.value for f in DISABLED))} (TINYPKI_DISABLE_...)")
+        r.add("Turned off", OK, f"{', '.join(sorted(f.value for f in DISABLED))} (see docs/feature-switches.md)")
 
     if not can_sign_in and Feature.INVITATIONS in DISABLED:
         r.add("Administrators", FAIL, "none has a valid certificate, and invitations are turned off",

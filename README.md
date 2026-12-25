@@ -12,7 +12,7 @@ minimized hassle.
 * Invitations - generate a one-time code that other person/device could redeem for a certificate using a simple
   in-browser key generation and certificate collection process;
 * Additional verification - an invitation can also require a one-time code sent by e-mail or SMS, or signing in with an
-  account at GitHub, Google, Keycloak or any other OpenID Connect or OAuth 2.0 provider;
+  account at GitHub, Google, Keycloak or any other OpenID Connect or OAuth 2.0 provider (off by default);
 * Self-service - people who sign in with such a provider, and meet the conditions you set, get certificates without an
   invitation;
 * Administrators and operators - sign in with client certificates issued through TinyPKI; operators only invite people and

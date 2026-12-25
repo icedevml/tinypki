@@ -23,9 +23,10 @@ x-tinypki-env: &tinypki-env
   STEPCA_URL: https://ca:9000
   STEPCA_DATABASE_URL: postgresql://tinypki@db:5432/stepca
   STEPCA_DATABASE_URL_PASSWORD_FILE: /run/secrets/webapp/db_password
+  # signing in with identity providers is off unless this is true; see docs/feature-switches.md
+  TINYPKI_ENABLE_OIDC: "${TINYPKI_ENABLE_OIDC:-}"
+  TINYPKI_ENABLE_OAUTH: "${TINYPKI_ENABLE_OAUTH:-}"
   # true turns a feature off completely, or makes one-time codes obligatory; see docs/feature-switches.md
-  TINYPKI_DISABLE_OIDC: "${TINYPKI_DISABLE_OIDC:-}"
-  TINYPKI_DISABLE_OAUTH: "${TINYPKI_DISABLE_OAUTH:-}"
   TINYPKI_DISABLE_INVITATIONS: "${TINYPKI_DISABLE_INVITATIONS:-}"
   TINYPKI_DISABLE_SELF_SERVICE: "${TINYPKI_DISABLE_SELF_SERVICE:-}"
   TINYPKI_DISABLE_GATEWAY: "${TINYPKI_DISABLE_GATEWAY:-}"

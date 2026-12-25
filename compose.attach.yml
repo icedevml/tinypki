@@ -27,9 +27,10 @@ x-tinypki-env: &tinypki-env
   STEPCA_URL: "${STEPCA_URL:?set STEPCA_URL in .env}"
   STEPCA_DATABASE_URL: "${STEPCA_DATABASE_URL:?set STEPCA_DATABASE_URL in .env}"
   STEPCA_FINGERPRINT: "${STEPCA_FINGERPRINT:-}"
+  # signing in with identity providers is off unless this is true; see docs/feature-switches.md
+  TINYPKI_ENABLE_OIDC: "${TINYPKI_ENABLE_OIDC:-}"
+  TINYPKI_ENABLE_OAUTH: "${TINYPKI_ENABLE_OAUTH:-}"
   # true turns a feature off completely, or makes one-time codes obligatory; see docs/feature-switches.md
-  TINYPKI_DISABLE_OIDC: "${TINYPKI_DISABLE_OIDC:-}"
-  TINYPKI_DISABLE_OAUTH: "${TINYPKI_DISABLE_OAUTH:-}"
   TINYPKI_DISABLE_INVITATIONS: "${TINYPKI_DISABLE_INVITATIONS:-}"
   TINYPKI_DISABLE_SELF_SERVICE: "${TINYPKI_DISABLE_SELF_SERVICE:-}"
   TINYPKI_DISABLE_GATEWAY: "${TINYPKI_DISABLE_GATEWAY:-}"

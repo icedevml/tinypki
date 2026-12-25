@@ -38,8 +38,8 @@ class MeResponse(BaseModel):
                                      description="Only for those with access to the panel")
     services: list[AvailableService] = Field(description="Services behind the reverse proxy that the certificate gives access to")
     disabled_features: list[Feature] = Field(
-        examples=[[]], description="Turned off with TINYPKI_DISABLE_... for the whole installation; requests that would use "
-                                   "them are refused with FEATURE_DISABLED")
+        examples=[[]], description="Turned off for the whole installation (TINYPKI_ENABLE_..., TINYPKI_DISABLE_...); requests "
+                                   "that would use them are refused with FEATURE_DISABLED")
     code_required: bool = Field(examples=[False], description="TINYPKI_REQUIRE_CODE: no certificate is issued without a "
                                                               "one-time code sent by e-mail or SMS")
     is_debug: bool = Field(examples=[False], description="Authentication is disabled (UNSAFE_OVERRIDE_CLIENT_CN); never in production")

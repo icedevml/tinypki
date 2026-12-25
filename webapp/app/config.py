@@ -233,13 +233,17 @@ PUBLIC_PROXY_CACHE_INTERVAL = int(get_env_var("PUBLIC_PROXY_CACHE_INTERVAL", "10
 # 0 disables the limit
 TINYPKI_REDEEM_RATE_LIMIT = int(get_env_var("TINYPKI_REDEEM_RATE_LIMIT", "30"))
 
-# --- kill switches (internal/features.py) ---
+# --- feature switches (internal/features.py) ---
 
-# Turn features off for the whole installation: every request that would use them is refused, whoever sends it
+# For the whole installation: every request that would use a feature that is off is refused, whoever sends it
+
+# Off unless turned on, because most installations don't need them, and they add public endpoints that connect to other hosts
 # identity providers with OpenID Connect
-DISABLE_OIDC = get_env_bool("TINYPKI_DISABLE_OIDC")
+ENABLE_OIDC = get_env_bool("TINYPKI_ENABLE_OIDC")
 # identity providers with plain OAuth 2.0, e.g. GitHub
-DISABLE_OAUTH = get_env_bool("TINYPKI_DISABLE_OAUTH")
+ENABLE_OAUTH = get_env_bool("TINYPKI_ENABLE_OAUTH")
+
+# On unless turned off
 # creating and redeeming invitations, also the ones for administrators
 DISABLE_INVITATIONS = get_env_bool("TINYPKI_DISABLE_INVITATIONS")
 # certificates for signing in alone, without an invitation; invitations can still require signing in
