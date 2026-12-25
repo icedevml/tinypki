@@ -46,11 +46,15 @@ async def _guard(report: Report, name: str, fn: Callable, hint: str = ""):
 
 async def run_doctor(*, deep: bool = False) -> Report:
     from .config import (STEPCA_URL, STEPCA_FINGERPRINT, TINYPKI_CRL_URL, TINYPKI_PUBLIC_URL,
-                         TINYPKI_MANAGED_PROVISIONER, TINYPKI_DATABASE_URL, STEPCA_DATABASE_URL, SMTP_HOST, SMTP_PORT, TWILIO_FROM)
+                         TINYPKI_MANAGED_PROVISIONER, TINYPKI_DATABASE_URL, STEPCA_DATABASE_URL, SMTP_HOST, SMTP_PORT, TWILIO_FROM,
+                         REQUIRE_CODE)
     from .dependencies import engine, stepca_engine
     from .dbmodels.index import Certificate, Revocation, IndexErrorEntry
     from .dbmodels.tinypki import AdminRole, IdentityProvider, TinyAdmin, TinyJWKProvisioner
     from .indexer import SOURCE_TABLES
+    from .internal.admins import certificates_by_identity, list_admins
+    from .internal.enrollment import utc_now
+    from .internal.features import DISABLED, Feature
     from .internal.provisioner_store import decrypt_provisioner
     from .internal.settings import get_setting, SETTING_BOOTSTRAP, SETTING_STEPCA_ROOT
 
@@ -262,8 +266,17 @@ async def run_doctor(*, deep: bool = False) -> Report:
         admins, operators = (session.exec(select(func.count()).select_from(TinyAdmin).where(TinyAdmin.role == role)).one()
                              for role in (AdminRole.ADMIN, AdminRole.OPERATOR))
         providers = session.exec(select(IdentityProvider)).all()
+        # invited isn't enough: with invitations turned off, nobody else gets a certificate
+        can_sign_in = any(certificates_by_identity(session, [a.identity for a in list_admins(session)
+                                                             if a.role is AdminRole.ADMIN], utc_now()).values())
 
-    if admins:
+    if DISABLED:
+        r.add("Turned off", OK, f"{', '.join(sorted(f.value for f in DISABLED))} (TINYPKI_DISABLE_...)")
+
+    if not can_sign_in and Feature.INVITATIONS in DISABLED:
+        r.add("Administrators", FAIL, "none has a valid certificate, and invitations are turned off",
+              "Unset TINYPKI_DISABLE_INVITATIONS until an administrator has redeemed an invitation.")
+    elif admins:
         r.add("Administrators", OK, f"{admins} registered" + (f", and {operators} operator(s)" if operators else ""))
     else:
         r.add("Administrators", WARN, "none yet", "Redeem the first administrator invitation, or create one with "
@@ -298,6 +311,13 @@ async def run_doctor(*, deep: bool = False) -> Report:
 
     if TWILIO_FROM:
         r.add("SMS", OK, f"Twilio, from {TWILIO_FROM} (not contacted)")
+
+    if REQUIRE_CODE:
+        if SMTP_HOST or TWILIO_FROM:
+            r.add("One-time codes", OK, "required for every certificate (TINYPKI_REQUIRE_CODE)")
+        else:
+            r.add("One-time codes", FAIL, "required for every certificate, but TinyPKI can't send any",
+                  "Set TINYPKI_SMTP_... or TINYPKI_TWILIO_..., or unset TINYPKI_REQUIRE_CODE.")
 
     if not TINYPKI_PUBLIC_URL:
         r.add("Public URL", WARN, "TINYPKI_PUBLIC_URL is not set", "Invitation links printed by the CLI are relative.")

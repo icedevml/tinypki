@@ -1,6 +1,6 @@
 import {DeleteOutlined, EditOutlined, ExperimentOutlined, PlusOutlined} from "@ant-design/icons";
 import {
-    Alert, App, Button, Card, Checkbox, Drawer, Flex, Form, Input, Select, Skeleton, Table, type TableColumnsType, Tooltip, Typography,
+    Alert, App, Button, Card, Checkbox, Drawer, Flex, Form, Input, Select, Skeleton, Table, type TableColumnsType, Tag, Tooltip, Typography,
 } from "antd";
 import {useState} from "react";
 import {useSearchParams} from "react-router";
@@ -12,6 +12,7 @@ import {
 import type {IdentityProvider, ProviderKind} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
 import {Page, QueryError} from "../components/Page";
+import {TurnedOffAlerts, useTurnedOff} from "../components/TurnedOff";
 import {BUILT_IN_ATTRIBUTES, PRESETS} from "../lib/identityProviders";
 
 const KINDS: Record<ProviderKind, string> = {OIDC: "OpenID Connect", OAUTH2: "OAuth 2.0"};
@@ -92,7 +93,9 @@ function ProviderForm({provider, redirectUri, onSaved}: {
     const {message} = App.useApp();
     const [form] = Form.useForm<FormValues>();
     const save = useSaveIdentityProvider();
-    const [preset, setPreset] = useState("github");
+    const turnedOff = useTurnedOff();
+    const [preset, setPreset] = useState(
+        () => Object.keys(PRESETS).find((key) => !turnedOff.includes(PRESETS[key].settings.kind)) ?? "github");
     const kind = provider?.kind ?? PRESETS[preset].settings.kind;
 
     const choose = (key: string) => {
@@ -139,7 +142,10 @@ function ProviderForm({provider, redirectUri, onSaved}: {
             {!provider && (
                 <Form.Item label="Service" htmlFor="preset" extra={hint}>
                     <Select id="preset" value={preset} onChange={choose}
-                            options={Object.entries(PRESETS).map(([value, {label}]) => ({value, label}))}/>
+                            options={Object.entries(PRESETS).map(([value, {label, settings: {kind}}]) => ({
+                                value, label: turnedOff.includes(kind) ? `${label} (turned off)` : label,
+                                disabled: turnedOff.includes(kind),
+                            }))}/>
                 </Form.Item>
             )}
             <Form.Item label="Redirect URI" extra="Register this address at the provider.">
@@ -295,6 +301,7 @@ export default function IdentityProviders() {
     const {message} = App.useApp();
     const {data, error, isPending, refetch} = useIdentityProviders();
     const [params, setParams] = useSearchParams();
+    const turnedOff = useTurnedOff();
     const test = useTestIdentityProvider();
     const [editing, setEditing] = useState<{ open: boolean; provider: IdentityProvider | null }>({open: false, provider: null});
     const [deleting, setDeleting] = useState<IdentityProvider | null>(null);
@@ -310,7 +317,9 @@ export default function IdentityProviders() {
 
     const columns: TableColumnsType<IdentityProvider> = [
         {title: "Name", dataIndex: "name", sorter: (a, b) => a.name.localeCompare(b.name)},
-        {title: "Protocol", dataIndex: "kind", render: (kind: ProviderKind) => KINDS[kind]},
+        {title: "Protocol", dataIndex: "kind", render: (kind: ProviderKind) => (
+            <Flex gap={6} wrap>{KINDS[kind]}{turnedOff.includes(kind) && <Tag color="warning" style={{margin: 0}}>Turned off</Tag>}</Flex>
+        )},
         {title: "Address", key: "address", render: (_, o) => new URL(o.issuer ?? o.authorization_url!).host},
         {title: "Client ID", dataIndex: "client_id", render: (id: string) => <Typography.Text className="mono">{id}</Typography.Text>},
         {
@@ -319,10 +328,12 @@ export default function IdentityProviders() {
                 <Flex>
                     <Tooltip title="Test signing in">
                         <Button type="text" icon={<ExperimentOutlined/>} aria-label={`Test ${o.name}`}
+                                disabled={turnedOff.includes(o.kind)}
                                 loading={test.isPending && test.variables === o.name} onClick={() => void startTest(o.name)}/>
                     </Tooltip>
                     <Tooltip title="Edit">
                         <Button type="text" icon={<EditOutlined/>} aria-label={`Edit ${o.name}`}
+                                disabled={turnedOff.includes(o.kind)}
                                 onClick={() => setEditing({open: true, provider: o})}/>
                     </Tooltip>
                     <Tooltip title="Delete">
@@ -339,12 +350,17 @@ export default function IdentityProviders() {
             title="Identity providers"
             description="Services such as GitHub or Keycloak that people sign in with to get a certificate: on their own, if a blueprint allows it, or in addition to an invitation code. They never give access to this panel by themselves."
             actions={
-                <Button type="primary" icon={<PlusOutlined/>} disabled={!data}
+                <Button type="primary" icon={<PlusOutlined/>}
+                        disabled={!data || (turnedOff.includes("OIDC") && turnedOff.includes("OAUTH2"))}
                         onClick={() => setEditing({open: true, provider: null})}>
                     Add provider
                 </Button>
             }
         >
+            <TurnedOffAlerts features={["OIDC", "OAUTH2"]}
+                             consequences="Nobody can sign in with them to get a certificate, and they can't be added, changed or tested."/>
+            <TurnedOffAlerts features={["SELF_SERVICE"]}
+                             consequences="Signing in only counts in addition to an invitation, whatever the blueprints say."/>
             <QueryError error={error} onRetry={() => void refetch()}/>
             <Card styles={{body: {padding: 0}}}>
                 <Table size="middle" rowKey="name" columns={columns} dataSource={data?.providers} loading={isPending}

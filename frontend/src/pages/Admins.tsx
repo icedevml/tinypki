@@ -10,6 +10,7 @@ import {InvitationDrawer} from "../components/InvitationDrawer";
 import {Page, QueryError} from "../components/Page";
 import {ROLES} from "../components/Tags";
 import {TimeText} from "../components/TimeText";
+import {TurnedOffAlerts, useTurnedOff} from "../components/TurnedOff";
 
 export default function Admins() {
     const {message, modal} = App.useApp();
@@ -20,7 +21,8 @@ export default function Admins() {
     const setRole = useSetRole();
     const [inviting, setInviting] = useState(false);
     const [removing, setRemoving] = useState<Admin | null>(null);
-    const canInvite = !!blueprints?.some((o) => o.grants_role);
+    const turnedOff = useTurnedOff().includes("INVITATIONS");
+    const canInvite = !turnedOff && !!blueprints?.some((o) => o.grants_role);
     // the last one who can still sign in: identities without a valid certificate don't count
     const isLast = (admin: Admin) => {
         const others = data?.filter((o) => o.role === "ADMIN" && o.identity !== admin.identity) ?? [];
@@ -85,13 +87,15 @@ export default function Admins() {
             title="Panel users"
             description="They sign in to this panel and the API with a client certificate issued through TinyPKI. Its common name, DNS name or e-mail address must equal the identity. New ones are invited with a blueprint that gives access to the panel."
             actions={
-                <Tooltip title={blueprints && !canInvite && "Create a blueprint that gives access to the panel first"}>
+                <Tooltip title={blueprints && !canInvite && !turnedOff && "Create a blueprint that gives access to the panel first"}>
                     <Button type="primary" icon={<PlusOutlined/>} disabled={!canInvite} onClick={() => setInviting(true)}>
                         Invite user
                     </Button>
                 </Tooltip>
             }
         >
+            <TurnedOffAlerts features={["INVITATIONS"]}
+                             consequences="New panel users can't be invited, and the present ones can't get new certificates before theirs expire."/>
             <QueryError error={error} onRetry={() => void refetch()}/>
             <Card styles={{body: {padding: 0}}}>
                 <Table size="middle" rowKey="identity" columns={columns} dataSource={data} loading={isPending} scroll={{x: 860}}

@@ -48,4 +48,7 @@
     access to the Internet. It connects to other hosts only for what you configure: identity providers, SMTP, Twilio and a
     public ACME server.
 
+11. Turn off what you don't use: identity providers, certificates without an invitation, or invitations. A one-time code can
+    be made obligatory for every certificate. See [Feature switches](feature-switches.md).
+
 Also see [Production considerations when running a certificate authority server](https://smallstep.com/docs/step-ca/certificate-authority-server-production/) article.

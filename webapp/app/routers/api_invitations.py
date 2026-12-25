@@ -5,10 +5,12 @@ from fastapi import APIRouter, Body, Depends, Path, Query, HTTPException, Reques
 from pydantic import BaseModel, Field, model_validator
 from sqlmodel import Session, select, or_
 
+from ..config import REQUIRE_CODE
 from ..dbmodels.tinypki import Account, AdminRole, IdentityProvider, KeygenFlow, InvitationStatus, TinyInvitation, TinyBlueprint, SubjectMode
 from ..dependencies import get_session
 from ..internal.access import is_operator, operator_access
 from ..internal.api_examples import REDEEM_CODE, SERIAL_NO, detail_errors, examples
+from ..internal.features import Feature, check_code_required, check_provider_enabled, enabled_providers, needs_any
 from ..internal.invitation_logic import create_invitation, delete_invitation, get_deletable_invitation
 from ..internal.messages import email_configured, sms_configured
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
@@ -138,6 +140,8 @@ class ListInvitationsResponse(BaseModel):
 
 class InvitationOptionsResponse(BaseModel):
     identity_providers: list[str] = Field(examples=[["GitHub"]], description="For sign_in")
+    disabled_identity_providers: list[str] = Field(
+        examples=[[]], description="Can't be used, because their protocol is turned off in this installation")
     email: bool = Field(examples=[True], description="TinyPKI can send e-mails, for verify_email")
     phone: bool = Field(examples=[True], description="TinyPKI can send SMS, for verify_phone")
 
@@ -145,8 +149,11 @@ class InvitationOptionsResponse(BaseModel):
 @router.get("/api/invitation-options", summary="What invitations can require besides their code")
 @operator_access
 def route_api_invitation_options(session: Session = Depends(get_session)) -> InvitationOptionsResponse:
+    names, enabled = session.exec(select(IdentityProvider.name).order_by(IdentityProvider.name)).all(), enabled_providers(session)
+
     return InvitationOptionsResponse(
-        identity_providers=list(session.exec(select(IdentityProvider.name).order_by(IdentityProvider.name)).all()),
+        identity_providers=[n for n in names if n in enabled],
+        disabled_identity_providers=[n for n in names if n not in enabled],
         email=email_configured(), phone=sms_configured())
 
 
@@ -183,7 +190,10 @@ def route_api_list_invitations(
     return ListInvitationsResponse(invitations=invitations)
 
 
-@router.post("/api/invitations/{blueprint_name:path}", summary="Create an invitation", responses=detail_errors(
+@router.post("/api/invitations/{blueprint_name:path}", summary="Create an invitation",
+             dependencies=[Depends(needs_any(Feature.INVITATIONS))], responses=detail_errors(
+    (403, TinyPKIErrorReason.FEATURE_DISABLED.value),
+    (403, TinyPKIErrorReason.CODE_REQUIRED.value),
     (400, "Blueprint 'employees' requires subject_mode SIMPLE_EMAIL"),
     (400, TinyPKIErrorReason.NAME_RESERVED.value),
     (400, f"{TinyPKIErrorReason.UNACCEPTABLE_CERT_DURATION.value} It allows 5m to 8760h."),
@@ -213,11 +223,19 @@ async def api_create_invitation(
     if is_operator(request) and not (blueprint.available_to_operators and not blueprint.grants_role):
         raise HTTPException(403, TinyPKIErrorReason.BLUEPRINT_NOT_FOR_OPERATORS.value)
 
+    check_code_required(email=body.verify_email, phone=body.verify_phone, sign_in=body.sign_in and body.sign_in.model_dump())
+
+    if REQUIRE_CODE and body.sign_in and body.sign_in.email and not email_configured():
+        raise HTTPException(400, TinyPKIErrorReason.CHANNEL_NOT_CONFIGURED.value)
+
     if (body.verify_email and not email_configured()) or (body.verify_phone and not sms_configured()):
         raise HTTPException(400, TinyPKIErrorReason.CHANNEL_NOT_CONFIGURED.value)
 
     if body.sign_in and not session.get(IdentityProvider, body.sign_in.provider):
         raise HTTPException(400, TinyPKIErrorReason.NO_SUCH_IDENTITY_PROVIDER.value)
+
+    if body.sign_in:
+        check_provider_enabled(session, body.sign_in.provider)
 
     if body.subject_mode != blueprint.subject_mode:
         raise HTTPException(400, f"Blueprint '{blueprint_name}' requires subject_mode {blueprint.subject_mode.value}")

@@ -15,8 +15,10 @@ from sqlmodel import Session, select, and_, or_
 
 from .duration import to_go_duration
 from .exc import RedeemRequestError, TinyPKIError, TinyPKIErrorReason
+from .features import check_invitation_enabled
 from .key_spec import KeySpec
 from .redeem_helpers import hash_redeem_code
+from ..config import REQUIRE_CODE
 from ..dbmodels.tinypki import Account, TinyInvitation, KeygenFlow, InvitationStatus
 from ..indexer import indexer
 from ..internal.atrest_key import create_atrest_jwk
@@ -28,8 +30,20 @@ from ..middleware import app_logger
 from ..stepapi.sign import sign_cert, CSR
 
 
-def lock_invitation(session: Session, *, redeem_code_hash: str, account_id: Optional[int] = None) -> TinyInvitation:
-    """account_id: who signed in with an identity provider to redeem it"""
+def lock_invitation(session: Session, *, redeem_code_hash: str, account_id: Optional[int] = None,
+                    code_confirmed: bool = False) -> TinyInvitation:
+    """
+    account_id: who signed in with an identity provider to redeem it; code_confirmed: all of the recipient's addresses and
+    numbers were confirmed with one-time codes
+    """
+    if invitation := session.exec(
+            select(TinyInvitation).where(TinyInvitation.redeem_code_hash == redeem_code_hash)).first():
+        check_invitation_enabled(session, invitation)
+
+    if REQUIRE_CODE and not code_confirmed:
+        # e.g. the token is from before the installation required it
+        raise TinyPKIError(403, TinyPKIErrorReason.STEPS_MISSING)
+
     if account_id is not None:
         # Again, right before locking: from here on, blocking the account waits for the certificate and revokes it.
         check_not_blocked(session.get(Account, account_id, populate_existing=True))
@@ -44,6 +58,8 @@ def lock_invitation(session: Session, *, redeem_code_hash: str, account_id: Opti
             TinyInvitation.status == InvitationStatus.OPENED
         ))
         .values(status=InvitationStatus.LOCKED, account_id=account_id)
+        # only the database decides; the commit below expires the invitation that was loaded above
+        .execution_options(synchronize_session=False)
     )
     session.commit()
 
@@ -121,8 +137,10 @@ async def do_redeem_code(
         their_redeem_code_hash: str,
         pkcs12_password: str,
         account_id: Optional[int] = None,
+        code_confirmed: bool = False,
 ):
-    invitation = lock_invitation(session, redeem_code_hash=their_redeem_code_hash, account_id=account_id)
+    invitation = lock_invitation(session, redeem_code_hash=their_redeem_code_hash, account_id=account_id,
+                                 code_confirmed=code_confirmed)
 
     with redeeming(session, invitation):
         if invitation.blueprint.keygen_flow != KeygenFlow.SERVER_SIDE:
@@ -193,8 +211,8 @@ def find_invitation(session: Session, redeem_code: str):
 
 
 def create_api_redeem_token(invitation: TinyInvitation, flow: str, pkcs12_password: Optional[str] = None,
-                            account_id: Optional[int] = None):
-    """account_id: who signed in with an identity provider to redeem the invitation"""
+                            account_id: Optional[int] = None, code_confirmed: bool = False):
+    """account_id and code_confirmed: see lock_invitation()"""
     key = create_atrest_jwk()
 
     if flow not in ["invite-redeem-server-side", "invite-redeem-client-side"]:
@@ -203,6 +221,7 @@ def create_api_redeem_token(invitation: TinyInvitation, flow: str, pkcs12_passwo
     plaintext_to_enc = {
         "redeem_code_hash": invitation.redeem_code_hash,
         "account_id": account_id,
+        "code_confirmed": code_confirmed,
         "iat": int(time.time()),
         "nbf": int(time.time()),
         "exp": int(time.time()) + 60 * 15,

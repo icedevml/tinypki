@@ -8,6 +8,7 @@ import {SAN_PLACEHOLDERS, SAN_TYPES, sanProblem, type SanType} from "../lib/san"
 import {DurationInput} from "./DurationInput";
 import {ROLES, Tags} from "./Tags";
 import {TimeText} from "./TimeText";
+import {useCodeRequired} from "./TurnedOff";
 
 interface FormValues {
     blueprint: string;
@@ -129,18 +130,29 @@ function SubjectFields({blueprint}: { blueprint: Blueprint }) {
 /** What the recipient needs besides the code. Nothing is shown when the server has none of it configured. */
 function VerificationFields() {
     const {data: options} = useInvitationOptions();
+    const codeRequired = useCodeRequired();
     const form = Form.useFormInstance<FormValues>();
     const provider = Form.useWatch("sign_in_provider", form);
     const by = Form.useWatch("sign_in_by", form) ?? "anybody";
 
-    if (!options || !(options.email || options.phone || options.identity_providers.length)) {
+    if (options && codeRequired && !options.email && !options.phone) {
+        return (
+            <Alert type="error" showIcon style={{marginBottom: 24}} title="Invitations can't be created now"
+                   description="This installation requires a one-time code for every certificate, but no server for e-mail or SMS is configured."/>
+        );
+    }
+
+    if (!options || !(options.email || options.phone || options.identity_providers.length
+        || options.disabled_identity_providers.length)) {
         return null;
     }
 
     return (
         <Card size="small" title="Additional verification" style={{marginBottom: 24}}>
             <Typography.Paragraph type="secondary">
-                Optional: without it, the code alone is enough to get the certificate.
+                {codeRequired
+                    ? "This installation requires a one-time code for every certificate: enter an e-mail address or a phone number to send it to."
+                    : "Optional: without it, the code alone is enough to get the certificate."}
             </Typography.Paragraph>
             {options.email && (
                 <Form.Item name="verify_email" label="Send a one-time code by e-mail to" rules={[sanRule("email")]}>
@@ -153,10 +165,14 @@ function VerificationFields() {
                     <Input placeholder="+48 123 456 789" autoComplete="off"/>
                 </Form.Item>
             )}
-            {options.identity_providers.length > 0 && (
+            {options.identity_providers.length + options.disabled_identity_providers.length > 0 && (
                 <Form.Item name="sign_in_provider" label="Require signing in with">
                     <Select allowClear placeholder="Not required"
-                            options={options.identity_providers.map((value) => ({value, label: value}))}/>
+                            options={[
+                                ...options.identity_providers.map((value) => ({value, label: value})),
+                                ...options.disabled_identity_providers.map((value) => (
+                                    {value, label: `${value} (turned off in this installation)`, disabled: true})),
+                            ]}/>
                 </Form.Item>
             )}
             {provider && <>

@@ -30,15 +30,17 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from sqlmodel import Session, select
 
-from .config import (STEPCA_URL, TINYPKI_STEP_ADMIN_SUBJECT, TINYPKI_PUBLIC_URL, TINYPKI_MANAGED_PROVISIONER, TINYPKI_CRL_URL,
+from .config import (REQUIRE_CODE, STEPCA_URL, TINYPKI_STEP_ADMIN_SUBJECT, TINYPKI_PUBLIC_URL, TINYPKI_MANAGED_PROVISIONER, TINYPKI_CRL_URL,
                      LOG_NAME)
 from .dbmodels.tinypki import AdminRole, TinyBlueprint, TinyJWKProvisioner, KeygenFlow, SubjectMode
 from .dependencies import engine
 from .internal.admins import sign_in_provisioners
 from .internal.duration import shorter_duration
-from .internal.exc import TinyPKIError
+from .internal.exc import TinyPKIError, TinyPKIErrorReason
+from .internal.features import DISABLED, Feature, check_any_enabled, check_code_required
 from .internal.invitation_logic import create_invitation
 from .internal.key_spec import DEFAULT_KEY_ALGORITHM
+from .internal.messages import email_configured, sms_configured
 from .internal.provisioner_store import save_provisioner, load_provisioner
 from .internal.settings import get_setting, set_setting, SETTING_BOOTSTRAP
 from .internal.step_ca_config import generate_key
@@ -311,8 +313,15 @@ def _ensure_admin_blueprint(provisioner_name: str, result: BootstrapResult) -> N
         result.actions.append(f"Created blueprint '{blueprint.name}' for administrators")
 
 
-async def create_admin_invitation(identity: str, created_by: Optional[str] = None) -> dict:
+async def create_admin_invitation(identity: str, created_by: Optional[str] = None, *, verify_email: Optional[str] = None,
+                                  verify_phone: Optional[str] = None) -> dict:
     """Invitation that makes `identity` a panel administrator (CN and DNS SAN = identity)."""
+    check_any_enabled(Feature.INVITATIONS)
+    check_code_required(email=verify_email, phone=verify_phone, sign_in=None)
+
+    if (verify_email and not email_configured()) or (verify_phone and not sms_configured()):
+        raise TinyPKIError(400, TinyPKIErrorReason.CHANNEL_NOT_CONFIGURED)
+
     with Session(engine) as session:
         blueprints = _admin_blueprints(session)
         allowed = sign_in_provisioners(session)
@@ -337,7 +346,7 @@ async def create_admin_invitation(identity: str, created_by: Optional[str] = Non
 
         invitation, code = await create_invitation(
             session, blueprint, shorter_duration(blueprint.not_after, MAX_ADMIN_VALIDITY), identity, [f"dns:{identity}"],
-            created_by=created_by,
+            created_by=created_by, verify_email=verify_email, verify_phone=verify_phone,
         )
 
         return {
@@ -406,8 +415,21 @@ async def bootstrap(opts: BootstrapOptions) -> BootstrapResult:
     _ensure_sign_in(provisioner_name, result)
     _ensure_admin_blueprint(provisioner_name, result)
 
-    if not state.get("admin_invitation_created"):
+    invited = bool(state.get("admin_invitation_created"))
+
+    if not invited and Feature.INVITATIONS in DISABLED:
+        result.warnings.append(
+            "Nobody was invited to be the first administrator, because TINYPKI_DISABLE_INVITATIONS is set. Unset it, "
+            f"restart TinyPKI and run `python -m app.cli admin-link {first_admin}` in the webapp container; it can be "
+            "set again once the invitation has been redeemed.")
+    elif not invited and REQUIRE_CODE:
+        result.warnings.append(
+            "Nobody was invited to be the first administrator, because TINYPKI_REQUIRE_CODE is set and there is no address "
+            f"to send a code to. Run `python -m app.cli admin-link {first_admin} --email <address>` (or --phone <number>) in "
+            "the webapp container.")
+    elif not invited:
         await _create_first_admin_invitation(first_admin, result)
+        invited = True
 
     result.already_done = bool(state.get("completed_at"))
 
@@ -416,7 +438,7 @@ async def bootstrap(opts: BootstrapOptions) -> BootstrapResult:
         "last_run_at": datetime.now(timezone.utc).isoformat(),
         "mode": "managed" if managed else "manual",
         "provisioner": provisioner_name,
-        "admin_invitation_created": True,
+        "admin_invitation_created": invited,
     })
     return result
 

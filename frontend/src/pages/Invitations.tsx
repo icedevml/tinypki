@@ -10,6 +10,7 @@ import {InvitationDrawer} from "../components/InvitationDrawer";
 import {Page, QueryError} from "../components/Page";
 import {Empty, RoleTag, StatusTag, Tags} from "../components/Tags";
 import {TimeText} from "../components/TimeText";
+import {TurnedOffAlerts, useTurnedOff} from "../components/TurnedOff";
 import {invitationStatus} from "../lib/certificates";
 import {formatDuration} from "../lib/duration";
 
@@ -30,6 +31,7 @@ export default function Invitations() {
     const {message} = App.useApp();
     const {data: blueprints} = useBlueprints();
     const {data: me} = useMe();
+    const turnedOff = useTurnedOff().includes("INVITATIONS");
     const isAdmin = me?.role === "ADMIN";
     const {data, error, isPending, refetch, hasNextPage, fetchNextPage, isFetchingNextPage} = useInvitations();
     const deleteInvitation = useDeleteInvitation();
@@ -132,12 +134,14 @@ export default function Invitations() {
             actions={<>
                 <Input.Search allowClear placeholder="Filter by name" aria-label="Filter invitations" value={search}
                               onChange={(e) => setSearch(e.target.value)} style={{width: 240}}/>
-                <Button type="primary" icon={<PlusOutlined/>} disabled={!blueprints?.length}
+                <Button type="primary" icon={<PlusOutlined/>} disabled={!blueprints?.length || turnedOff}
                         onClick={() => setCreating(true)}>
                     New invitation
                 </Button>
             </>}
         >
+            <TurnedOffAlerts features={["INVITATIONS"]}
+                             consequences="None can be created, and the codes of existing ones are refused."/>
             {blueprints?.length === 0 && (
                 isAdmin
                     ? <Alert type="warning" showIcon title="Create a blueprint first"

@@ -25,6 +25,8 @@ class TinyPKIErrorReason(Enum):
     CLIENT_CERT_FOREIGN_PROVISIONER = "The presented client certificate was not issued through a provisioner that is allowed for signing in to TinyPKI."
     PROXY_AUTH_INVALID = "The request didn't come through TinyPKI's reverse proxy: the X-TinyPKI-Proxy header is missing or its token is wrong."
     RATE_LIMITED = "Too many requests. Try again in a minute."
+    FEATURE_DISABLED = "This feature is turned off in this installation of TinyPKI."
+    CODE_REQUIRED = "This installation of TinyPKI issues certificates only after a one-time code sent by e-mail or SMS has been entered, and this invitation has no address or phone number to send one to."
     INVALID_REQUEST = "The request is invalid."
     ADMIN_NAME_HAS_CERTIFICATES = "Valid certificates with this name exist already and would become administrator certificates. Revoke them first."
     PROVISIONER_WITHOUT_SIGN_IN = "Certificates of the blueprint's provisioner can't sign in to TinyPKI, so it can't be used for administrators. Choose another provisioner, or allow signing in with this one first."

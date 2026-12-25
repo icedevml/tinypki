@@ -11,6 +11,7 @@ from ..internal.account_revocation import REVOCATION_ERRORS, revoke_account_cert
 from ..internal.api_examples import errors, examples
 from ..internal.enrollment import begin_sign_in, get_enrollment, self_service_blueprints, start_enrollment, utc_now
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
+from ..internal.features import SIGN_IN, check_kind_enabled, needs_any
 from ..internal.identity import ATTRIBUTE_NAME, Profile, encrypt_client_secret, redirect_uri
 from ..internal.invitation_logic import delete_invitation
 from ..internal.self_service import cancel_pending
@@ -18,6 +19,10 @@ from ..internal.validators import NonEmptyStr
 from ..middleware import app_logger
 
 router = APIRouter()
+
+# for everything that isn't of use without identity providers; the rest is for looking at the existing ones and deleting them
+_NEEDS_SIGN_IN = [Depends(needs_any(*SIGN_IN))]
+_DISABLED = (403, TinyPKIErrorReason.FEATURE_DISABLED)
 
 _GITHUB_DATA = {"user": "https://api.github.com/user", "emails": "https://api.github.com/user/emails",
                 "orgs": "https://api.github.com/user/orgs"}
@@ -154,10 +159,12 @@ def route_api_list_identity_providers(session: Session = Depends(get_session)) -
 
 
 @router.post("/api/identity-providers", status_code=201, summary="Add an identity provider",
-             responses=errors((409, TinyPKIErrorReason.IDENTITY_PROVIDER_EXISTS)))
+             dependencies=_NEEDS_SIGN_IN, responses=errors(_DISABLED, (409, TinyPKIErrorReason.IDENTITY_PROVIDER_EXISTS)))
 def route_api_create_identity_provider(
         body: Annotated[ProviderCreateRequest, Body(openapi_examples=_CREATE_EXAMPLES)], request: Request,
         session: Session = Depends(get_session)) -> ProviderOut:
+    check_kind_enabled(body.kind)
+
     if session.get(IdentityProvider, body.name):
         raise TinyPKIError(409, TinyPKIErrorReason.IDENTITY_PROVIDER_EXISTS)
 
@@ -165,11 +172,14 @@ def route_api_create_identity_provider(
 
 
 @router.put("/api/identity-providers/{name:path}", summary="Change an identity provider",
-            responses=errors((404, TinyPKIErrorReason.OBJECT_NOT_FOUND)))
+            dependencies=_NEEDS_SIGN_IN, responses=errors(_DISABLED, (404, TinyPKIErrorReason.OBJECT_NOT_FOUND)))
 def route_api_update_identity_provider(
         name: ProviderName, body: Annotated[ProviderUpdateRequest, Body(openapi_examples=_UPDATE_EXAMPLES)],
         request: Request, session: Session = Depends(get_session)) -> ProviderOut:
-    return _save(session, _get_provider(session, name), body, request)
+    provider = _get_provider(session, name)
+    check_kind_enabled(provider.kind)
+    check_kind_enabled(body.kind)
+    return _save(session, provider, body, request)
 
 
 class ProviderUsage(BaseModel):
@@ -254,14 +264,15 @@ class TestStartResponse(BaseModel):
 
 
 @router.post("/api/identity-providers/{name:path}/test", summary="Try signing in with an identity provider",
-             responses=errors((404, TinyPKIErrorReason.OBJECT_NOT_FOUND), (502, TinyPKIErrorReason.SIGN_IN_FAILED)))
+             dependencies=_NEEDS_SIGN_IN,
+             responses=errors(_DISABLED, (404, TinyPKIErrorReason.OBJECT_NOT_FOUND), (502, TinyPKIErrorReason.SIGN_IN_FAILED)))
 async def route_api_test_identity_provider(name: ProviderName, response: Response,
                                            session: Session = Depends(get_session)) -> TestStartResponse:
     """
     Gives no certificate. Sets a cookie; after signing in at the returned address, the browser comes back to the panel and
     /api/identity-provider-test has the result.
     """
-    _get_provider(session, name)
+    check_kind_enabled(_get_provider(session, name).kind)
     enrollment = start_enrollment(session, response, EnrollmentKind.TEST, provider_name=name)
     return TestStartResponse(url=await begin_sign_in(session, enrollment))
 
@@ -278,7 +289,7 @@ class TestResultResponse(BaseModel):
 
 
 @router.get("/api/identity-provider-test", summary="Result of the last test of an identity provider",
-            responses=errors((403, TinyPKIErrorReason.ENROLLMENT_EXPIRED)))
+            dependencies=_NEEDS_SIGN_IN, responses=errors(_DISABLED, (403, TinyPKIErrorReason.ENROLLMENT_EXPIRED)))
 def route_api_identity_provider_test(request: Request, session: Session = Depends(get_session)) -> TestResultResponse:
     """Of the one made in the same browser."""
     enrollment = get_enrollment(session, request, EnrollmentKind.TEST)

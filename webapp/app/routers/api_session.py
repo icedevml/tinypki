@@ -3,10 +3,11 @@ from typing import Optional
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
-from ..config import TINYPKI_LANDING_URL
+from ..config import REQUIRE_CODE, TINYPKI_LANDING_URL
 from ..dbmodels.tinypki import AdminRole
 from ..indexer import indexer
 from ..internal.access import ME_PATH, operator_access
+from ..internal.features import DISABLED, Feature
 
 router = APIRouter()
 
@@ -21,6 +22,11 @@ class MeResponse(BaseModel):
                                                                               "give access to the panel")
     landing_url: Optional[str] = Field(examples=[None], description="TINYPKI_LANDING_URL: where to go without access to "
                                                                     "the panel")
+    disabled_features: list[Feature] = Field(
+        examples=[[]], description="Turned off with TINYPKI_DISABLE_... for the whole installation; requests that would use "
+                                   "them are refused with FEATURE_DISABLED")
+    code_required: bool = Field(examples=[False], description="TINYPKI_REQUIRE_CODE: no certificate is issued without a "
+                                                              "one-time code sent by e-mail or SMS")
     is_debug: bool = Field(examples=[False], description="Authentication is disabled (UNSAFE_OVERRIDE_CLIENT_CN); never in production")
 
 
@@ -48,6 +54,9 @@ def route_api_me(request: Request) -> MeResponse:
         serial_no=client["serial_no"],
         role=client["role"],
         landing_url=TINYPKI_LANDING_URL,
+        # of no concern to those without access to the panel
+        disabled_features=sorted(DISABLED) if client["role"] else [],
+        code_required=REQUIRE_CODE and bool(client["role"]),
         is_debug=request.state.is_debug,
     )
 

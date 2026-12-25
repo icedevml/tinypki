@@ -56,6 +56,16 @@ def strtobool(val: str) -> bool:
     return TypeAdapter(bool).validate_python(val)
 
 
+def get_env_bool(key: str) -> bool:
+    """false unless set. Anything unclear stops TinyPKI from starting instead of being taken for one or the other."""
+    value = get_env_var(key, "false")
+
+    try:
+        return strtobool(value.strip())
+    except ValueError:
+        raise ConfigError(f"Incorrect value in {key}: expected true or false, got {value!r}.")
+
+
 def parse_fingerprint(key: str) -> str:
     data = (get_env_var(key) or "").strip().replace(":", "")
 
@@ -172,6 +182,21 @@ PUBLIC_PROXY_CACHE_INTERVAL = int(get_env_var("PUBLIC_PROXY_CACHE_INTERVAL", "10
 # How many requests per minute one address may send to the invitation redeeming endpoints (/public/api/redeem/*);
 # 0 disables the limit
 TINYPKI_REDEEM_RATE_LIMIT = int(get_env_var("TINYPKI_REDEEM_RATE_LIMIT", "30"))
+
+# --- kill switches (internal/features.py) ---
+
+# Turn features off for the whole installation: every request that would use them is refused, whoever sends it
+# identity providers with OpenID Connect
+DISABLE_OIDC = get_env_bool("TINYPKI_DISABLE_OIDC")
+# identity providers with plain OAuth 2.0, e.g. GitHub
+DISABLE_OAUTH = get_env_bool("TINYPKI_DISABLE_OAUTH")
+# creating and redeeming invitations, also the ones for administrators
+DISABLE_INVITATIONS = get_env_bool("TINYPKI_DISABLE_INVITATIONS")
+# certificates for signing in alone, without an invitation; invitations can still require signing in
+DISABLE_SELF_SERVICE = get_env_bool("TINYPKI_DISABLE_SELF_SERVICE")
+# No certificate without a one-time code sent by e-mail or SMS, whatever the invitation or the blueprint says. An
+# identity provider vouching for the address doesn't replace the code
+REQUIRE_CODE = get_env_bool("TINYPKI_REQUIRE_CODE")
 
 # --- one-time codes that verify an e-mail address or a phone number ---
 

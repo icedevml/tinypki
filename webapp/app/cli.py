@@ -62,12 +62,27 @@ def _print_admin_invitation(inv: dict, title: str) -> None:
 def cmd_admin_link(args) -> int:
     _setup_logging()
     from .bootstrap import create_admin_invitation, BootstrapError
-    from .internal.exc import TinyPKIError
+    from .internal.exc import TinyPKIError, TinyPKIErrorReason
+    from .internal.validators import validate_phone_number, validate_subject_alt_name
 
     try:
-        inv = asyncio.run(create_admin_invitation(args.identity, created_by="cli"))
+        inv = asyncio.run(create_admin_invitation(
+            args.identity, created_by="cli",
+            verify_email=validate_subject_alt_name(f"email:{args.email}").partition(":")[2] if args.email else None,
+            verify_phone=validate_phone_number(args.phone) if args.phone else None))
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
     except (BootstrapError, TinyPKIError) as e:
         print(f"error: {e}", file=sys.stderr)
+
+        if getattr(e, "reason", None) is TinyPKIErrorReason.FEATURE_DISABLED:
+            print("Unset TINYPKI_DISABLE_INVITATIONS, restart TinyPKI and try again. The invitation has to be redeemed "
+                  "before invitations are turned off again.", file=sys.stderr)
+
+        if getattr(e, "reason", None) is TinyPKIErrorReason.CODE_REQUIRED:
+            print("Say where to send it with --email or --phone.", file=sys.stderr)
+
         return 1
 
     print("=" * 72)
@@ -231,6 +246,8 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("admin-link", help="Create an administrator invitation (e.g. to regain access)")
     p.add_argument("identity", help="Identity (CN) of the administrator, e.g. tinyadmin")
+    p.add_argument("--email", help="Also require a one-time code sent to this address")
+    p.add_argument("--phone", help="Also require a one-time code sent by SMS to this number, e.g. +48123456789")
     p.set_defaults(func=cmd_admin_link)
 
     p = sub.add_parser("allow-sign-in", help="Let administrators sign in with certificates of a provisioner (to regain access)")

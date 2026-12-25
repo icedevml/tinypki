@@ -12,6 +12,7 @@ from ..internal.access import is_operator, operator_access
 from ..internal.admins import sign_in_provisioners
 from ..internal.api_examples import errors, examples
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
+from ..internal.features import Feature, check_any_enabled, check_kind_enabled
 from ..internal.identity import ATTRIBUTES
 from ..internal.key_spec import DEFAULT_KEY_ALGORITHM, SUPPORTED_KEY_SPECS_STR
 from ..internal.self_service import SelfService
@@ -108,7 +109,7 @@ _UPDATE_EXAMPLES = examples(**_EXAMPLES)
 _CREATE_EXAMPLES = examples(**{key: (summary, {"name": _NAMES[key], **value})
                                for key, (summary, value) in _EXAMPLES.items()})
 _PROVISIONER_ERRORS = ((400, TinyPKIErrorReason.NO_SUCH_JWK_PROVISIONER), (400, TinyPKIErrorReason.PROVISIONER_WITHOUT_SIGN_IN),
-                       (400, TinyPKIErrorReason.NO_SUCH_IDENTITY_PROVIDER))
+                       (400, TinyPKIErrorReason.NO_SUCH_IDENTITY_PROVIDER), (403, TinyPKIErrorReason.FEATURE_DISABLED))
 
 BlueprintName = Annotated[str, Path(examples=["employees"])]
 
@@ -127,7 +128,7 @@ def _get_blueprint(session: Session, name: str) -> TinyBlueprint:
     return blueprint
 
 
-def _check_provisioner(session: Session, body: BlueprintUpdateRequest) -> None:
+def _check_provisioner(session: Session, body: BlueprintUpdateRequest, current: Optional[TinyBlueprint] = None) -> None:
     if not session.get(TinyJWKProvisioner, body.provisioner_name):
         raise TinyPKIError(400, TinyPKIErrorReason.NO_SUCH_JWK_PROVISIONER)
 
@@ -139,6 +140,11 @@ def _check_provisioner(session: Session, body: BlueprintUpdateRequest) -> None:
 
         if not provider:
             raise TinyPKIError(400, TinyPKIErrorReason.NO_SUCH_IDENTITY_PROVIDER)
+
+        # settings from before the feature or the provider's protocol was turned off may stay, so that the rest can be changed
+        if not (current and current.self_service == settings.model_dump(mode="json")):
+            check_any_enabled(Feature.SELF_SERVICE)
+            check_kind_enabled(provider.kind)
 
         for condition in settings.conditions:
             if condition.attribute not in {*ATTRIBUTES, *provider.mapping}:
@@ -200,7 +206,7 @@ def route_api_update_blueprint(
     validity and the role they grant in the panel don't change.
     """
     blueprint = _get_blueprint(session, name)
-    _check_provisioner(session, body)
+    _check_provisioner(session, body, blueprint)
 
     for key, value in body.model_dump().items():
         setattr(blueprint, key, value)

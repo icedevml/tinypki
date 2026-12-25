@@ -20,11 +20,12 @@ from sqlmodel import Session, select
 
 from .admins import forget_unused_admin, invitation_identities
 from .exc import TinyPKIError, TinyPKIErrorReason
+from .features import check_enrollment_enabled, check_kind_enabled
 from .identity import IdentityError, Profile, authorization_request, fetch_user_data, map_profile
 from .invitation_logic import create_invitation
 from .messages import send_code
 from .self_service import SelfService, cancel_pending, check_available, check_not_blocked, find_account, save_account
-from ..config import LOG_NAME, derive_key
+from ..config import LOG_NAME, REQUIRE_CODE, derive_key
 from ..dbmodels.tinypki import (Enrollment, EnrollmentKind, IdentityProvider, InvitationStatus, TinyBlueprint, TinyInvitation,
                                 VerificationCode)
 
@@ -85,6 +86,7 @@ def get_enrollment(session: Session, request: Request, *kinds: EnrollmentKind) -
     if not enrollment or enrollment.kind not in kinds:
         raise TinyPKIError(403, TinyPKIErrorReason.ENROLLMENT_EXPIRED)
 
+    check_enrollment_enabled(session, enrollment)
     return enrollment
 
 
@@ -146,26 +148,49 @@ def needs_enrollment(invitation: TinyInvitation) -> bool:
 
 
 def _is_proven(enrollment: Enrollment, profile: Optional[Profile], destination: str) -> bool:
+    # the provider's word for the address isn't enough where a code is always required
     return destination in enrollment.verified \
-        or bool(profile and profile.email_verified and destination == f"email:{profile.email}")
+        or bool(not REQUIRE_CODE and profile and profile.email_verified and destination == f"email:{profile.email}")
+
+
+def _invitation_destinations(invitation: TinyInvitation) -> list[str]:
+    destinations = [f"email:{e.lower()}" for e in ((invitation.sign_in or {}).get("email"), invitation.verify_email) if e]
+
+    if invitation.verify_phone:
+        destinations.append(f"phone:{invitation.verify_phone}")
+
+    return list(dict.fromkeys(destinations))
 
 
 def invitation_steps(enrollment: Enrollment, invitation: TinyInvitation) -> list[Step]:
     profile = enrollment_profile(enrollment)
     sign_in = invitation.sign_in or {}
-    destinations = [f"email:{e.lower()}" for e in (sign_in.get("email"), invitation.verify_email) if e]
-
-    if invitation.verify_phone:
-        destinations.append(f"phone:{invitation.verify_phone}")
-
     steps = [Step(provider=sign_in["provider"])] if sign_in and not profile else []
-    return steps + [Step(destination=d) for d in dict.fromkeys(destinations) if not _is_proven(enrollment, profile, d)]
+    return steps + [Step(destination=d) for d in _invitation_destinations(invitation) if not _is_proven(enrollment, profile, d)]
 
 
 def self_service_steps(enrollment: Enrollment, settings: SelfService) -> list[Step]:
     profile = enrollment_profile(enrollment)
+
+    if not (REQUIRE_CODE or settings.uses_email()):
+        return []
+    if not profile.email:
+        raise TinyPKIError(403, TinyPKIErrorReason.CODE_REQUIRED, "This installation of TinyPKI issues certificates only "
+                           "after a one-time code sent by e-mail has been entered, and your account has no e-mail address.")
+
     email = f"email:{profile.email}"
-    return [Step(destination=email)] if settings.uses_email() and not _is_proven(enrollment, profile, email) else []
+    return [] if _is_proven(enrollment, profile, email) else [Step(destination=email)]
+
+
+def is_code_confirmed(enrollment: Enrollment, invitation: TinyInvitation) -> bool:
+    """Whether codes were entered for every address and number of whoever gets the certificate."""
+    if enrollment.kind is EnrollmentKind.INVITATION:
+        destinations = _invitation_destinations(invitation)
+    else:
+        profile = enrollment_profile(enrollment)
+        destinations = [f"email:{profile.email}"] if profile and profile.email else []
+
+    return bool(destinations) and set(destinations) <= set(enrollment.verified)
 
 
 @dataclass
@@ -195,10 +220,11 @@ def self_service_offers(session: Session, enrollment: Enrollment) -> list[Offer]
         if not settings.is_eligible(profile):
             continue
 
-        offer = Offer(blueprint, settings, self_service_steps(enrollment, settings))
+        offer = Offer(blueprint, settings, [])
         offers.append(offer)
 
         try:
+            offer.steps = self_service_steps(enrollment, settings)
             offer.common_name, offer.subject_alt_names = settings.names(profile)
 
             # whether a name is taken is told only to somebody whose name it is
@@ -220,6 +246,7 @@ async def begin_sign_in(session: Session, enrollment: Enrollment, *, choose_acco
     if not provider:
         raise TinyPKIError(404, TinyPKIErrorReason.NO_SUCH_IDENTITY_PROVIDER)
 
+    check_kind_enabled(provider.kind)
     state = {name: secrets.token_urlsafe(32) for name in ("state", "nonce", "verifier")}
 
     try:

@@ -9,8 +9,8 @@ import {Tags} from "../components/Tags";
 import {ThemeSwitch} from "../components/ThemeSwitch";
 import {formatDuration} from "../lib/duration";
 import {
-    downloadBundle, endEnrollment, getEnrollment, getSelfServiceProviders, initRedeem, type IssuedBundle, normalizeRedeemCode,
-    redeem, sendCode, signInUrl, startRedeem, verifyCode,
+    downloadBundle, endEnrollment, getEnrollment, getRedeemOptions, initRedeem, type IssuedBundle, normalizeRedeemCode,
+    redeem, type RedeemOptions, sendCode, signInUrl, startRedeem, verifyCode,
 } from "../lib/redeem";
 
 type Stage =
@@ -22,17 +22,10 @@ type Stage =
 const STEP: Record<Stage["name"], number> = {loading: 0, code: 0, confirm: 0, request: 1, password: 2, verify: 2, download: 3};
 
 /** For people who get a certificate without an invitation. */
-function SelfServiceButtons() {
-    const [providers, setProviders] = useState<string[]>([]);
-
-    useEffect(() => {
-        // the form for the code works without them
-        getSelfServiceProviders().then(setProviders, () => undefined);
-    }, []);
-
+function SelfServiceButtons({providers, only}: { providers: string[]; only: boolean }) {
     return providers.length > 0 && (
         <Flex vertical gap={12}>
-            <Divider plain style={{margin: 0}}>or, without a code</Divider>
+            {!only && <Divider plain style={{margin: 0}}>or, without a code</Divider>}
             {providers.map((name) => (
                 <Button key={name} size="large" icon={<LoginOutlined/>} href={signInUrl(name)} block>Sign in with {name}</Button>
             ))}
@@ -217,6 +210,16 @@ function ConfirmStep({enrollment, reload, onDone, onRestart}: {
 function CodeStep({notice, onDone}: { notice: string | null; onDone: (init: RedeemInit) => Promise<void> }) {
     const [error, setError] = useState<Error | null>(null);
     const [busy, setBusy] = useState(false);
+    const [options, setOptions] = useState<RedeemOptions | null>(null);
+
+    useEffect(() => {
+        // the form for the code works without them
+        getRedeemOptions().then(setOptions, () => setOptions({providers: [], invitations: true}));
+    }, []);
+
+    if (!options) {
+        return <Skeleton active/>;
+    }
 
     const submit = async ({code}: { code: string }) => {
         setBusy(true);
@@ -232,7 +235,11 @@ function CodeStep({notice, onDone}: { notice: string | null; onDone: (init: Rede
 
     return <>
         {notice && <Alert type="warning" showIcon title={notice}/>}
-        <Form layout="vertical" onFinish={submit} requiredMark={false}>
+        {!options.invitations && (
+            <Alert type="info" showIcon title="Invitation codes are turned off here"
+                   description={options.providers.length ? "Sign in to get your certificate." : "Contact the administrator to get a certificate."}/>
+        )}
+        {options.invitations && <Form layout="vertical" onFinish={submit} requiredMark={false}>
             <Form.Item name="code" label="Invitation code" normalize={normalizeRedeemCode} rules={[
                 {required: true, message: "Enter the code you received"},
                 {len: 24, message: "The code has 20 letters and digits"},
@@ -244,8 +251,8 @@ function CodeStep({notice, onDone}: { notice: string | null; onDone: (init: Rede
                 {error && <Alert type="error" showIcon title={error.message}/>}
                 <Button type="primary" size="large" htmlType="submit" loading={busy} block>Continue</Button>
             </Flex>
-        </Form>
-        <SelfServiceButtons/>
+        </Form>}
+        <SelfServiceButtons providers={options.providers} only={!options.invitations}/>
     </>;
 }
 

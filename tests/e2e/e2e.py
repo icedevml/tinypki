@@ -1360,7 +1360,7 @@ services:
             # a test never leads to a certificate
             check(browser.redeem("GET", "session") == {**browser.redeem("GET", "session"), "active": False}, "test session")
             browser.redeem("POST", "start", 403)
-            check(browser.redeem("GET", "providers") == {"providers": []}, "no self-service yet")
+            check(browser.redeem("GET", "providers") == {"providers": [], "invitations": True}, "no self-service yet")
             Browser(https).json("GET", "/public/api/redeem/sign-in?provider=GitHub", expect=404)
 
         with step("access: blueprints for self-service and for operators"):
@@ -1382,7 +1382,7 @@ services:
             admin("POST", "blueprints", 201, name="guests", **{**blueprint, "subject_mode": "SIMPLE_EMAIL"},
                   available_to_operators=True)
             admin("POST", "blueprints", 201, name="operators", **blueprint, grants_role="OPERATOR")
-            check(Browser(https).redeem("GET", "providers") == {"providers": ["GitHub", "Work / SSO"]}, "self-service")
+            check(Browser(https).redeem("GET", "providers") == {"providers": ["GitHub", "Work / SSO"], "invitations": True}, "self-service")
 
         with step("access: certificates without an invitation (OAuth 2.0)"):
             browser, ann = Browser(https), gh_user(1, "ann", "other", "staff")
@@ -1451,8 +1451,8 @@ services:
             return {"subject_mode": "DEFAULT", "req_default": {"subject_common_name": name, "subject_alt_names": [f"dns:{name}"]}}
 
         with step("access: invitations with additional verification"):
-            check(admin("GET", "invitation-options") == {"identity_providers": ["GitHub", "Work / SSO"], "email": True,
-                                                         "phone": True}, "options")
+            check(admin("GET", "invitation-options") == {"identity_providers": ["GitHub", "Work / SSO"],
+                                                         "disabled_identity_providers": [], "email": True, "phone": True}, "options")
             for wrong, expect in (({"verify_phone": "123456789"}, 422), ({"verify_email": "nobody"}, 422),
                                   ({"sign_in": {"provider": "missing"}}, 400),
                                   ({"sign_in": {"provider": "GitHub", "username": "a", "email": "a@e2e.test"}}, 422)):
@@ -1622,8 +1622,169 @@ services:
             check(late.request("POST", "/public/api/redeem/client-side",
                                body={"token": init["token"], "csr": open(csr).read()})[0] == 403, "about to be issued")
             half.redeem("POST", "start", 403)
-            check(Browser(https).redeem("GET", "providers") == {"providers": []}, "no self-service")
+            check(Browser(https).redeem("GET", "providers") == {"providers": [], "invitations": True}, "no self-service")
             admin("DELETE", "identity-providers/GitHub", 404)
+
+        SWITCHES = ("DISABLE_OIDC", "DISABLE_OAUTH", "DISABLE_INVITATIONS", "DISABLE_SELF_SERVICE", "REQUIRE_CODE")
+
+        def switches(*on: str) -> None:
+            """Restart the webapp with these switches on and the others off."""
+            dc.env.update({f"TINYPKI_{name}": "true" if name in on else "" for name in SWITCHES})
+            dc("up", "-d", "--no-deps", "--wait", "webapp")
+            wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "the webapp", interval=0.5)
+
+        def refused(response: dict, reason: str = "FEATURE_DISABLED") -> None:
+            check(code_of(response) == reason, f"expected {reason}: {response}")
+
+        def issue(browser: Browser, init: dict, name: str, subject: str, san: str, expect: int = 200) -> dict:
+            _, csr = new_csr(workdir, name, subject, san)
+            return browser.redeem("POST", "client-side", expect, token=init["token"], csr=open(csr).read())
+
+        with step("access: switches: OpenID Connect and OAuth 2.0"):
+            admin("POST", "identity-providers", 201, name="Hub", **github)
+            admin("POST", "identity-providers", 201, name="SSO", **oidc)
+            hub = {**blueprint, "self_service": {**members, "provider": "Hub", "max_certificates": 9}}
+            sso = {**blueprint, "self_service": {"provider": "SSO", "subject_alt_names": ["email:{email}"], "conditions": []}}
+            admin("POST", "blueprints", 201, name="hub", **hub)
+            admin("POST", "blueprints", 201, name="sso", **sso)
+            check(admin("GET", "me")["disabled_features"] == [], "everything is on by default")
+
+            def employee(n: int) -> dict:
+                return {"sub": f"sw-{n}", "claims": {"preferred_username": f"sw{n}"},
+                        "userinfo": {"email": f"sw{n}@e2e.test", "email_verified": True}}
+
+            # half-way when the switch is thrown: signed in, and with a token that only needs a CSR
+            half, late = Browser(https), Browser(https)
+            half.sign_in(employee(1), "SSO")
+            late.sign_in(employee(2), "SSO")
+            token = late.redeem("POST", "start", blueprint="sso")
+
+            switches("DISABLE_OIDC")
+            check(admin("GET", "me")["disabled_features"] == ["OIDC"], "shown in the panel")
+            check(Browser(https).redeem("GET", "providers") == {"providers": ["Hub"], "invitations": True}, "only OAuth 2.0")
+            refused(Browser(https).redeem("GET", "sign-in?provider=SSO", 403))
+            check(not half.redeem("GET", "session")["active"], "signed in before")
+            refused(half.redeem("POST", "start", 403, blueprint="sso"))
+            refused(issue(late, token, "sw2", "/", "email:sw2@e2e.test", 403))
+            refused(admin("POST", "identity-providers/SSO/test", 403))
+            refused(admin("PUT", "identity-providers/SSO", 403, **oidc))
+            refused(admin("PUT", "identity-providers/Hub", 403, **oidc))
+            refused(admin("POST", "identity-providers", 403, name="More", **oidc))
+            refused(admin("POST", "blueprints", 403, name="more", **sso))
+            admin("PUT", "blueprints/sso", **{**sso, "not_after": "20d"})  # what is there already may stay
+            options = admin("GET", "invitation-options")
+            check((options["identity_providers"], options["disabled_identity_providers"]) == (["Hub"], ["SSO"]), f"{options}")
+            check(len(admin("GET", "identity-providers")["providers"]) == 2, "still listed")
+            other = Browser(https)
+            other.sign_in(gh_user(21, "sw21", "staff"), "Hub")
+            other.collect(workdir, "sw21", "/CN=sw21", "email:sw21@e2e.test", blueprint="hub")
+
+            late = Browser(https)
+            late.sign_in(gh_user(22, "sw22", "staff"), "Hub")
+            token = late.redeem("POST", "start", blueprint="hub")
+            by_hub = invite("guests", **to_email("sw23@e2e.test"), sign_in={"provider": "Hub", "username": "sw23"})
+            half = Browser(https)
+            callback = half.to_provider(gh_user(24, "sw24", "staff"),
+                                        half.request("GET", "/public/api/redeem/sign-in?provider=Hub")[2]["Location"])
+
+            switches("DISABLE_OAUTH")
+            check(Browser(https).redeem("GET", "providers") == {"providers": ["SSO"], "invitations": True}, "only OpenID Connect")
+            refused(half.json("GET", callback, expect=403))
+            refused(issue(late, token, "sw22", "/CN=sw22", "email:sw22@e2e.test", 403))
+            refused(Browser(https).redeem("POST", "init", 403, redeem_code=by_hub["redeem_code"]))
+            refused(admin("POST", "identity-providers/Hub/test", 403))
+            other = Browser(https)
+            other.sign_in(employee(3), "SSO")
+            other.collect(workdir, "sw3", "/", "email:sw3@e2e.test", blueprint="sso")
+
+        with step("access: switches: certificates without an invitation"):
+            switches("DISABLE_SELF_SERVICE")
+            check(Browser(https).redeem("GET", "providers") == {"providers": [], "invitations": True}, "no buttons")
+            for provider in ("Hub", "SSO", "missing"):
+                refused(Browser(https).redeem("GET", f"sign-in?provider={provider}", 403))
+            refused(issue(late, token, "sw22", "/CN=sw22", "email:sw22@e2e.test", 403))
+            refused(late.redeem("POST", "start", 403, blueprint="hub"))
+            refused(admin("POST", "blueprints", 403, name="more", **hub))
+            # signing in still counts in addition to an invitation
+            other = Browser(https)
+            other.redeem("POST", "init", redeem_code=by_hub["redeem_code"])
+            check(other.sign_in(gh_user(23, "sw23"))["error"] is None, "signed in")
+            other.collect(workdir, "sw23", "/", "email:sw23@e2e.test")
+
+        with step("access: switches: invitations"):
+            switches()
+            opened, unused = (invite("guests", **to_email(f"{n}@e2e.test")) for n in ("opened", "unused"))
+            guest = Browser(https)
+            token = guest.redeem("POST", "init", redeem_code=opened["redeem_code"])
+            switches("DISABLE_INVITATIONS")
+            for code in (unused["redeem_code"], "AAAAA-AAAAA-AAAAA-AAAAA"):
+                refused(Browser(https).redeem("POST", "init", 403, redeem_code=code))
+            refused(issue(guest, token, "opened", "/", "email:opened@e2e.test", 403))
+            check("turned off" in json.dumps(invite("guests", expect=403, **to_email("no@e2e.test"))), "creating")
+            admin("GET", "invitations")
+            admin("DELETE", f"invitations/{unused['id']}", 204)
+            out = dc("exec", "-T", "webapp", "python", "-m", "app.cli", "admin-link", "second", check_rc=False)
+            check(out.returncode == 1 and "TINYPKI_DISABLE_INVITATIONS" in out.stderr, out.stdout + out.stderr)
+            other = Browser(https)
+            other.sign_in(employee(4), "SSO")
+            other.collect(workdir, "sw4", "/", "email:sw4@e2e.test", blueprint="sso")
+
+            switches("DISABLE_INVITATIONS", "DISABLE_OIDC", "DISABLE_OAUTH")
+            for method, path in (("POST", "init"), ("POST", "start"), ("POST", "client-side"), ("POST", "server-side"),
+                                 ("POST", "send-code"), ("POST", "verify-code"), ("GET", "sign-in"), ("GET", "callback")):
+                refused(Browser(https).redeem(method, path, 403))
+            check(Browser(https).redeem("GET", "providers") == {"providers": [], "invitations": False}, "nothing is left")
+
+        with step("access: switches: a one-time code is always required"):
+            switches()
+            late = Browser(https)
+            late.sign_in(employee(5), "SSO")
+            token = late.redeem("POST", "start", blueprint="sso")
+            plain = invite("guests", **to_email("plain@e2e.test"))
+            guest = Browser(https)
+            guest_token = guest.redeem("POST", "init", redeem_code=plain["redeem_code"])
+            switches("REQUIRE_CODE")
+            check(admin("GET", "me")["code_required"] is True, "shown in the panel")
+            # tokens and invitations from before
+            refused(issue(late, token, "sw5", "/", "email:sw5@e2e.test", 403), "STEPS_MISSING")
+            refused(issue(guest, guest_token, "plain", "/", "email:plain@e2e.test", 403), "CODE_REQUIRED")
+            refused(Browser(https).redeem("POST", "init", 403, redeem_code=plain["redeem_code"]), "CODE_REQUIRED")
+            for sign_in in ({}, {"sign_in": {"provider": "Hub", "username": "x"}}):
+                check("one-time code" in json.dumps(invite("guests", expect=403, **to_email("no@e2e.test"), **sign_in)), "no address")
+            # the provider vouches for the address, and it still takes a code
+            for user, provider, name, subject in ((employee(6), "SSO", "sw6", "/"), (gh_user(27, "sw27", "staff"), "Hub", "sw27", "/CN=sw27")):
+                browser = Browser(https)
+                offer = next(o for o in browser.sign_in(user, provider)["offers"])
+                check([s["type"] for s in offer["steps"]] == ["EMAIL"], f"{offer}")
+                refused(browser.redeem("POST", "start", 403, blueprint=offer["blueprint"]), "STEPS_MISSING")
+                browser.confirm(offer["steps"][0], f"{name}@e2e.test")
+                browser.collect(workdir, name, subject, f"email:{name}@e2e.test", blueprint=offer["blueprint"])
+            # also if the address isn't in the certificate; an account without one gets nothing
+            admin("POST", "blueprints", 201, name="usernames", **blueprint, self_service={
+                "provider": "SSO", "common_name": "{username}", "subject_alt_names": ["dns:{username}.e2e.test"], "conditions": []})
+            offers = {o["blueprint"]: o for o in Browser(https).sign_in(employee(7), "SSO")["offers"]}
+            check([s["type"] for s in offers["usernames"]["steps"]] == ["EMAIL"], f"{offers}")
+            browser = Browser(https)
+            offers = browser.sign_in({"sub": "sw-8", "claims": {"preferred_username": "sw8"}, "userinfo": {}}, "SSO")["offers"]
+            check([(o["blueprint"], bool(o["problem"]), o["steps"]) for o in offers] == [("usernames", True, [])], f"{offers}")
+            refused(browser.redeem("POST", "start", 403, blueprint="usernames"), "CODE_REQUIRED")
+            inv = invite("guests", **to_email("coded@e2e.test"), verify_phone="+48 700 100 200")
+            browser = Browser(https)
+            init = browser.redeem("POST", "init", redeem_code=inv["redeem_code"])
+            check(init["token"] is None, "the code of the invitation isn't enough")
+            browser.confirm(init["steps"][0], "+48700100200")
+            browser.collect(workdir, "coded", "/", "email:coded@e2e.test")
+            link = ("exec", "-T", "webapp", "python", "-m", "app.cli", "admin-link", "second")
+            out = dc(*link, check_rc=False)
+            check(out.returncode == 1 and "--email" in out.stderr, out.stdout + out.stderr)
+            out = dc(*link, "--email", "second@e2e.test", check_rc=False)
+            check(out.returncode == 0 and "Enter the code" in out.stdout, out.stdout + out.stderr)
+
+        with step("access: switches: a value that isn't clear stops the start"):
+            out = dc("run", "--rm", "--no-deps", "-e", "TINYPKI_DISABLE_OIDC=maybe", "webapp", "python", "-c", "import app.config",
+                     check_rc=False)
+            check(out.returncode != 0 and "TINYPKI_DISABLE_OIDC" in out.stderr, out.stdout + out.stderr)
+            switches()
 
         with step("access: doctor, and the migration in both directions"):
             out = dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", "--deep", check_rc=False)

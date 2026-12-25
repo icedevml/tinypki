@@ -16,9 +16,11 @@ from ..internal.api_examples import (CERT_PEM, CSR_PEM, INTERMEDIATE_PEM, PKCS12
 from ..internal.duration import to_go_duration
 from ..internal.enrollment import (Step, begin_sign_in, check_verification_code, complete_invitation, complete_self_service,
                                    end_enrollment, enrollment_invitation, enrollment_profile, find_enrollment, finish_sign_in,
-                                   get_enrollment, invitation_steps, needs_enrollment, self_service_blueprints,
+                                   get_enrollment, invitation_steps, is_code_confirmed, needs_enrollment, self_service_blueprints,
                                    self_service_offers, send_verification_code, start_enrollment)
 from ..internal.exc import RedeemRequestError, TinyPKIError, TinyPKIErrorReason
+from ..internal.features import (DISABLED, SIGN_IN, Feature, check_any_enabled, check_enrollment_enabled, check_invitation_enabled,
+                                 check_provider_enabled, enabled_providers, needs_any)
 from ..internal.invitation_logic import check_invitation_names
 from ..internal.key_spec import KeySpec
 from ..internal.rate_limit import RateLimit
@@ -28,8 +30,10 @@ from ..internal.redeem_logic import lock_invitation, decrypt_invitation_jwk_prov
 from ..stepapi.sign import sign_cert, CSR
 
 # every step of redeeming; the codes are too long to guess, the limit keeps the load of trying down
-router = APIRouter(dependencies=[Depends(RateLimit(TINYPKI_REDEEM_RATE_LIMIT))],
-                   responses=errors((403, TinyPKIErrorReason.REDEEM_CODE_EXPIRED), (429, TinyPKIErrorReason.RATE_LIMITED)))
+router = APIRouter(dependencies=[Depends(needs_any(Feature.INVITATIONS, *SIGN_IN)), Depends(RateLimit(TINYPKI_REDEEM_RATE_LIMIT))],
+                   responses=errors((403, TinyPKIErrorReason.REDEEM_CODE_EXPIRED), (403, TinyPKIErrorReason.FEATURE_DISABLED),
+                                    (403, TinyPKIErrorReason.CODE_REQUIRED),
+                                    (429, TinyPKIErrorReason.RATE_LIMITED)))
 
 # without the limit: nothing here can be guessed or costs much, and the page reads it again and again
 unlimited_router = APIRouter()
@@ -112,6 +116,7 @@ class RedeemServerSideRequestData(BaseModel):
     "/public/api/redeem/init",
     response_model=RedeemInitResponseData,
     summary="Begin the certificate retrieval process using an invitation code.",
+    dependencies=[Depends(needs_any(Feature.INVITATIONS))],
     responses={
         200: {"description": "Certificate retrieval process details"}
     }
@@ -122,6 +127,7 @@ async def route_public_api_redeem_init(
         session: Session = Depends(get_session)
 ):
     invitation = find_invitation(session, data.redeem_code)
+    check_invitation_enabled(session, invitation)
 
     if needs_enrollment(invitation):
         enrollment = start_enrollment(session, response, EnrollmentKind.INVITATION, invitation_id=invitation.id,
@@ -131,7 +137,8 @@ async def route_public_api_redeem_init(
     return _begin_redeeming(invitation)
 
 
-def _begin_redeeming(invitation: TinyInvitation, account_id: Optional[int] = None) -> RedeemInitResponseData:
+def _begin_redeeming(invitation: TinyInvitation, account_id: Optional[int] = None,
+                     code_confirmed: bool = False) -> RedeemInitResponseData:
     out = {
         "requirements": {
             "keygen_flow": invitation.blueprint.keygen_flow.name,
@@ -145,7 +152,7 @@ def _begin_redeeming(invitation: TinyInvitation, account_id: Optional[int] = Non
 
     if invitation.blueprint.keygen_flow == KeygenFlow.SERVER_SIDE:
         pkcs12_password = make_pkcs12_password(length=16)
-        token = create_api_redeem_token(invitation, "invite-redeem-server-side", pkcs12_password, account_id)
+        token = create_api_redeem_token(invitation, "invite-redeem-server-side", pkcs12_password, account_id, code_confirmed)
 
         out.update({
             "pkcs12_password": pkcs12_password,
@@ -153,7 +160,8 @@ def _begin_redeeming(invitation: TinyInvitation, account_id: Optional[int] = Non
         })
         return RedeemInitResponseData(**out)
     elif invitation.blueprint.keygen_flow == KeygenFlow.CLIENT_SIDE:
-        token = create_api_redeem_token(invitation, "invite-redeem-client-side", account_id=account_id)
+        token = create_api_redeem_token(invitation, "invite-redeem-client-side", account_id=account_id,
+                                        code_confirmed=code_confirmed)
 
         out.update({
             "token": token
@@ -183,7 +191,8 @@ async def route_public_api_redeem_client_side(
     claims = read_api_redeem_token(session, data.token, "invite-redeem-client-side")
     their_redeem_code_hash = claims["redeem_code_hash"]
 
-    invitation = lock_invitation(session, redeem_code_hash=their_redeem_code_hash, account_id=claims.get("account_id"))
+    invitation = lock_invitation(session, redeem_code_hash=their_redeem_code_hash, account_id=claims.get("account_id"),
+                                 code_confirmed=claims.get("code_confirmed") is True)
 
     with redeeming(session, invitation):
         if invitation.blueprint.keygen_flow != KeygenFlow.CLIENT_SIDE:
@@ -259,7 +268,8 @@ async def route_public_api_redeem_server_side(
         session=session,
         their_redeem_code_hash=their_redeem_code_hash,
         pkcs12_password=pkcs12_password,
-        account_id=claims.get("account_id"))
+        account_id=claims.get("account_id"),
+        code_confirmed=claims.get("code_confirmed") is True)
 
     return {
         "pkcs12B64": res["private"]["pkcs12_b64"],
@@ -273,16 +283,20 @@ _SESSION_ERROR = (403, TinyPKIErrorReason.ENROLLMENT_EXPIRED)
 
 class SelfServiceProvidersResponse(BaseModel):
     providers: list[str] = Field(examples=[["GitHub"]])
+    invitations: bool = Field(examples=[True], description="false: invitations are turned off in this installation")
 
 
 @unlimited_router.get("/public/api/redeem/providers",
-                      summary="Identity providers whose users can get a certificate without an invitation")
+                      summary="Ways to get a certificate: identity providers for those without an invitation, and invitations")
 def route_public_api_providers(session: Session = Depends(get_session)) -> SelfServiceProvidersResponse:
-    return SelfServiceProvidersResponse(providers=sorted({s.provider for _, s in self_service_blueprints(session)}))
+    enabled = set() if Feature.SELF_SERVICE in DISABLED else enabled_providers(session)
+    return SelfServiceProvidersResponse(
+        providers=sorted({s.provider for _, s in self_service_blueprints(session) if s.provider in enabled}) if enabled else [],
+        invitations=Feature.INVITATIONS not in DISABLED)
 
 
 @router.get("/public/api/redeem/sign-in", summary="Sign in with an identity provider", status_code=303,
-            response_class=Response, responses=errors(
+            dependencies=[Depends(needs_any(*SIGN_IN))], response_class=Response, responses=errors(
                 _SESSION_ERROR, (404, TinyPKIErrorReason.NO_SUCH_IDENTITY_PROVIDER), (502, TinyPKIErrorReason.SIGN_IN_FAILED)))
 async def route_public_api_sign_in(
         request: Request,
@@ -294,13 +308,19 @@ async def route_public_api_sign_in(
     """For browsers: redirects to the provider, and afterwards back to the page /access. Errors are shown there too."""
     response = Response(status_code=303)
 
+    if provider is not None:
+        check_any_enabled(Feature.SELF_SERVICE)
+
     if provider is None:
         enrollment = find_enrollment(session, request)
 
         if not enrollment or enrollment.kind is EnrollmentKind.TEST or not enrollment.provider_name:
             response.headers["Location"] = "/access?sign-in=expired"
             return response
+
+        check_enrollment_enabled(session, enrollment)
     elif provider in {s.provider for _, s in self_service_blueprints(session)}:
+        check_provider_enabled(session, provider)
         enrollment = start_enrollment(session, response, EnrollmentKind.SELF_SERVICE, provider_name=provider)
     else:
         raise TinyPKIError(404, TinyPKIErrorReason.NO_SUCH_IDENTITY_PROVIDER)
@@ -317,7 +337,7 @@ async def route_public_api_sign_in(
 
 
 @router.get("/public/api/redeem/callback", summary="Where identity providers send the browser back to", status_code=303,
-            response_class=Response)
+            dependencies=[Depends(needs_any(*SIGN_IN))], response_class=Response)
 async def route_public_api_callback(
         request: Request,
         state: Optional[str] = None, code: Optional[str] = None, error: Optional[str] = None, iss: Optional[str] = None,
@@ -328,6 +348,7 @@ async def route_public_api_callback(
     location = "/access?sign-in=expired"
 
     if enrollment:
+        check_enrollment_enabled(session, enrollment)
         location = "/identity-providers?tested" if enrollment.kind is EnrollmentKind.TEST else "/access"
 
         try:
@@ -368,6 +389,12 @@ def route_public_api_session(request: Request, session: Session = Depends(get_se
     enrollment = find_enrollment(session, request)
 
     if not enrollment or enrollment.kind is EnrollmentKind.TEST:
+        return EnrollmentResponse(active=False)
+
+    try:
+        check_enrollment_enabled(session, enrollment)
+    except TinyPKIError:
+        # turned off in the meantime
         return EnrollmentResponse(active=False)
 
     profile = enrollment_profile(enrollment)
@@ -443,7 +470,8 @@ async def route_public_api_start(data: StartRequest, request: Request,
     enrollment = get_enrollment(session, request, EnrollmentKind.INVITATION, EnrollmentKind.SELF_SERVICE)
 
     if enrollment.kind is EnrollmentKind.INVITATION:
-        return _begin_redeeming(*complete_invitation(session, enrollment))
+        invitation, account_id = complete_invitation(session, enrollment)
+        return _begin_redeeming(invitation, account_id, is_code_confirmed(enrollment, invitation))
 
     invitation = await complete_self_service(session, enrollment, data.blueprint or "")
-    return _begin_redeeming(invitation, invitation.account_id)
+    return _begin_redeeming(invitation, invitation.account_id, is_code_confirmed(enrollment, invitation))

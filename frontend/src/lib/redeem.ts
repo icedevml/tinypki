@@ -135,8 +135,13 @@ const REDEEM = "/public/api/redeem";
 
 export const getEnrollment = () => request<Enrollment>("GET", `${REDEEM}/session`);
 export const endEnrollment = () => request<void>("DELETE", `${REDEEM}/session`);
-export const getSelfServiceProviders = async () =>
-    (await request<{ providers: string[] }>("GET", `${REDEEM}/providers`)).providers;
+/** Ways to get a certificate: signing in with one of the providers, and invitations unless they're turned off. */
+export interface RedeemOptions {
+    providers: string[];
+    invitations: boolean;
+}
+
+export const getRedeemOptions = () => request<RedeemOptions>("GET", `${REDEEM}/providers`);
 export const sendCode = (step: string) => request<void>("POST", `${REDEEM}/send-code`, {step});
 export const verifyCode = (step: string, code: string) => request<void>("POST", `${REDEEM}/verify-code`, {step, code});
 /** Once there's nothing left to be confirmed. */

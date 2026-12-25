@@ -55,5 +55,6 @@ More recent versions will most likely also work fine.
 * [Setup Guide](docs/setup-guide.md) - the full setup guide;
 * [Migrating existing Step CA](docs/migration.md) - moving an existing Step CA instance into the bundle;
 * [Attaching to existing Step CA](docs/attach.md) - running TinyPKI next to an existing Step CA that stays where it is;
+* [Feature Switches](docs/feature-switches.md) - turning features off for the whole installation, or always requiring a one-time code;
 * [Security Guide](docs/security-guidelines.md) - security-critical information;
 * [Local Development](docs/local-development.md) - tips for setting up local development;

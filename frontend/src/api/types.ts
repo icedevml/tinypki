@@ -8,6 +8,9 @@ export type Timestamp = string;
 /** OPERATOR: only certificates, invitations and accounts. */
 export type PanelRole = "ADMIN" | "OPERATOR";
 
+/** What an installation can turn off with TINYPKI_DISABLE_...; the first two are kinds of identity providers. */
+export type Feature = "OIDC" | "OAUTH2" | "INVITATIONS" | "SELF_SERVICE";
+
 export interface Me {
     identity: string;
     common_name: string | null;
@@ -15,6 +18,9 @@ export interface Me {
     /** null: the certificate is valid, but doesn't give access to the panel. */
     role: PanelRole | null;
     landing_url: string | null;
+    disabled_features: Feature[];
+    /** No certificate is issued without a one-time code sent by e-mail or SMS. */
+    code_required: boolean;
     is_debug: boolean;
 }
 
@@ -137,6 +143,8 @@ export interface RequiredSignIn {
 /** What invitations can require besides their code. */
 export interface InvitationOptions {
     identity_providers: string[];
+    /** Their protocol is turned off in this installation. */
+    disabled_identity_providers: string[];
     email: boolean;
     phone: boolean;
 }

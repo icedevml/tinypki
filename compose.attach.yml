@@ -25,6 +25,12 @@ x-tinypki-env: &tinypki-env
   STEPCA_URL: "${STEPCA_URL:?set STEPCA_URL in .env}"
   STEPCA_DATABASE_URL: "${STEPCA_DATABASE_URL:?set STEPCA_DATABASE_URL in .env}"
   STEPCA_FINGERPRINT: "${STEPCA_FINGERPRINT:-}"
+  # true turns a feature off completely, or makes one-time codes obligatory; see docs/feature-switches.md
+  TINYPKI_DISABLE_OIDC: "${TINYPKI_DISABLE_OIDC:-}"
+  TINYPKI_DISABLE_OAUTH: "${TINYPKI_DISABLE_OAUTH:-}"
+  TINYPKI_DISABLE_INVITATIONS: "${TINYPKI_DISABLE_INVITATIONS:-}"
+  TINYPKI_DISABLE_SELF_SERVICE: "${TINYPKI_DISABLE_SELF_SERVICE:-}"
+  TINYPKI_REQUIRE_CODE: "${TINYPKI_REQUIRE_CODE:-}"
 
 x-webapp-options: &webapp-options
   # where people whose certificate doesn't give access to the panel are sent, e.g. https://intranet.example.com

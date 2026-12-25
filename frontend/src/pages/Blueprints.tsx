@@ -14,6 +14,7 @@ import {ConfirmModal} from "../components/ConfirmModal";
 import {DurationInput} from "../components/DurationInput";
 import {Page, QueryError} from "../components/Page";
 import {ROLES, RoleTag} from "../components/Tags";
+import {TurnedOffAlerts, useCodeRequired, useTurnedOff} from "../components/TurnedOff";
 import {formatDuration} from "../lib/duration";
 import {
     conditionAttributes, EMAIL_DOMAIN, fromSelfServiceForm, NEW_SELF_SERVICE, type SelfServiceForm, toSelfServiceForm,
@@ -51,6 +52,8 @@ function SelfServiceFields() {
     const form = Form.useFormInstance<FormValues>();
     const settings = Form.useWatch("self_service", form);
     const provider = data?.providers.find(({name}) => name === settings?.provider);
+    const turnedOff = useTurnedOff();
+    const codeRequired = useCodeRequired();
 
     const attributes = conditionAttributes(provider?.mapping ?? {}).flatMap((name) => name === "email"
         ? [{value: "email", label: "email"}, {value: EMAIL_DOMAIN, label: "email domain"}]
@@ -58,11 +61,23 @@ function SelfServiceFields() {
 
     return (
         <Card size="small" style={{marginBottom: 24}}>
+            <Flex vertical gap={8} style={{marginBottom: turnedOff.length || codeRequired ? 16 : 0}}>
+                <TurnedOffAlerts features={["SELF_SERVICE"]}
+                                 consequences="These settings have no effect: only invitations work with this blueprint."/>
+                <TurnedOffAlerts features={["OIDC", "OAUTH2"]}
+                                 consequences="Nobody can sign in with them, so they give no certificates."/>
+                {codeRequired && (
+                    <Alert type="info" showIcon title="A one-time code is always required in this installation"
+                           description="It's sent to the e-mail address of the account. Accounts without one get no certificate."/>
+                )}
+            </Flex>
             <Form.Item name={["self_service", "provider"]} label="Identity provider"
                        rules={[{required: true, message: "Choose an identity provider"}]}
                        extra={data?.providers.length === 0
                            && <>Add one on the page <Link to="/identity-providers">Identity providers</Link> first.</>}>
-                <Select options={data?.providers.map(({name}) => ({value: name, label: name}))}/>
+                <Select options={data?.providers.map(({name, kind}) => ({
+                    value: name, label: turnedOff.includes(kind) ? `${name} (turned off)` : name, disabled: turnedOff.includes(kind),
+                }))}/>
             </Form.Item>
             <Form.Item label="Conditions" extra="All of them have to be met. Any of the values is enough for a condition.">
                 <Form.List name={["self_service", "conditions"]}>

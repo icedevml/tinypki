@@ -23,6 +23,7 @@ its certificate for follow from the hostname. The rest is optional:
 | `TINYPKI_PUBLIC_ACME`, `TINYPKI_PUBLIC_ACME_EMAIL` | | see [Caddy's certificate](#caddys-certificate) |
 | `TINYPKI_LANDING_URL` | | see [Certificates without access to the panel](#certificates-without-access-to-the-panel) |
 | `TINYPKI_SMTP_...`, `TINYPKI_TWILIO_...` | | see [Verifying invited people](#verifying-invited-people) |
+| `TINYPKI_DISABLE_...`, `TINYPKI_REQUIRE_CODE` | | turn off features you don't use, or always require a one-time code: see [Feature switches](feature-switches.md) |
 
 ### Name of the CA
 
@@ -221,7 +222,7 @@ To regain access, create an administrator invitation from the command line:
 ```
 docker compose exec webapp python -m app.cli admin-link tinyadmin
 ```
-It uses a blueprint for administrators, and creates one if there is none. If their provisioners aren't allowed for
+With `--email` or `--phone`, a one-time code is required too. It uses a blueprint for administrators, and creates one if there is none. If their provisioners aren't allowed for
 signing in, allow one first with
 `python -m app.cli allow-sign-in <provisioner>`.
 
