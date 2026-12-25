@@ -10,6 +10,9 @@ import {Page, QueryError} from "../components/Page";
 import {Empty} from "../components/Tags";
 import {TimeText} from "../components/TimeText";
 
+/** As in the webapp's internal/enrollment.py. */
+const WRONG_CODES_LIMIT = 5;
+
 const accountName = (o: Account) => o.username ?? o.email ?? o.subject;
 
 export default function Accounts() {
@@ -35,7 +38,9 @@ export default function Accounts() {
             render: (_, o) => (
                 <Flex vertical>
                     <Flex gap={8} align="center">
-                        {accountName(o)}{o.blocked && <Tag color="error" style={{margin: 0}}>Blocked</Tag>}
+                        {accountName(o)}{o.blocked && <Tag color="error" style={{margin: 0}}>
+                            {o.wrong_codes >= WRONG_CODES_LIMIT ? "Blocked: too many wrong codes" : "Blocked"}
+                        </Tag>}
                     </Flex>
                     {o.name && <Typography.Text type="secondary">{o.name}</Typography.Text>}
                 </Flex>
@@ -55,23 +60,25 @@ export default function Accounts() {
                 : <Empty/>,
         },
         {
-            key: "actions", width: 60, fixed: "right",
-            render: (_, o) => o.blocked
-                ? <Tooltip title="Unblock">
+            key: "actions", width: 100, fixed: "right",
+            // an account that was blocked because of wrong codes still has its certificates
+            render: (_, o) => <Flex justify="end">
+                {o.blocked && <Tooltip title="Unblock">
                     <Button type="text" icon={<UnlockOutlined/>} aria-label={`Unblock ${accountName(o)}`}
                             onClick={() => void unblock(o)}/>
-                </Tooltip>
-                : <Tooltip title="Block and revoke certificates">
+                </Tooltip>}
+                {(!o.blocked || o.valid_certificates.length > 0) && <Tooltip title="Block and revoke certificates">
                     <Button type="text" danger icon={<StopOutlined/>} aria-label={`Block ${accountName(o)}`}
                             onClick={() => setBlocking(o)}/>
-                </Tooltip>,
+                </Tooltip>}
+            </Flex>,
         },
     ];
 
     return (
         <Page
             title="Accounts"
-            description="People who got a certificate by signing in with an identity provider. Deleting their account there doesn't affect certificates they already have: block them here."
+            description="People who got a certificate, or entered a one-time code, after signing in with an identity provider. Deleting their account there doesn't affect certificates they already have: block them here."
             actions={<Input.Search allowClear placeholder="Search by name or e-mail" aria-label="Search accounts"
                                    onSearch={(value) => {
                                        setSearch(value);

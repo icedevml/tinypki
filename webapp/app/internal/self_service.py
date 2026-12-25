@@ -11,6 +11,7 @@ from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlmodel import Session, or_, select
 
 from .admins import certificates_by_identity, invitation_identities
@@ -163,6 +164,20 @@ def save_account(session: Session, profile: Profile, provider_name: str, now: da
     session.add(account)
     session.commit()
     session.refresh(account)
+    return account
+
+
+def lock_account(session: Session, profile: Profile, provider_name: str, now: datetime) -> Account:
+    """
+    The account, created if it's new, which nobody else can change or lock until the transaction ends. Refuses a blocked one,
+    also if it was blocked while this was waiting for it.
+    """
+    session.exec(pg_insert(Account).values(
+        issuer=profile.issuer, subject=profile.id, provider_name=provider_name, username=profile.username, name=profile.name,
+        email=profile.email, created_at=now, last_sign_in_at=now).on_conflict_do_nothing(index_elements=["issuer", "subject"]))
+    account = session.exec(select(Account).where(Account.issuer == profile.issuer, Account.subject == profile.id)
+                           .with_for_update().execution_options(populate_existing=True)).one()
+    check_not_blocked(account)
     return account
 
 

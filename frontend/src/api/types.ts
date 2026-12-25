@@ -272,6 +272,7 @@ export interface Account {
     name: string | null;
     email: string | null;
     blocked: boolean;
+    wrong_codes: number;
     created_at: Timestamp;
     last_sign_in_at: Timestamp;
     valid_certificates: string[];

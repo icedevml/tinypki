@@ -193,7 +193,7 @@ class IdentityProvider(SQLModel, table=True):
 
 
 class Account(SQLModel, table=True):
-    """Somebody who signed in with an identity provider and got a certificate."""
+    """Somebody who signed in with an identity provider, and got a certificate or entered a one-time code."""
     __tablename__ = "account"
     __table_args__ = (UniqueConstraint("issuer", "subject", name="uq_account_issuer_subject"),)
 
@@ -211,6 +211,8 @@ class Account(SQLModel, table=True):
 
     # can't get certificates any more
     blocked: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})
+    # one-time codes entered in the self-service; too many block the account (internal/enrollment.py)
+    wrong_codes: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     last_sign_in_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 

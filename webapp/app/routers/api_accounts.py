@@ -29,6 +29,8 @@ class AccountOut(BaseModel):
     name: Optional[str] = Field(examples=["Janusz Kowalski"])
     email: Optional[str] = Field(examples=["janusz@example.com"])
     blocked: bool = Field(examples=[False])
+    wrong_codes: int = Field(examples=[0], description="Wrong one-time codes entered without an invitation. 5 of them block the "
+                                                       "account, without revoking its certificates")
     created_at: datetime = Field(examples=[ISSUED_AT])
     last_sign_in_at: datetime = Field(examples=[ISSUED_AT])
     valid_certificates: list[str] = Field(examples=[[SERIAL_NO]], description="Serial numbers of the unexpired, unrevoked "
@@ -40,7 +42,7 @@ class ListAccountsResponse(BaseModel):
     accounts: list[AccountOut]
 
 
-@router.get("/api/accounts", summary="List accounts that got certificates by signing in with an identity provider")
+@router.get("/api/accounts", summary="List accounts of identity providers that got certificates or entered one-time codes")
 @operator_access
 def route_api_list_accounts(
         search: Annotated[Optional[str], Query(description="Part of the username, name or e-mail address")] = None,
@@ -107,9 +109,9 @@ async def route_api_block_account(account_id: AccountId, request: Request, sessi
              responses=errors((404, TinyPKIErrorReason.OBJECT_NOT_FOUND)))
 @operator_access
 def route_api_unblock_account(account_id: AccountId, request: Request, session: Session = Depends(get_session)):
-    """Certificates that were revoked stay revoked."""
+    """Certificates that were revoked stay revoked. Wrong one-time codes are counted from zero again."""
     account = _get_account(session, account_id)
-    account.blocked = False
+    account.blocked, account.wrong_codes = False, 0
     session.add(account)
     session.commit()
     app_logger.info("Account unblocked", account_id=account_id, by=request.state.auth_client_cert["identity"])

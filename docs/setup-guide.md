@@ -378,7 +378,8 @@ By default, whoever has the invitation code gets the certificate. An invitation 
 
 The recipient sees only a part of the address or number. Codes have 6 digits, work for 10 minutes and allow 5 attempts; one
 can be sent per minute, and 10 per day, to one address. An invitation can't be used any more after 5 wrong codes altogether,
-whichever codes they were entered for and from whichever browser: it's shown as failed, and you create a new one. What has been confirmed counts only in the browser that did it, for 30
+whichever codes they were entered for and from whichever browser: it's shown as failed, and you create a new one. Without an
+invitation, 5 wrong codes [block the account](#accounts) that signed in. What has been confirmed counts only in the browser that did it, for 30
 minutes. If the identity provider vouches for the same e-mail address, no code is sent to it.
 
 E-mail needs an SMTP server, in `.env`:
@@ -470,7 +471,14 @@ Such a blueprint can't give access to the panel. Invitations with it work as wit
 
 ### Accounts
 
-The "Accounts" page lists everybody who got a certificate by signing in, with their valid certificates.
+The "Accounts" page lists everybody who got a certificate, or entered a one-time code, after signing in, with their valid
+certificates.
+
+An account is blocked when 5 wrong codes have been entered with it in the
+[self-service](#certificates-without-an-invitation), however many codes were sent and browsers were used. It can't get
+certificates until you unblock it, which also starts the count from zero; the ones it has stay valid. Ask the person first: if
+it wasn't them, somebody else uses their account at the provider, or claims an address there that isn't theirs. Wrong attempts
+don't count any more once the same code is entered correctly.
 
 > [!IMPORTANT]
 > Deleting or disabling somebody's account at the provider doesn't affect certificates they already have, and neither does

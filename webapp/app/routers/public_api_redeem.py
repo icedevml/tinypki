@@ -451,11 +451,12 @@ async def route_public_api_send_code(data: SendCodeRequest, request: Request, se
 
 @router.post("/public/api/redeem/verify-code", status_code=204, summary="Confirm an e-mail address or a phone number",
              responses=errors(_SESSION_ERROR, (400, TinyPKIErrorReason.CODE_WRONG), (400, TinyPKIErrorReason.CODE_EXPIRED),
-                              (403, TinyPKIErrorReason.TOO_MANY_WRONG_CODES), (404, TinyPKIErrorReason.OBJECT_NOT_FOUND)))
+                              (403, TinyPKIErrorReason.TOO_MANY_WRONG_CODES), (403, TinyPKIErrorReason.ACCOUNT_BLOCKED),
+                              (404, TinyPKIErrorReason.OBJECT_NOT_FOUND)))
 def route_public_api_verify_code(data: VerifyCodeRequest, request: Request, session: Session = Depends(get_session)):
     """
     After 5 wrong attempts at one code, a new one has to be sent. An invitation can't be used any more after 5 wrong codes
-    altogether, whichever codes they were entered for.
+    altogether, whichever codes they were entered for. Without an invitation, the account that signed in is blocked instead.
     """
     enrollment = get_enrollment(session, request, EnrollmentKind.INVITATION, EnrollmentKind.SELF_SERVICE)
     check_verification_code(session, enrollment, data.step, data.code)

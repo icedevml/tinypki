@@ -24,10 +24,11 @@ from .features import check_enrollment_enabled, check_kind_enabled
 from .identity import IdentityError, Profile, authorization_request, fetch_user_data, map_profile
 from .invitation_logic import create_invitation
 from .messages import send_code
-from .self_service import SelfService, cancel_pending, check_available, check_not_blocked, find_account, save_account
+from .self_service import (SelfService, cancel_pending, check_available, check_not_blocked, find_account, lock_account,
+                           save_account)
 from ..config import LOG_NAME, REQUIRE_CODE, derive_key
-from ..dbmodels.tinypki import (Enrollment, EnrollmentKind, IdentityProvider, InvitationStatus, TinyBlueprint, TinyInvitation,
-                                VerificationCode)
+from ..dbmodels.tinypki import (Account, Enrollment, EnrollmentKind, IdentityProvider, InvitationStatus, TinyBlueprint,
+                                TinyInvitation, VerificationCode)
 
 logger = structlog.stdlib.get_logger(LOG_NAME)
 
@@ -41,8 +42,9 @@ CODE_LIFETIME = timedelta(minutes=10)
 CODE_INTERVAL = timedelta(minutes=1)
 CODES_PER_DAY = 10
 CODE_ATTEMPTS = 5
-# Wrong codes after which an invitation can't be used any more. The codes are its second factor, so the attempts are
-# counted for the invitation: asking for another code, or starting over in another browser, gives no new ones.
+# Wrong codes after which an invitation can't be used any more, or without one, after which the account is blocked. The
+# attempts are counted for the invitation or the account: asking for another code, signing in again, or starting over in
+# another browser gives no new ones. With only a million codes, somebody who may go on would find the right one eventually.
 WRONG_CODES_LIMIT = 5
 
 _CODE_KEY = derive_key("verification-code/v1")
@@ -402,19 +404,34 @@ def _burn_invitation(session: Session, invitation: TinyInvitation, now: datetime
             forget_unused_admin(session, identities[0], now)
 
 
+def _block_account(session: Session, account: Account) -> None:
+    """
+    Too many wrong codes: the account gets no certificates until somebody unblocks it in the panel. The ones it has stay
+    valid. They were obtained properly, and revoking them can't be undone.
+    """
+    account.blocked = True
+    session.add(account)
+    session.commit()
+    cancel_pending(session, account.id)
+    logger.warning("Account blocked after too many wrong one-time codes", account_id=account.id,
+                   provider=account.provider_name, subject=account.subject, username=account.username)
+
+
 def check_verification_code(session: Session, enrollment: Enrollment, step_id: str, code: str) -> None:
     destination, now = _find_step(session, enrollment, step_id), utc_now()
-    invitation = None
+    invitation = account = None
 
+    # Locked until this attempt is counted: requests at the same time, from any number of browsers, wait for each other here, so
+    # they can't get more attempts than the limit together.
     if enrollment.kind is EnrollmentKind.INVITATION:
-        # Locked until this attempt is counted: requests at the same time, from any number of browsers, wait for each
-        # other here, so they can't get more attempts than the limit together.
         invitation = session.exec(select(TinyInvitation).where(TinyInvitation.id == enrollment.invitation_id)
                                   .with_for_update().execution_options(populate_existing=True)).one()
 
         if invitation.status is not InvitationStatus.OPENED:
             # redeemed or failed while this request was waiting
             raise TinyPKIError(403, TinyPKIErrorReason.REDEEM_CODE_EXPIRED)
+    else:
+        account = lock_account(session, enrollment_profile(enrollment), enrollment.provider_name, now)
 
     # counting the attempt and reading the code is one operation, so that parallel requests don't get more attempts
     stored = session.exec(
@@ -422,25 +439,35 @@ def check_verification_code(session: Session, enrollment: Enrollment, step_id: s
         .where(VerificationCode.enrollment_id == enrollment.id, VerificationCode.destination == destination,
                VerificationCode.expires_at > now, VerificationCode.attempts < CODE_ATTEMPTS)
         .values(attempts=VerificationCode.attempts + 1)
-        .returning(VerificationCode.id, VerificationCode.code_hash)).first()
+        .returning(VerificationCode.id, VerificationCode.code_hash, VerificationCode.attempts)).first()
 
     if not stored:
         # nothing was compared, so it's no attempt at guessing
-        session.commit()
+        session.rollback()
         raise TinyPKIError(400, TinyPKIErrorReason.CODE_EXPIRED)
 
     if not hmac.compare_digest(stored.code_hash, _code_hash(enrollment, destination, code)):
-        if invitation:
-            invitation.wrong_codes += 1
-            session.add(invitation)
+        counted = invitation or account
+        counted.wrong_codes += 1
+        session.add(counted)
 
-        session.commit()
-
+        # in the same transaction as the last attempt: whoever is waiting for the lock must find it burnt or blocked
         if invitation and invitation.wrong_codes >= WRONG_CODES_LIMIT:
             _burn_invitation(session, invitation, now)
             raise TinyPKIError(403, TinyPKIErrorReason.TOO_MANY_WRONG_CODES)
+        if account and account.wrong_codes >= WRONG_CODES_LIMIT:
+            _block_account(session, account)
+            raise TinyPKIError(403, TinyPKIErrorReason.TOO_MANY_WRONG_CODES, "Too many wrong codes were entered. This account "
+                               "can't get certificates until the administrator unblocks it.")
 
+        session.commit()
         raise TinyPKIError(400, TinyPKIErrorReason.CODE_WRONG)
+
+    if account and stored.attempts > 1:
+        # Whoever received this code only mistyped it before, which mustn't add up over the years. Only wrong attempts at this
+        # very code are forgiven: confirming one's own address gives no more attempts at guessing codes sent to others.
+        account.wrong_codes = max(0, account.wrong_codes - (stored.attempts - 1))
+        session.add(account)
 
     session.exec(update(VerificationCode).where(VerificationCode.id == stored.id).values(expires_at=now))
     session.refresh(enrollment)

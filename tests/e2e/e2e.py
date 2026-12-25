@@ -1747,6 +1747,46 @@ services:
             browser.redeem("POST", "verify-code", 204, step=id_, code=right)
             check(code_of(browser.redeem("POST", "verify-code", 404, step=id_, code=right)) == "OBJECT_NOT_FOUND", "used code")
             browser.collect(workdir, "zoe", "/", "email:zoe@e2e.test", blueprint="it")
+            listed = [a for a in admin("GET", "accounts")["accounts"] if a["username"] == "zoe"]
+            check([(a["blocked"], a["wrong_codes"]) for a in listed] == [(False, 0)], f"mistyped, then entered correctly: {listed}")
+
+        with step("access: wrong codes block the account that signed in"):
+            def yan(address: str) -> dict:
+                return {"sub": "y-1", "claims": {**zoe["claims"], "preferred_username": "yan"},
+                        "userinfo": {"email": address, "email_verified": False}}
+
+            def yan_account() -> dict:
+                return next(a for a in admin("GET", "accounts")["accounts"] if a["subject"] == "y-1")
+
+            def guess(address: str, times: int) -> tuple[Browser, str, str, str]:
+                """In a new browser, for an address that yan claims at the provider."""
+                b = Browser(https)
+                step_id = b.sign_in(yan(address), "Work / SSO")["offers"][0]["steps"][0]["id"]
+                b.redeem("POST", "send-code", 204, step=step_id)
+                sent = b.sent_code(address)
+                bad = "000000" if sent != "000000" else "000001"
+                for _ in range(times):
+                    check(code_of(b.redeem("POST", "verify-code", 400, step=step_id, code=bad)) == "CODE_WRONG", "wrong code")
+                return b, step_id, sent, bad
+
+            guess("boss@e2e.test", 3)
+            check(yan_account()["wrong_codes"] == 3, f"{yan_account()}")
+            # confirming one's own address gives no more attempts at the codes of others
+            own, step_id, sent, _ = guess("yan@e2e.test", 0)
+            own.redeem("POST", "verify-code", 204, step=step_id, code=sent)
+            check(yan_account()["wrong_codes"] == 3, f"{yan_account()}")
+            last, step_id, sent, bad = guess("chief@e2e.test", 1)
+            error = last.redeem("POST", "verify-code", 403, step=step_id, code=bad)
+            check(code_of(error) == "TOO_MANY_WRONG_CODES" and "account" in json.dumps(error), f"the fifth: {error}")
+            check(code_of(last.redeem("POST", "verify-code", 403, step=step_id, code=sent)) == "ACCOUNT_BLOCKED", "right code")
+            check(code_of(own.redeem("POST", "start", 403, blueprint="it")) == "ACCOUNT_BLOCKED", "a browser that was ready")
+            check("any more" in Browser(https).sign_in(yan("yan@e2e.test"), "Work / SSO")["error"], "signs in again")
+            blocked = yan_account()
+            check((blocked["blocked"], blocked["wrong_codes"]) == (True, 5), f"{blocked}")
+            admin("POST", f"accounts/{blocked['id']}/unblock", 204)
+            check((yan_account()["blocked"], yan_account()["wrong_codes"]) == (False, 0), f"{yan_account()}")
+            offer = own.redeem("GET", "session")["offers"][0]
+            check((offer["steps"], offer["problem"]) == ([], None), f"unblocked: {offer}")
 
         def invite(blueprint_: str, cert=adm, expect: int = 200, **body):
             return admin("POST", f"invitations/{blueprint_}", expect, cert, **body)
