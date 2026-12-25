@@ -57,6 +57,14 @@ x-webapp-secrets: &webapp-secrets
   volume:
     subpath: webapp
 
+# every second while a service starts, because others wait for it, and less often afterwards
+x-healthcheck: &healthcheck
+  interval: 5s
+  timeout: 5s
+  retries: 30
+  start_period: 60s
+  start_interval: 1s
+
 services:
   secrets:
     image: *tinypki-image
@@ -107,10 +115,8 @@ services:
       - admin-files:/run/tinypki/admin
       - gateway-files:/run/tinypki/gateway
     healthcheck:
+      <<: *healthcheck
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/public/healthz')"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
     depends_on:
       secrets:
         condition: service_completed_successfully
@@ -125,10 +131,8 @@ services:
       - "127.0.0.1:${TINYPKI_FRONTEND_PORT:-8081}:8080"
       - "127.0.0.1:${TINYPKI_PORTAL_PORT:-8082}:8081"
     healthcheck:
+      <<: *healthcheck
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
 
   # intranet: the panel and the API for administrators and operators. Reachable from this machine only, unless
   # TINYPKI_ADMIN_BIND is set, e.g. to the machine's address in a VPN. Its configuration is all in this file
