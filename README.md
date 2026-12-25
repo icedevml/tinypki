@@ -28,8 +28,8 @@ a separate application that uses only the public JSON API served by the backend 
 ## Quick start
 
 ```
-curl -O https://raw.githubusercontent.com/icedevml/tinypki/v2.1.0/compose.yml
-echo "TINYPKI_VERSION=2.1.0" > .env
+curl -O https://raw.githubusercontent.com/icedevml/tinypki/v2.2.0/compose.yml
+echo "TINYPKI_VERSION=2.2.0" > .env
 echo "TINYPKI_HOSTNAME=pki.example.lan" >> .env
 echo "TINYPKI_CA_NAME=Example Ltd" >> .env
 docker compose up -d
