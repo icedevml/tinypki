@@ -32,13 +32,13 @@ declare global {
 /*
  * tinypki-csr library: client-side CSR and PKCS#12 generator
  *
- * Source code: https://github.com/icedevml/tinypki-csr/releases/tag/v2.0.0
- * Build attestation: https://github.com/icedevml/tinypki-csr/attestations/19888233
+ * Source code: https://github.com/icedevml/tinypki-csr/releases/tag/v3.0.0
+ * Build attestation: https://github.com/icedevml/tinypki-csr/attestations/86798223
  */
-const LIBRARY_URL = "/vendor/tinypki-csr/v2.0.0/tinypki-csr.js";
+const LIBRARY_URL = "/vendor/tinypki-csr/v3.0.0/tinypki-csr.js";
 // two hashes, one for LF line endings and the other for CRLF
-const LIBRARY_INTEGRITY = "sha256-BBoA0dg4HUvGFIkavriGVtL0uYMcONP2NrAyp99lZ3I= "
-    + "sha256-k8A/x3jVgUvyDsG6x6hZ1EM0Q/ascHwkhk3/g3PyI3A=";
+const LIBRARY_INTEGRITY = "sha256-yyB8p/intPVfIQJdNTELg5TCfaJjZdMCGb3Pt64eUzU= "
+    + "sha256-8dmvFmFfJcef1AgyVCTpbPfX++Qgo/o5pMOHf5E3Mxg=";
 
 let library: Promise<TinyPKICSR> | null = null;
 
