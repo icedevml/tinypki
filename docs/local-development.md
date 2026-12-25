@@ -67,8 +67,9 @@ server's proxy takes care of that.
 
 `dmz/` is the Go program between the Internet-facing reverse proxies and the webapp. It has no dependencies. `endpoints.go` lists
 what it lets through: **a new public endpoint, parameter or field of the API has to be added there too**; the end-to-end tests
-compare the list with the API's description. Its image is built by `frontend/Dockerfile`, because it contains the portal. Without
-Go on your machine:
+compare the list with the API's description. Its image is built by `frontend/Dockerfile`, because it contains the portal. `acme.go` is
+another service with the same program (`dmz acme`), between the panel's reverse proxy and Step CA's ACME server; it knows the
+resources of the Step CA version that TinyPKI uses. Without Go on your machine:
 
 ```
 docker run --rm -v "$PWD/dmz:/src" -w /src golang:1.27.5-alpine3.25 sh -c "gofmt -l . && go vet ./... && go test ./..."

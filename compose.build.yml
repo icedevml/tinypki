@@ -15,5 +15,11 @@ services:
       target: dmz
       additional_contexts:
         dmz-source: dmz
+  acme:
+    build:
+      context: frontend
+      target: dmz
+      additional_contexts:
+        dmz-source: dmz
   ca:
     build: images/tinypki-ca

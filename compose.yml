@@ -80,12 +80,14 @@ services:
     cap_add: [CHOWN, DAC_OVERRIDE]
     security_opt: ["no-new-privileges:true"]
     command: ["python3", "-m", "app.cli", "gen-secrets", "/secrets", "--writable-dir", "/run/tinypki/admin",
-              "--writable-dir", "/run/tinypki/portal", "--writable-dir", "/run/tinypki/gateway"]
+              "--writable-dir", "/run/tinypki/portal", "--writable-dir", "/run/tinypki/gateway",
+              "--writable-dir", "/run/tinypki/acme"]
     volumes:
       - secrets:/secrets
       - admin-files:/run/tinypki/admin
       - portal-files:/run/tinypki/portal
       - gateway-files:/run/tinypki/gateway
+      - acme-files:/run/tinypki/acme
 
   db:
     image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
@@ -119,7 +121,7 @@ services:
   ca:
     image: ghcr.io/icedevml/tinypki-ca:${TINYPKI_VERSION:-latest}
     restart: unless-stopped
-    networks: [default, database, intranet]
+    networks: [default, database, acme]
     read_only: true
     tmpfs: [/tmp]
     # Step CA's program is marked as one that may use ports below 1024, and can't be started at all without this
@@ -192,6 +194,7 @@ services:
       TINYPKI_ADMIN_DIR: /run/tinypki/admin
       TINYPKI_PORTAL_DIR: /run/tinypki/portal
       TINYPKI_GATEWAY_DIR: /run/tinypki/gateway
+      TINYPKI_ACME_DIR: /run/tinypki/acme
       TINYPKI_SERVICES_PORT: "${TINYPKI_SERVICES_PORT:-443}"
       # where caddy-admin publishes Step CA's ACME provisioners; the panel shows their addresses
       TINYPKI_ACME_URL: "https://${TINYPKI_ADMIN_HOSTNAME:-admin.tinypki.localhost}:${TINYPKI_ADMIN_PORT:-14443}/acme"
@@ -200,6 +203,7 @@ services:
       - admin-files:/run/tinypki/admin
       - portal-files:/run/tinypki/portal
       - gateway-files:/run/tinypki/gateway
+      - acme-files:/run/tinypki/acme
     healthcheck:
       <<: *healthcheck
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/public/healthz')"]
@@ -253,6 +257,28 @@ services:
         condition: service_healthy
       frontend:
         condition: service_healthy
+      acme:
+        condition: service_healthy
+
+  # all that caddy-admin can connect to of Step CA: checks requests and passes on the ones that belong to ACME (dmz/acme.go). The
+  # same program as the dmz, but another service: that one faces the Internet, and has no connection to Step CA
+  acme:
+    image: ghcr.io/icedevml/tinypki-dmz:${TINYPKI_VERSION:-latest}
+    restart: unless-stopped
+    command: ["acme"]
+    networks: [panel, acme]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      DMZ_ACME_URL: https://ca:9000
+      # written by the webapp; only Step CA's certificates are there
+      DMZ_ACME_ROOT_FILE: /run/tinypki/acme/root.pem
+    volumes:
+      - acme-files:/run/tinypki/acme:ro
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/dmz", "healthcheck"]
 
   # all that the Internet-facing reverse proxies can connect to: serves the portal, and passes on checked requests to the
   # few endpoints of the webapp that the extranet needs (dmz/). It has no connection to Step CA and the database
@@ -532,20 +558,17 @@ configs:
       		}
       	}
       	# ACME for servers, the only part of Step CA's API that can be reached from outside, once an administrator creates a
-      	# provisioner for it. Servers have no certificate yet. Step CA decodes names once more than Caddy, hence no "%"
+      	# provisioner for it. Servers have no certificate yet. What exactly belongs to ACME is checked by the acme service
       	handle /acme/* {
       		@published path_regexp ^/acme/[^/%]+/.
       		handle @published {
       			request_body {
       				max_size 256KB
       			}
-      			reverse_proxy https://ca:9000 {
+      			reverse_proxy acme:8080 {
       				# Step CA builds the addresses it gives to clients from it, and compares them with the signed ones
       				header_up Host {hostport}
       				header_up -X-TinyPKI-Proxy
-      				transport http {
-      					tls_trust_pool file /run/tinypki/admin/root.pem
-      				}
       			}
       		}
       		respond 404
@@ -910,11 +933,14 @@ networks:
   # the dmz and the webapp
   dmz:
     internal: true
-  # caddy-admin, with what the panel consists of: the frontend and the webapp
+  # caddy-admin, with what it publishes: the frontend, the webapp and the acme service
   panel:
     internal: true
-  # caddy-admin with its published port, and Step CA, whose ACME server it publishes
+  # caddy-admin with its published port
   intranet:
+  # the acme service and Step CA
+  acme:
+    internal: true
   # PostgreSQL, and the only ones that use it: Step CA, the webapp, bootstrap and backup
   database:
     internal: true
@@ -926,6 +952,7 @@ volumes:
   admin-files:
   portal-files:
   gateway-files:
+  acme-files:
   caddy-portal:
   gateway:
   wildcard:

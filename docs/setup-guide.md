@@ -93,18 +93,20 @@ Each service of the bundle is only in the Docker networks that it needs:
 | Network | Services | Way out |
 |---|---|---|
 | `database` | `db`, and what uses it: `ca`, `webapp`, `bootstrap`, `backup` | no |
-| `panel` | `caddy-admin`, `frontend`, `webapp` | no |
-| `intranet` | `caddy-admin` with its published port, and `ca`, whose [ACME server](#acme-for-servers) it publishes | yes |
+| `panel` | `caddy-admin`, and what it publishes: `frontend`, `webapp`, `acme` | no |
+| `acme` | `acme`, `ca` | no |
+| `intranet` | `caddy-admin` with its published port | yes |
 | `dmz` | `dmz`, `webapp` | no |
 | `extranet` | `caddy-portal`, `gateway`, `dmz` | no |
 | `edge` | `caddy-portal`, `gateway`, `caddy-http` with their published ports | yes |
 | `default` | `webapp`, `ca`; for identity providers, SMTP and Twilio, and for checks of ACME and webhooks | yes |
 
-So `caddy-admin` can't connect to the database, but it can to all of Step CA's API, not only to ACME. In the attach mode there is
-no `database` network, and `webapp` connects to your Step CA and database through `default`.
+So `caddy-admin` can't connect to the database, and to Step CA only through [`acme`](#acme-for-servers), which lets nothing but
+ACME through. The attach mode has neither the `database` network nor `acme`, and `webapp` connects to your Step CA and database
+through `default`.
 
 All of them run without Linux capabilities, except for the few that the compose file names for a service, and can't gain any.
-`webapp`, `ca`, `frontend`, `dmz`, `bootstrap` and `secrets` also have a read-only file system, apart from their volumes and
+`webapp`, `ca`, `frontend`, `dmz`, `acme`, `bootstrap` and `secrets` also have a read-only file system, apart from their volumes and
 `/tmp`; Compose can't do that for services that get their configuration from the compose file. If you add a service or a
 `compose.override.yml`, connect it to the networks it needs: the database isn't in `default` any more.
 
@@ -697,9 +699,12 @@ Servers can obtain and renew certificates by themselves, with any ACME client (c
 Certificates are valid for 24 hours unless you change it, so the client has to renew them automatically.
 
 ACME is available at the panel's address, so servers have to be able to reach that one (see
-[Panel and extranet](#panel-and-extranet)); on the extranet it isn't. Nobody needs a client certificate for it. Caddy passes on
-only `/acme/<provisioner>/...`, and the rest of Step CA's API stays unreachable from outside. Nothing is open until you create
-a provisioner.
+[Panel and extranet](#panel-and-extranet)); on the extranet it isn't. Nobody needs a client certificate for it. Nothing is open until
+you create a provisioner.
+
+Between Caddy and Step CA there is a small service, `acme`, the same program as [the DMZ](#the-dmz). It knows the resources of
+an ACME server and refuses everything else, so the rest of Step CA's API stays unreachable from outside. It checks the form of
+requests and answers, but not signatures and names: those are up to Step CA.
 
 * Step CA has to reach the server to check that it controls the name: on port 80 for `http-01`, or 443 for `tls-alpn-01`. It
   resolves names with the DNS of the host that runs Docker; that host's `/etc/hosts` doesn't count. With `dns-01` it only

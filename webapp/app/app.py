@@ -9,7 +9,7 @@ from starlette.responses import JSONResponse
 from .middleware import StructLogMiddleware, app_logger
 from .custom_logger import setup_logging
 from .config import LOG_JSON_FORMAT, LOG_LEVEL
-from .config import UNSAFE_OVERRIDE_CLIENT_CN, TINYPKI_ADMIN_DIR, TINYPKI_GATEWAY_DIR, TINYPKI_PORTAL_DIR
+from .config import UNSAFE_OVERRIDE_CLIENT_CN, TINYPKI_ACME_DIR, TINYPKI_ADMIN_DIR, TINYPKI_GATEWAY_DIR, TINYPKI_PORTAL_DIR
 from .dbmodels.tinypki import AdminRole
 from .indexer import indexer
 from .internal.access import GATEWAY_PATH, ME_PATH, check_proxy, check_role, is_public_path
@@ -30,7 +30,7 @@ setup_logging(json_logs=LOG_JSON_FORMAT, log_level=LOG_LEVEL)
 
 @asynccontextmanager
 async def app_lifespan(_app: FastAPI):
-    if directories := [d for d in (TINYPKI_ADMIN_DIR, TINYPKI_PORTAL_DIR, TINYPKI_GATEWAY_DIR) if d]:
+    if directories := [d for d in (TINYPKI_ADMIN_DIR, TINYPKI_PORTAL_DIR, TINYPKI_GATEWAY_DIR, TINYPKI_ACME_DIR) if d]:
         for attempt in range(10):
             try:
                 for directory in directories:

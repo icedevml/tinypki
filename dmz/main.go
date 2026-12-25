@@ -7,6 +7,8 @@
 //
 //	browser -> caddy-portal --(portal's token)---> dmz --(extranet's token)--> webapp
 //	browser -> gateway -------(gateway's token)--> dmz --(extranet's token)--> webapp   may this certificate use this service?
+//
+// `dmz acme` runs another service of the intranet, which passes on nothing but ACME to Step CA: see acme.go.
 package main
 
 import (
@@ -59,6 +61,8 @@ func healthcheck() {
 }
 
 func main() {
+	isACME := false
+
 	if len(os.Args) == 2 {
 		switch os.Args[1] {
 		case "healthcheck":
@@ -68,21 +72,32 @@ func main() {
 			// compared with the webapp's own description by the end-to-end tests
 			_ = json.NewEncoder(os.Stdout).Encode(describeEndpoints())
 			return
+		case "acme":
+			// another service with the same program, see acme.go
+			isACME = true
+		default:
+			fail("usage: dmz [acme | healthcheck | endpoints]")
 		}
-		fail("usage: dmz [healthcheck | endpoints]")
 	}
 
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 
-	handler, err := newServer(config{
-		webappURL:    strings.TrimSuffix(env("DMZ_WEBAPP_URL"), "/"),
-		adminURL:     strings.TrimSuffix(os.Getenv("DMZ_ADMIN_URL"), "/"),
-		webappToken:  tokenFrom("DMZ_WEBAPP_TOKEN_FILE"),
-		portalToken:  tokenFrom("DMZ_PORTAL_TOKEN_FILE"),
-		gatewayToken: tokenFrom("DMZ_GATEWAY_TOKEN_FILE"),
-	})
-	if err != nil {
-		fail("%v", err)
+	var handler http.Handler
+
+	if isACME {
+		handler = newACMEServer(strings.TrimSuffix(env("DMZ_ACME_URL"), "/"), env("DMZ_ACME_ROOT_FILE"))
+	} else {
+		extranet, err := newServer(config{
+			webappURL:    strings.TrimSuffix(env("DMZ_WEBAPP_URL"), "/"),
+			adminURL:     strings.TrimSuffix(os.Getenv("DMZ_ADMIN_URL"), "/"),
+			webappToken:  tokenFrom("DMZ_WEBAPP_TOKEN_FILE"),
+			portalToken:  tokenFrom("DMZ_PORTAL_TOKEN_FILE"),
+			gatewayToken: tokenFrom("DMZ_GATEWAY_TOKEN_FILE"),
+		})
+		if err != nil {
+			fail("%v", err)
+		}
+		handler = extranet
 	}
 
 	server := &http.Server{

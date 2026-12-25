@@ -55,7 +55,7 @@ _HOSTNAME = re.compile(rf"{_LABEL}(\.{_LABEL})+")
 _UPSTREAM_HOST = re.compile(r"[a-z0-9]([a-z0-9_.-]{0,251}[a-z0-9])?")
 # services of the bundle itself. The reverse proxy is trusted by some of them
 _OWN_HOSTS = {"webapp", "frontend", "ca", "db", "caddy-admin", "caddy-portal", "caddy-http", "wildcard", "dmz",
-              "gateway", "secrets", "bootstrap"}
+              "gateway", "secrets", "bootstrap", "acme"}
 
 
 # --- validation ---

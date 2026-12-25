@@ -196,6 +196,8 @@ TINYPKI_ADMIN_DIR = get_env_var("TINYPKI_ADMIN_DIR")
 TINYPKI_PORTAL_DIR = get_env_var("TINYPKI_PORTAL_DIR")
 # the services'; it has no certificate of its own, but the configuration of published services (internal/gateway_config.py)
 TINYPKI_GATEWAY_DIR = get_env_var("TINYPKI_GATEWAY_DIR")
+# not a reverse proxy: the service between the panel's one and Step CA's ACME server (dmz/acme.go), only for Step CA's root
+TINYPKI_ACME_DIR = get_env_var("TINYPKI_ACME_DIR")
 # the port that services are published on, which is a part of their addresses
 TINYPKI_SERVICES_PORT = int(get_env_var("TINYPKI_SERVICES_PORT", "443"))
 

@@ -430,7 +430,7 @@ def test_bundle(args, workdir: str) -> None:
             proxies = ("caddy-portal", "gateway", "caddy-http")
             networks = json.loads(run(["docker", "inspect", dc("ps", "-q", "webapp").stdout.strip()]).stdout)[0]["NetworkSettings"]["Networks"]
             # the webapp also by its addresses
-            targets = [("dmz", 8080), ("webapp", 8080), ("frontend", 8080), ("ca", 9000), ("db", 5432), ("caddy-admin", 443),
+            targets = [("dmz", 8080), ("webapp", 8080), ("frontend", 8080), ("ca", 9000), ("db", 5432), ("caddy-admin", 443), ("acme", 8080),
                        *((n["IPAddress"], 8080) for n in networks.values())]
             attempts = [(proxy, *target) for proxy in proxies for target in targets]
             # at the same time: each one that fails takes seconds
@@ -440,16 +440,16 @@ def test_bundle(args, workdir: str) -> None:
 
             # nor does the intranet's side reach more than it needs
             attempts = [(name, *target) for name in ("caddy-admin", "frontend")
-                        for target in (("webapp", 8080), ("frontend", 8080), ("ca", 9000), ("db", 5432), ("dmz", 8080))]
+                        for target in (("webapp", 8080), ("frontend", 8080), ("acme", 8080), ("ca", 9000), ("db", 5432), ("dmz", 8080))]
             with ThreadPoolExecutor(len(attempts)) as pool:
                 reached = [a for a, ok in zip(attempts, pool.map(lambda a: reaches(*a), attempts)) if ok]
-            check(reached == [("caddy-admin", "webapp", 8080), ("caddy-admin", "frontend", 8080), ("caddy-admin", "ca", 9000),
-                              ("frontend", "webapp", 8080), ("frontend", "frontend", 8080)], f"connections of the panel: {reached}")
+            check(reached == [("caddy-admin", "webapp", 8080), ("caddy-admin", "frontend", 8080), ("caddy-admin", "acme", 8080),
+                              ("frontend", "webapp", 8080), ("frontend", "frontend", 8080), ("frontend", "acme", 8080)], f"connections of the panel: {reached}")
 
             for container in json.loads(run(["docker", "inspect", *dc("ps", "-a", "-q").stdout.split()]).stdout):
                 name, host = container["Config"]["Labels"]["com.docker.compose.service"], container["HostConfig"]
                 check(host["CapDrop"] == ["ALL"] and "no-new-privileges:true" in host["SecurityOpt"], f"privileges of {name}: {host}")
-                check(host["ReadonlyRootfs"] == (name in ("secrets", "ca", "bootstrap", "webapp", "frontend", "dmz")), f"{name}: read-only")
+                check(host["ReadonlyRootfs"] == (name in ("secrets", "ca", "bootstrap", "webapp", "frontend", "dmz", "acme")), f"{name}: read-only")
 
             for proxy, other in zip(proxies, ("gateway", "portal")):
                 files = dc("exec", "-T", proxy, "find", "/run/tinypki", "/run/secrets").stdout
@@ -1571,6 +1571,8 @@ services:
             check(created["acme_directory"] == f"{base}/directory", f"address in the panel: {created['acme_directory']}")
             directory = https.json("GET", "/acme/servers/directory")
             check(directory["newOrder"] == f"{base}/new-order", f"addresses for clients, with the port: {directory}")
+            status, content, _ = https.panel.request("GET", "/acme/servers/new-order")
+            check(status == 405 and b"acme:error:malformed" in content, f"the acme service checks requests: {status} {content[:200]!r}")
             # the rest of Step CA's API, however it's written; what isn't ACME needs a certificate
             for path in ("/acme/servers/../../admin/provisioners", "/acme/servers%2F..%2F..%2Fadmin/provisioners",
                          "/2.0/acme/servers/directory", "/acme/../admin/provisioners", "/acme/%2e%2e/admin/provisioners",
