@@ -1,3 +1,4 @@
+import asyncio
 import datetime
 import json
 import time
@@ -152,7 +153,8 @@ async def do_redeem_code(
         await check_invitation_names(session, invitation.subject_common_name, invitation.subject_alt_names,
                                      invitation.grants_role)
         csr = CSR(cn=invitation.subject_common_name, sans=invitation.subject_alt_names)
-        csr.generate(KeySpec.from_string(invitation.blueprint.key_algorithm))
+        # in a thread: an RSA key takes up to a second, during which nobody else would get an answer
+        await asyncio.to_thread(csr.generate, KeySpec.from_string(invitation.blueprint.key_algorithm))
 
         sign_res = await sign_cert(
             provisioner=provisioner,
