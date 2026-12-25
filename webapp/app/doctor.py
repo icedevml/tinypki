@@ -45,7 +45,7 @@ async def _guard(report: Report, name: str, fn: Callable, hint: str = ""):
 
 
 async def run_doctor(*, deep: bool = False) -> Report:
-    from .config import (STEPCA_URL, STEPCA_FINGERPRINT, TINYPKI_CRL_URL, TINYPKI_PUBLIC_URL,
+    from .config import (STEPCA_URL, STEPCA_FINGERPRINT, TINYPKI_ADMIN_URL, TINYPKI_CRL_URL, TINYPKI_PUBLIC_URL,
                          TINYPKI_MANAGED_PROVISIONER, TINYPKI_DATABASE_URL, STEPCA_DATABASE_URL, SMTP_HOST, SMTP_PORT, TWILIO_FROM,
                          REQUIRE_CODE)
     from .dependencies import engine, stepca_engine
@@ -333,6 +333,11 @@ async def run_doctor(*, deep: bool = False) -> Report:
 
     if not TINYPKI_PUBLIC_URL:
         r.add("Public URL", WARN, "TINYPKI_PUBLIC_URL is not set", "Invitation links printed by the CLI are relative.")
+    elif TINYPKI_ADMIN_URL == TINYPKI_PUBLIC_URL:
+        r.add("Panel", WARN, "the panel has the same address as the extranet (TINYPKI_ADMIN_URL)",
+              "Give it an address of its own that can't be reached from the Internet: docs/setup-guide.md#panel-and-extranet")
+    else:
+        r.add("Panel", OK, f"at {TINYPKI_ADMIN_URL}, apart from the extranet at {TINYPKI_PUBLIC_URL}")
 
     return r
 

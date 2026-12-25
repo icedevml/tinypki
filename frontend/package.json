@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "dev:portal": "vite --mode portal",
+    "build": "tsc --noEmit && vite build && NODE_ENV=production vite build --mode portal",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

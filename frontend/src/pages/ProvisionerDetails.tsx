@@ -73,21 +73,14 @@ function DeleteButton({provisioner}: { provisioner: StepProvisionerDetails }) {
                     This can't be undone. Certificates issued through it stay valid until they expire, but can't be
                     renewed{provisioner.type === "ACME" && ", and ACME clients that use it stop working"}.
                 </Typography.Paragraph>
-                {provisioner.used_by_proxy && <ProxyWarning/>}
             </ConfirmModal>
         </>
     );
 }
 
-const ProxyWarning = () => (
-    <Alert type="warning" showIcon style={{marginBottom: 16}} title="This panel's own certificate comes from this provisioner"
-           description="If the bundled Caddy can't renew it, the panel stops being available when the certificate expires. Caddy uses the http-01 or tls-alpn-01 challenge at /acme/acme/directory."/>
-);
-
 function Details({provisioner}: { provisioner: StepProvisionerDetails }) {
     return (
         <>
-            {provisioner.used_by_proxy && <ProxyWarning/>}
             {provisioner.is_own && (
                 <Alert type="info" showIcon title="TinyPKI manages Step CA through this provisioner"
                        description="Settings with which TinyPKI couldn't do that any more are reverted automatically. Its key and name can't be changed, and it can't have webhooks. When TinyPKI's bootstrap runs again, it restores the certificate template and validity it needs."/>

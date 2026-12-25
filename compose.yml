@@ -15,6 +15,8 @@ x-tinypki-image: &tinypki-image ghcr.io/icedevml/tinypki:${TINYPKI_VERSION:-late
 x-tinypki-env: &tinypki-env
   TINYPKI_SECRET_FILE: /run/secrets/webapp/tinypki_secret
   TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME:-tinypki.localhost}:${TINYPKI_HTTPS_PORT:-443}"
+  # the panel, which is apart from the extranet; see "Panel and extranet" in docs/setup-guide.md
+  TINYPKI_ADMIN_URL: "https://${TINYPKI_ADMIN_HOSTNAME:-admin.tinypki.localhost}:${TINYPKI_ADMIN_PORT:-8443}"
   TINYPKI_CRL_URL: "http://${TINYPKI_HOSTNAME:-tinypki.localhost}:${TINYPKI_HTTP_PORT:-80}/public/api/crl"
   TINYPKI_DATABASE_URL: postgresql://tinypki@db:5432/tinypki
   TINYPKI_DATABASE_URL_PASSWORD_FILE: /run/secrets/webapp/db_password
@@ -57,10 +59,12 @@ services:
     image: *tinypki-image
     # as root: the secrets are given to the users the services run as
     user: "0"
-    command: ["python3", "-m", "app.cli", "gen-secrets", "/secrets", "--writable-dir", "/run/tinypki/ca"]
+    command: ["python3", "-m", "app.cli", "gen-secrets", "/secrets", "--writable-dir", "/run/tinypki/admin",
+              "--writable-dir", "/run/tinypki/gateway"]
     volumes:
       - secrets:/secrets
-      - cabundle:/run/tinypki/ca
+      - admin-files:/run/tinypki/admin
+      - gateway-files:/run/tinypki/gateway
 
   db:
     image: postgres:19.0-alpine
@@ -136,16 +140,19 @@ services:
   webapp:
     image: *tinypki-image
     restart: unless-stopped
+    networks: [default, extranet]
     environment:
       <<: [*tinypki-env, *webapp-options]
-      # with a public CA, Caddy obtains the certificates for services behind it too; otherwise TinyPKI issues them
+      # with a public CA, the gateway obtains its certificates itself; otherwise TinyPKI issues them
       TINYPKI_PUBLIC_ACME: "${TINYPKI_PUBLIC_ACME:-}"
-      TINYPKI_CA_BUNDLE_DIR: /run/tinypki/ca
-      # where Caddy publishes Step CA's ACME provisioners; the panel shows their addresses
-      TINYPKI_ACME_URL: "https://${TINYPKI_HOSTNAME:-tinypki.localhost}:${TINYPKI_HTTPS_PORT:-443}/acme"
+      TINYPKI_ADMIN_DIR: /run/tinypki/admin
+      TINYPKI_GATEWAY_DIR: /run/tinypki/gateway
+      # where caddy-admin publishes Step CA's ACME provisioners; the panel shows their addresses
+      TINYPKI_ACME_URL: "https://${TINYPKI_ADMIN_HOSTNAME:-admin.tinypki.localhost}:${TINYPKI_ADMIN_PORT:-8443}/acme"
     volumes:
       - *webapp-secrets
-      - cabundle:/run/tinypki/ca
+      - admin-files:/run/tinypki/admin
+      - gateway-files:/run/tinypki/gateway
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/public/healthz')"]
       interval: 5s
@@ -155,47 +162,79 @@ services:
       bootstrap:
         condition: service_completed_successfully
 
-  # static files of the web panel; it only talks to the webapp's API, from the browser
+  # static files of the panel (port 8080) and the portal (8081); they talk to the webapp's API from the browser
   frontend:
     image: ghcr.io/icedevml/tinypki-frontend:${TINYPKI_VERSION:-latest}
     restart: unless-stopped
+    networks: [default, extranet]
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 5s
       timeout: 5s
       retries: 30
 
-  caddy:
+  # intranet: the panel and the API for administrators and operators, and ACME for servers. Reachable from this machine
+  # only, unless TINYPKI_ADMIN_BIND is set, e.g. to the machine's address in a VPN. Its configuration is all in this file
+  caddy-admin:
     image: caddy:2.11.9-alpine
     restart: unless-stopped
-    # the name Step CA's ACME provisioner connects to for the HTTP challenge
-    hostname: ${TINYPKI_HOSTNAME:-tinypki.localhost}
     entrypoint: ["sh", "/usr/local/bin/tinypki-caddy-start"]
     environment:
-      TINYPKI_HOSTNAME: ${TINYPKI_HOSTNAME:-tinypki.localhost}
-      STEPCA_ACME_DIRECTORY: https://ca:9000/acme/acme/directory
-      # a public CA for Caddy's own certificate: "letsencrypt", or the URL of another ACME directory. Unset: this Step CA
-      TINYPKI_PUBLIC_ACME: "${TINYPKI_PUBLIC_ACME:-}"
-      TINYPKI_PUBLIC_ACME_EMAIL: "${TINYPKI_PUBLIC_ACME_EMAIL:-}"
+      TINYPKI_ADMIN_HOSTNAME: "${TINYPKI_ADMIN_HOSTNAME:-admin.tinypki.localhost}"
       TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME:-tinypki.localhost}:${TINYPKI_HTTPS_PORT:-443}"
     configs:
-      - source: caddyfile
+      - source: caddy-admin-caddyfile
         target: /etc/caddy/Caddyfile
-      - source: caddy-start
+      - source: caddy-admin-start
         target: /usr/local/bin/tinypki-caddy-start
+    ports:
+      - "${TINYPKI_ADMIN_BIND:-127.0.0.1}:${TINYPKI_ADMIN_PORT:-8443}:443"
+    volumes:
+      - admin-files:/run/tinypki/admin:ro
+      - type: volume
+        source: secrets
+        target: /run/secrets/proxy
+        read_only: true
+        volume:
+          subpath: caddy-admin
+    depends_on:
+      webapp:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+
+  # extranet, for the Internet: the portal, where people get certificates, the CRL, and the services published in the
+  # panel. Its token gives no access to the panel's API, and its network has neither Step CA nor a database
+  gateway:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    entrypoint: ["sh", "/usr/local/bin/tinypki-gateway-start"]
+    environment:
+      TINYPKI_HOSTNAME: ${TINYPKI_HOSTNAME:-tinypki.localhost}
+      TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME:-tinypki.localhost}:${TINYPKI_HTTPS_PORT:-443}"
+      # a public CA for the certificates of the portal and the services: "letsencrypt", or the URL of another ACME
+      # directory. Unset: TinyPKI issues them
+      TINYPKI_PUBLIC_ACME: "${TINYPKI_PUBLIC_ACME:-}"
+      TINYPKI_PUBLIC_ACME_EMAIL: "${TINYPKI_PUBLIC_ACME_EMAIL:-}"
+    configs:
+      - source: gateway-caddyfile
+        target: /etc/caddy/Caddyfile
+      - source: gateway-start
+        target: /usr/local/bin/tinypki-gateway-start
     ports:
       - "${TINYPKI_HTTP_PORT:-80}:80"
       - "${TINYPKI_HTTPS_PORT:-443}:443"
       - "${TINYPKI_HTTPS_PORT:-443}:443/udp"
+    networks: [extranet]
     volumes:
-      - caddy:/data
-      - cabundle:/run/tinypki/ca:ro
+      - gateway:/data
+      - gateway-files:/run/tinypki/gateway:ro
       - type: volume
         source: secrets
-        target: /run/secrets/caddy
+        target: /run/secrets/proxy
         read_only: true
         volume:
-          subpath: caddy
+          subpath: gateway
     depends_on:
       webapp:
         condition: service_healthy
@@ -261,20 +300,119 @@ configs:
       GRANT SELECT ON x509_certs, x509_certs_data, revoked_x509_certs TO tinypki;
       RESET ROLE;
 
-  caddy-start:
-    # Caddy obtains its certificate with ACME, from Step CA or a public CA (TINYPKI_PUBLIC_ACME), except for
-    # *.localhost: no CA can validate these names, so TinyPKI issues the certificate itself (server.pem holds the
-    # chain and the key). Caddy reloads its configuration when this certificate or the services published in the panel
-    # (gateway.caddy, with their certificates in service-*.pem) change. Services that Caddy can't start with are left out,
-    # so that the panel is always available
+  caddy-admin-start:
+    # TinyPKI issues the certificate (server.pem holds the chain and the key); Caddy reloads it when it's renewed
     content: |
       set -eu
-      export PROXY_AUTH_TOKEN="$$(cat /run/secrets/caddy/proxy_auth_token)"
+      export PROXY_AUTH_TOKEN="$$(cat /run/secrets/proxy/proxy_auth_token)"
+      config="--config /etc/caddy/Caddyfile --adapter caddyfile"
+      until [ -s /run/tinypki/admin/server.pem ]; do
+        echo "Waiting for TinyPKI to issue the certificate (after bootstrap)"
+        sleep 2
+      done
+      state() { cat /run/tinypki/admin/*.pem | sha256sum; }
+      loaded="$$(state)"
+      (
+        while sleep 3; do
+          current="$$(state)"
+          [ "$$current" != "$$loaded" ] || continue
+          if caddy reload --force $$config; then
+            loaded="$$current"
+          else
+            echo "Caddy can't use the new configuration and keeps the previous one"
+            sleep 30
+          fi
+        done
+      ) &
+      exec caddy run $$config
+
+  caddy-admin-caddyfile:
+    content: |
+      {
+      	admin unix//run/caddy-admin.sock
+      	auto_https off
+      	servers {
+      		protocols h1 h2
+      	}
+      }
+
+      https://{$$TINYPKI_ADMIN_HOSTNAME} {
+      	tls /run/tinypki/admin/server.pem /run/tinypki/admin/server.pem {
+      		client_auth {
+      			mode verify_if_given
+      			trust_pool file {
+      				pem_file /run/tinypki/admin/roots.pem /run/tinypki/admin/intermediates.pem
+      			}
+      		}
+      	}
+      	# browsers never use plain HTTP for this host again, and don't offer to ignore certificate errors
+      	header Strict-Transport-Security "max-age=31536000"
+      	# ACME for servers, the only part of Step CA's API that can be reached from outside, once an administrator creates a
+      	# provisioner for it. Servers have no certificate yet. Step CA decodes names once more than Caddy, hence no "%"
+      	handle /acme/* {
+      		@published path_regexp ^/acme/[^/%]+/.
+      		handle @published {
+      			request_body {
+      				max_size 256KB
+      			}
+      			reverse_proxy https://ca:9000 {
+      				# Step CA builds the addresses it gives to clients from it, and compares them with the signed ones
+      				header_up Host {hostport}
+      				header_up -X-TinyPKI-Proxy
+      				transport http {
+      					tls_trust_pool file /run/tinypki/admin/root.pem
+      				}
+      			}
+      		}
+      		respond 404
+      	}
+      	# nothing else can be reached without a certificate; whose certificates get in is up to the webapp
+      	# (a certificate begins with these letters; its fingerprint wouldn't do, as Caddy also has one for no certificate)
+      	@certificate vars_regexp {tls_client_certificate_der_base64} ^MI
+      	handle @certificate {
+      		@backend path /api/* /public/docs /public/docs/* /public/healthz /openapi.json
+      		handle @backend {
+      			reverse_proxy webapp:8080 {
+      				# the panel's token and the verified client certificate, in one header (webapp: internal/proxy.py)
+      				header_up X-TinyPKI-Proxy "{$$PROXY_AUTH_TOKEN} {tls_client_certificate_der_base64}"
+      			}
+      		}
+      		handle {
+      			reverse_proxy frontend:8080 {
+      				header_up -X-TinyPKI-Proxy
+      			}
+      		}
+      	}
+      	handle {
+      		header Content-Type "text/html; charset=utf-8"
+      		header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+      		header Cache-Control no-store
+      		respond <<HTML
+      			<!DOCTYPE html>
+      			<html lang="en">
+      			<title>TinyPKI</title>
+      			<h1>A certificate is required</h1>
+      			<p>TinyPKI's panel is only for administrators and operators with a certificate.
+      			<a href="{$$TINYPKI_PUBLIC_URL}/access">Redeem an invitation</a></p>
+      			<p>Have you just installed one? Close all windows of the browser and open this page again.</p>
+      			</html>
+      			HTML 401
+      	}
+      }
+
+  gateway-start:
+    # Unless there's a public CA (TINYPKI_PUBLIC_ACME), TinyPKI issues the certificate, as for caddy-admin. Caddy reloads
+    # its configuration when this certificate or the services published in the panel (gateway.caddy, with their
+    # certificates in service-*.pem) change. If it can't start with the services, it starts without them, so that people
+    # can always get certificates
+    content: |
+      set -eu
+      export PROXY_AUTH_TOKEN="$$(cat /run/secrets/proxy/proxy_auth_token)"
       config="--config /etc/caddy/Caddyfile --adapter caddyfile"
       nl="
       "
       case "$$TINYPKI_PUBLIC_ACME" in
-        "") acme="acme_ca $$STEPCA_ACME_DIRECTORY$${nl}acme_ca_root /run/tinypki/ca/root.pem" ;;
+        "") acme="" ;;
         letsencrypt) acme="acme_ca https://acme-v02.api.letsencrypt.org/directory" ;;
         https://*) acme="acme_ca $$TINYPKI_PUBLIC_ACME" ;;
         *) echo "TINYPKI_PUBLIC_ACME must be letsencrypt or the https:// URL of an ACME directory"; exit 1 ;;
@@ -289,13 +427,15 @@ configs:
             echo "No public CA issues certificates for $$TINYPKI_HOSTNAME. Unset TINYPKI_PUBLIC_ACME or change TINYPKI_HOSTNAME."
             exit 1
           fi
-          pem=/run/tinypki/ca/server.pem
-          export CADDY_TLS_FILES="$$pem $$pem"
-          until [ -s "$$pem" ]; do echo "Waiting for TinyPKI to issue the certificate (after bootstrap)"; sleep 2; done
           ;;
       esac
-      state() { cat /run/tinypki/ca/server.pem /run/tinypki/ca/gateway.caddy /run/tinypki/ca/service-*.pem 2>/dev/null | sha256sum; }
-      export CADDY_SERVICES="/run/tinypki/ca/gateway*.caddy"
+      if [ -z "$$TINYPKI_PUBLIC_ACME" ]; then
+        pem=/run/tinypki/gateway/server.pem
+        export CADDY_TLS_FILES="$$pem $$pem"
+        until [ -s "$$pem" ]; do echo "Waiting for TinyPKI to issue the certificate (after bootstrap)"; sleep 2; done
+      fi
+      state() { cat /run/tinypki/gateway/*.pem /run/tinypki/gateway/gateway.caddy 2>/dev/null | sha256sum; }
+      export CADDY_SERVICES="/run/tinypki/gateway/gateway*.caddy"
       loaded="$$(state)"
       (
         while sleep 3; do
@@ -304,7 +444,7 @@ configs:
           if caddy reload --force $$config; then
             loaded="$$current"
           else
-            echo "Caddy can't use the new configuration of services and keeps the previous one"
+            echo "Caddy can't use the new configuration and keeps the previous one"
             sleep 30
           fi
         done
@@ -312,11 +452,11 @@ configs:
       if ! caddy validate $$config >/dev/null 2>&1; then
         echo "Caddy can't start with the services published in the panel; starting without them:"
         caddy validate $$config 2>&1 | tail -n 1
-        export CADDY_SERVICES="/run/tinypki/ca/no-services*.caddy"
+        export CADDY_SERVICES="/run/tinypki/gateway/no-services*.caddy"
       fi
       exec caddy run $$config
 
-  caddyfile:
+  gateway-caddyfile:
     content: |
       {
       	{$$CADDY_ACME_OPTIONS}
@@ -341,44 +481,19 @@ configs:
       	}
       }
 
+      # the portal; people without a certificate can use it too
       {$$TINYPKI_HOSTNAME} {
-      	# browsers never use plain HTTP for this host again, and don't offer to ignore certificate errors
       	header Strict-Transport-Security "max-age=31536000"
-      	@backend path /api/* /public/api/* /public/docs /public/docs/* /public/healthz /openapi.json
+      	# /api/me: whose certificate it is, and which services it's for
+      	@backend path /public/api/* /public/healthz /api/me
       	handle @backend {
       		reverse_proxy webapp:8080 {
-      			# the proxy's token and the verified client certificate, in one header (webapp: internal/proxy.py)
+      			# the extranet's token, which the webapp refuses for anything but these paths, and the verified certificate
       			header_up X-TinyPKI-Proxy "{$$PROXY_AUTH_TOKEN} {tls_client_certificate_der_base64}"
-      			# headers of earlier versions; TinyPKI doesn't read them any more
-      			header_up -X-Proxy-Auth
-      			header_up -X-Client-Cert
       		}
-      	}
-      	# ACME for servers: the only part of Step CA's API that can be reached from outside. Its provisioner "acme" always
-      	# exists, for Caddy's own certificate, and stays internal: ACME is open to others once an administrator creates a
-      	# provisioner for it. Step CA decodes names once more than Caddy, hence no "%" in them
-      	handle /acme/* {
-      		@published {
-      			path_regexp ^/acme/[^/%]+/.
-      			not path_regexp ^/acme/acme/
-      		}
-      		handle @published {
-      			request_body {
-      				max_size 256KB
-      			}
-      			reverse_proxy https://ca:9000 {
-      				# Step CA builds the addresses it gives to clients from it, and compares them with the signed ones
-      				header_up Host {hostport}
-      				header_up -X-TinyPKI-Proxy
-      				transport http {
-      					tls_trust_pool file /run/tinypki/ca/root.pem
-      				}
-      			}
-      		}
-      		respond 404
       	}
       	handle {
-      		reverse_proxy frontend:8080 {
+      		reverse_proxy frontend:8081 {
       			header_up -X-TinyPKI-Proxy
       		}
       	}
@@ -386,7 +501,7 @@ configs:
       		client_auth {
       			mode verify_if_given
       			trust_pool file {
-      				pem_file /run/tinypki/ca/roots.pem /run/tinypki/ca/intermediates.pem
+      				pem_file /run/tinypki/gateway/roots.pem /run/tinypki/gateway/intermediates.pem
       			}
       		}
       	}
@@ -436,9 +551,13 @@ configs:
       wait
       echo "Done. Start TinyPKI with: docker compose up -d"
 
+networks:
+  extranet:
+
 volumes:
   secrets:
   pgdata:
   step:
-  cabundle:
-  caddy:
+  admin-files:
+  gateway-files:
+  gateway:

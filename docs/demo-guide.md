@@ -35,7 +35,7 @@ First administrator setup link:
 
 ## Configuration
 
-`tinypki.localhost` works only on the machine that runs TinyPKI. Browsers resolve `*.localhost` names to it by
+`tinypki.localhost` and `admin.tinypki.localhost` work only on the machine that runs TinyPKI. Browsers resolve `*.localhost` names to it by
 themselves, so there is no need to edit `/etc/hosts`.
 
 1. Open https://tinypki.localhost/access (accept the certificate warning for now), enter the code from the logs and
@@ -44,6 +44,7 @@ themselves, so there is no need to edit `/etc/hosts`.
    fingerprint with the one printed in the bootstrap box.
 3. Install the root certificate as a trusted CA and the administrator certificate as a client certificate
    in your browser/system.
-4. Visit https://tinypki.localhost/ for the TinyPKI web dashboard.
+4. Visit https://admin.tinypki.localhost:8443/ for the panel. It has an address of its own, apart from the one where people
+   get certificates: see [Panel and extranet](setup-guide.md#panel-and-extranet).
 5. To issue certificates for regular users or devices, create another blueprint first: everyone invited with `admin`
    becomes an administrator of the panel.

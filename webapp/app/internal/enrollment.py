@@ -52,6 +52,11 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+# Marks the answers to an administrator's test. Providers send everybody back to the portal, but the test's cookie belongs to
+# the panel, so the portal passes them on
+TEST_STATE = "test."
+
+
 # --- the cookie ---
 
 def _hash(token: str) -> str:
@@ -248,6 +253,9 @@ async def begin_sign_in(session: Session, enrollment: Enrollment, *, choose_acco
 
     check_kind_enabled(provider.kind)
     state = {name: secrets.token_urlsafe(32) for name in ("state", "nonce", "verifier")}
+
+    if enrollment.kind is EnrollmentKind.TEST:
+        state["state"] = TEST_STATE + state["state"]
 
     try:
         url = await authorization_request(provider, **state, choose_account=choose_account)

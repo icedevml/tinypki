@@ -123,12 +123,18 @@ def derive_token(purpose: str) -> str:
     return secrets_util.derive_token(TINYPKI_SECRET, purpose)
 
 
-# Shared secret the reverse proxy sends in X-TinyPKI-Proxy, followed by the client certificate (internal/proxy.py);
-# derived from the master secret unless set explicitly (print it with `python -m app.cli proxy-token`)
+# Shared secrets the reverse proxies send in X-TinyPKI-Proxy, followed by the client certificate (internal/proxy.py): one
+# for the panel, and one for the extranet, which can't use the panel's API with it. Derived from the master secret unless
+# set explicitly (print them with `python -m app.cli proxy-token`)
 PROXY_AUTH_TOKEN = get_env_var("PROXY_AUTH_TOKEN") or derive_token(secrets_util.PROXY_AUTH_PURPOSE)
+GATEWAY_AUTH_TOKEN = get_env_var("GATEWAY_AUTH_TOKEN") or derive_token(secrets_util.GATEWAY_AUTH_PURPOSE)
 
-if len(PROXY_AUTH_TOKEN) < 16 or any(c.isspace() for c in PROXY_AUTH_TOKEN):
-    raise ConfigError("PROXY_AUTH_TOKEN must be at least 16 characters long and can't contain whitespace.")
+for _name, _token in (("PROXY_AUTH_TOKEN", PROXY_AUTH_TOKEN), ("GATEWAY_AUTH_TOKEN", GATEWAY_AUTH_TOKEN)):
+    if len(_token) < 16 or any(c.isspace() for c in _token):
+        raise ConfigError(f"{_name} must be at least 16 characters long and can't contain whitespace.")
+
+if PROXY_AUTH_TOKEN == GATEWAY_AUTH_TOKEN:
+    raise ConfigError("PROXY_AUTH_TOKEN and GATEWAY_AUTH_TOKEN must be different: the extranet must not get the panel's.")
 
 # --- databases ---
 
@@ -149,13 +155,18 @@ TINYPKI_MANAGED_PROVISIONER = "tinypki"
 
 # --- TinyPKI ---
 
-# Public URL of TinyPKI, e.g. https://pki.example.lan; used in printed invitation links and as the
-# CRL distribution point in certificates issued through TinyPKI's managed provisioner
-TINYPKI_PUBLIC_URL = (get_env_var("TINYPKI_PUBLIC_URL") or "").rstrip("/") or None
-
-if TINYPKI_PUBLIC_URL and TINYPKI_PUBLIC_URL.startswith("https://"):
+def get_env_url(name: str) -> str | None:
+    url = (get_env_var(name) or "").rstrip("/")
     # as browsers write it; identity providers compare redirect URLs literally
-    TINYPKI_PUBLIC_URL = TINYPKI_PUBLIC_URL.removesuffix(":443")
+    return (url.removesuffix(":443") if url.startswith("https://") else url) or None
+
+
+# The extranet: the portal, where people get their certificates, e.g. https://pki.example.com. Used in invitation links, as
+# the address that identity providers send people back to, and as the CRL distribution point in certificates issued through
+# TinyPKI's managed provisioner
+TINYPKI_PUBLIC_URL = get_env_url("TINYPKI_PUBLIC_URL")
+# The panel and the API, which only administrators and operators need to reach
+TINYPKI_ADMIN_URL = get_env_url("TINYPKI_ADMIN_URL") or TINYPKI_PUBLIC_URL
 
 # Where people are sent whose certificate is valid, but doesn't give access to the panel, e.g. an intranet's home page
 TINYPKI_LANDING_URL = get_env_var("TINYPKI_LANDING_URL")
@@ -167,8 +178,8 @@ if TINYPKI_LANDING_URL and not re.match(r"^https?://", TINYPKI_LANDING_URL):
 # Distribution Point in Step CA's CRL (crl.idpURL). Defaults to TINYPKI_PUBLIC_URL + /public/api/crl
 TINYPKI_CRL_URL = get_env_var("TINYPKI_CRL_URL") or (TINYPKI_PUBLIC_URL + "/public/api/crl" if TINYPKI_PUBLIC_URL else None)
 
-# Where ACME clients reach Step CA's provisioners (<this>/<name>/directory), when the reverse proxy publishes them, as the
-# bundled one does for all but its own provisioner "acme". Otherwise clients connect to STEPCA_URL
+# Where ACME clients reach Step CA's provisioners (<this>/<name>/directory), when a reverse proxy publishes them, as the
+# panel's does in the bundle. Otherwise clients connect to STEPCA_URL
 TINYPKI_ACME_URL = (get_env_var("TINYPKI_ACME_URL") or "").rstrip("/") or None
 
 if TINYPKI_ACME_URL:
@@ -177,13 +188,15 @@ if TINYPKI_ACME_URL:
 
     TINYPKI_ACME_URL = re.sub(r"^(https://[^/]+):443(?=/|$)", r"\1", TINYPKI_ACME_URL)
 
-# Directory where TinyPKI writes Step CA's root.pem, roots.pem and intermediates.pem on start (verified against
-# the pinned root), for the reverse proxy's client certificate verification and ACME. When TINYPKI_PUBLIC_URL's
-# hostname is localhost or *.localhost, also server.pem: the proxy's own certificate and key (internal/server_cert.py)
-TINYPKI_CA_BUNDLE_DIR = get_env_var("TINYPKI_CA_BUNDLE_DIR")
+# Directories shared with the two bundled reverse proxies, separate so that neither can read the other's keys. TinyPKI
+# writes there Step CA's root.pem, roots.pem and intermediates.pem on start (verified against the pinned root), for the
+# verification of client certificates, and server.pem: the proxy's own certificate and key (internal/server_cert.py)
+# the panel's
+TINYPKI_ADMIN_DIR = get_env_var("TINYPKI_ADMIN_DIR")
+# the extranet's; also the configuration of published services (internal/gateway_config.py)
+TINYPKI_GATEWAY_DIR = get_env_var("TINYPKI_GATEWAY_DIR")
 
-# Whether the bundled reverse proxy obtains its certificates from a public CA. Otherwise TinyPKI issues the ones for
-# services behind it (internal/gateway_config.py)
+# Whether the extranet's reverse proxy obtains its certificates from a public CA, instead of from TinyPKI
 PUBLIC_ACME = bool(get_env_var("TINYPKI_PUBLIC_ACME"))
 
 # How many certificates per page the API returns

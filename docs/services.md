@@ -1,7 +1,7 @@
 # Services behind the reverse proxy
 
-People often need a certificate to get to something: Grafana, a wiki, an internal application. TinyPKI's own reverse proxy
-(Caddy) can publish such services, also to the Internet, and let in only people whose certificate gives them access. They get
+People often need a certificate to get to something: Grafana, a wiki, an internal application. The extranet's reverse proxy
+(the Caddy called `gateway`, see [Panel and extranet](setup-guide.md#panel-and-extranet)) can publish such services, also to the Internet, and let in only people whose certificate gives them access. They get
 the certificate from an invitation or by signing in, and open `https://grafana.example.com` in the same browser. No VPN is
 needed, and the services don't need to know anything about certificates.
 
@@ -19,8 +19,8 @@ Only services that speak HTTP can be published, WebSocket included. SSH, RDP and
 
 ## Publishing a service
 
-1. Add its hostname to DNS, with the same address as TinyPKI. It has to be a name of its own; a path of the panel's address
-   isn't possible.
+1. Add its hostname to DNS, with the same address as `TINYPKI_HOSTNAME`. It has to be a name of its own; a path of
+   TinyPKI's address isn't possible.
 2. Create a group under "Access groups", for example `staff`, unless you only want to name single people.
 3. Under "Services", choose "Publish service" and enter:
    * **Public hostname**, for example `grafana.example.com`,
@@ -28,25 +28,25 @@ Only services that speak HTTP can be published, WebSocket included. SSH, RDP and
    * the groups and people who can use it.
 
 After a few seconds it's available. If not, "Not published" in the list says why, and otherwise
-`docker compose logs caddy`.
+`docker compose logs gateway`.
 
 > [!IMPORTANT]
 > The service has to be reachable **only** through Caddy. Whoever can connect to its internal address directly needs no
 > certificate, and can claim to be anybody in the headers below. Use a firewall, or a Docker network.
 
-To publish a container of another Compose project, connect `caddy` to its network in a `compose.override.yml` and enter the
+To publish a container of another Compose project, connect `gateway` to its network in a `compose.override.yml` and enter the
 container's name, for example `http://grafana:3000`:
 ```yaml
 services:
-  caddy:
-    networks: [default, monitoring]
+  gateway:
+    networks: [extranet, monitoring]
 networks:
   monitoring:
     external: true
 ```
 A service on the host itself is reached under the host's address, not `localhost`, which would be Caddy's own container.
-TinyPKI refuses that and the names of its own containers, so that the panel can't publish Step CA, the database or
-itself. This guards against mistakes only: an administrator can publish everything that Caddy can connect to.
+TinyPKI refuses that and the names of its own containers and addresses, so that the panel can't publish Step CA, the database or
+itself; `gateway` has no connection to the first two anyway. An administrator can publish everything else that it can connect to.
 
 ### If the service uses HTTPS
 
@@ -57,7 +57,7 @@ Services get the public hostname in the `Host` header. If one only answers under
 
 ### Certificates of the hostnames
 
-They come from the same place as [the panel's own](setup-guide.md#caddys-certificate): with `TINYPKI_PUBLIC_ACME`, from the public CA.
+They come from the same place as [the extranet's own](setup-guide.md#certificates-of-tinypkis-addresses): with `TINYPKI_PUBLIC_ACME`, from the public CA.
 Without it, or for names ending with `.localhost`, TinyPKI issues them for 90 days with your CA and renews them.
 
 ## Access groups
@@ -116,7 +116,7 @@ GF_AUTH_PROXY_HEADERS=Name:Remote-Name Email:Remote-Email
 * **Without a certificate**: a page with a link to `/access`, where they can get one. Browsers remember that no certificate was
   chosen, so they have to be restarted after installing one.
 * **With a certificate that gives no access**: a page that says who they are and which service it is.
-* **At TinyPKI's own address**: people without access to the panel see the list of services they can use.
+* **At `https://TINYPKI_HOSTNAME`**: the list of services they can use.
 
 Administrators see on a certificate's page which services it gives access to, and why. The webapp's log has a line for every refused
 request, and for granted access at most one every 5 seconds per person and service.
@@ -124,8 +124,8 @@ request, and for granted access at most one every 5 seconds per person and servi
 ## Limits
 
 * An open WebSocket isn't checked again until it's closed, which Caddy does after an hour. After revoking a certificate, existing
-  connections can last that long; restart `caddy` to close them at once.
+  connections can last that long; restart `gateway` to close them at once.
 * If Caddy can't start with the configuration of the services, it starts without them, so that you can fix it in the panel.
-* It works with the bundled Caddy only, in the bundle and in the [attach mode](attach.md). With
+* It works with the bundled `gateway` only, in the bundle and in the [attach mode](attach.md). With
   [your own reverse proxy](setup-guide.md#using-tinypki-with-an-external-reverse-proxy) nothing is published.
 * `TINYPKI_DISABLE_GATEWAY=true` turns all of it off: see [Feature switches](feature-switches.md).

@@ -50,12 +50,13 @@ def _print_result(result) -> None:
 
 
 def _print_admin_invitation(inv: dict, title: str) -> None:
+    from .config import TINYPKI_ADMIN_URL
     print()
     print(title)
     print(f"  1. Open {inv['url']}")
     print(f"  2. Enter the code: {inv['code']}")
     print(f"  3. Import the issued certificate (CN={inv['common_name']}) and Step CA's root into your browser,")
-    print("     then open the TinyPKI panel.")
+    print(f"     then open the TinyPKI panel{f' at {TINYPKI_ADMIN_URL}' if TINYPKI_ADMIN_URL else ''}.")
     print(f"  The code expires at {inv['expires_at']} UTC and works once.")
 
 
@@ -147,8 +148,8 @@ def cmd_gen_secrets(args) -> int:
 
 def cmd_proxy_token(args) -> int:
     _setup_logging()
-    from .config import PROXY_AUTH_TOKEN
-    print(PROXY_AUTH_TOKEN)
+    from .config import GATEWAY_AUTH_TOKEN, PROXY_AUTH_TOKEN
+    print(GATEWAY_AUTH_TOKEN if args.extranet else PROXY_AUTH_TOKEN)
     return 0
 
 
@@ -242,6 +243,7 @@ def main(argv=None) -> int:
     p.set_defaults(func=cmd_doctor)
 
     p = sub.add_parser("proxy-token", help="Print the token of the X-TinyPKI-Proxy header for an external reverse proxy")
+    p.add_argument("--extranet", action="store_true", help="The token for the extranet, instead of the one for the panel")
     p.set_defaults(func=cmd_proxy_token)
 
     p = sub.add_parser("admin-link", help="Create an administrator invitation (e.g. to regain access)")
