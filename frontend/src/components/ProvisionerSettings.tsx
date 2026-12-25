@@ -57,7 +57,7 @@ const DurationFields = ({name}: { name: keyof typeof DEFAULT_DURATIONS }) => (
     </div>
 );
 
-function ACMEFields() {
+function ACMEFields({directory}: { directory: string | null }) {
     const form = Form.useFormInstance<Values>();
     const challenges = Form.useWatch(["acme", "challenges"], form);
     const requireEab = Form.useWatch(["acme", "require_eab"], form);
@@ -65,6 +65,13 @@ function ACMEFields() {
     return (
         <Card title="ACME">
             <div className="form-narrow">
+                <Form.Item label="Directory" extra={directory
+                    ? "The address for ACME clients. They have to trust the CA's root certificate."
+                    : "To let your servers obtain certificates, create another ACME provisioner."}>
+                    {directory
+                        ? <Typography.Text className="mono" copyable style={{wordBreak: "break-all"}}>{directory}</Typography.Text>
+                        : "Not published: this provisioner is only for this panel's own certificate."}
+                </Form.Item>
                 <Form.Item name={["acme", "challenges"]} label="Challenges"
                            rules={[{required: true, message: "Select at least one challenge."}]}>
                     <Checkbox.Group options={CHALLENGES}/>
@@ -229,7 +236,7 @@ function SettingsForm({provisioner, outdated, onEdit, onSaved, onReload}: {
                         )}
                     </div>
                 </Card>
-                {!isJwk && <ACMEFields/>}
+                {!isJwk && <ACMEFields directory={provisioner.acme_directory}/>}
                 <X509TemplateCard provisioner={provisioner} onEdit={onEdit}/>
                 {isJwk && (
                     <Collapse items={[{

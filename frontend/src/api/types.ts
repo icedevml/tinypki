@@ -419,6 +419,8 @@ export interface StepProvisionerDetails extends StepProvisioner, ProvisionerSett
     ssh_base_template: string;
     type: ProvisionerType;
     jwk: { key_id: string | null; algorithm: string; public_key: string; has_encrypted_key: boolean } | null;
+    /** null for JWK, and for the provisioner that the bundled Caddy keeps to itself. */
+    acme_directory: string | null;
     webhooks: Webhook[];
     /** The key can't be changed in TinyPKI. */
     key_locked: boolean;

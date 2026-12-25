@@ -4,7 +4,7 @@ import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Annotated, Literal, Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Request
@@ -12,8 +12,8 @@ from jwcrypto.jwk import JWK
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
-from ..config import (STEPCA_URL, TINYPKI_CA_BUNDLE_DIR, TINYPKI_CRL_URL, TINYPKI_MANAGED_PROVISIONER, TINYPKI_PUBLIC_URL,
-                      TINYPKI_STEP_ADMIN_SUBJECT)
+from ..config import (STEPCA_URL, TINYPKI_ACME_URL, TINYPKI_CA_BUNDLE_DIR, TINYPKI_CRL_URL, TINYPKI_MANAGED_PROVISIONER,
+                      TINYPKI_PUBLIC_URL, TINYPKI_STEP_ADMIN_SUBJECT)
 from ..dbmodels.tinypki import TinyJWKProvisioner
 from ..dependencies import get_session
 from ..internal.admins import check_step_admin_name
@@ -180,6 +180,9 @@ class ProvisionerDetails(ProvisionerSummary):
     revision: str = Field(examples=["5b0c9f1e7a3d2468"], description="For updates; changes with the settings")
     jwk: Optional[JWKInfo] = Field(description="null for ACME")
     acme: Optional[ACMESettings] = Field(examples=[None], description="null for JWK")
+    acme_directory: Optional[str] = Field(
+        examples=[None], description="The address for ACME clients. null for JWK, and for the provisioner that the bundled "
+                                     "Caddy keeps to itself")
     webhooks: list[WebhookOut]
     key_locked: bool = Field(examples=[False], description="The key can't be changed here")
     used_by_proxy: bool = Field(examples=[False], description="The bundled Caddy obtains the panel's certificate from it")
@@ -305,6 +308,13 @@ def _used_by_proxy(record: dict) -> bool:
             and bool(TINYPKI_CA_BUNDLE_DIR) and not local_hostname())
 
 
+def _acme_directory(record: dict) -> Optional[str]:
+    if record["type"] != "ACME" or (TINYPKI_ACME_URL and record["name"] == PROXY_ACME_PROVISIONER):
+        return None
+
+    return f"{TINYPKI_ACME_URL or STEPCA_URL + '/acme'}/{quote(record['name'], safe='')}/directory"
+
+
 def _required_usages(record: dict, is_own: bool, admins: list[dict]) -> list[CertificateUsage]:
     """What TinyPKI and Step CA need the provisioner's certificates for."""
     usages = []
@@ -341,6 +351,7 @@ async def _details(client: StepAdminClient, session: Session, record: dict) -> P
         ssh_template=template_from_step(record.get("sshTemplate")),
         jwk=jwk_from_step(data.get("JWK") or {}) if is_jwk else None,
         acme=None if is_jwk else acme_from_step(data.get("ACME") or {}),
+        acme_directory=_acme_directory(record),
         webhooks=[webhook_from_step(w) for w in record.get("webhooks") or []],
         used_by_proxy=_used_by_proxy(record),
     )

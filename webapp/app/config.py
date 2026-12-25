@@ -167,6 +167,16 @@ if TINYPKI_LANDING_URL and not re.match(r"^https?://", TINYPKI_LANDING_URL):
 # Distribution Point in Step CA's CRL (crl.idpURL). Defaults to TINYPKI_PUBLIC_URL + /public/api/crl
 TINYPKI_CRL_URL = get_env_var("TINYPKI_CRL_URL") or (TINYPKI_PUBLIC_URL + "/public/api/crl" if TINYPKI_PUBLIC_URL else None)
 
+# Where ACME clients reach Step CA's provisioners (<this>/<name>/directory), when the reverse proxy publishes them, as the
+# bundled one does for all but its own provisioner "acme". Otherwise clients connect to STEPCA_URL
+TINYPKI_ACME_URL = (get_env_var("TINYPKI_ACME_URL") or "").rstrip("/") or None
+
+if TINYPKI_ACME_URL:
+    if not TINYPKI_ACME_URL.startswith("https://"):
+        raise ConfigError("TINYPKI_ACME_URL must start with https://")
+
+    TINYPKI_ACME_URL = re.sub(r"^(https://[^/]+):443(?=/|$)", r"\1", TINYPKI_ACME_URL)
+
 # Directory where TinyPKI writes Step CA's root.pem, roots.pem and intermediates.pem on start (verified against
 # the pinned root), for the reverse proxy's client certificate verification and ACME. When TINYPKI_PUBLIC_URL's
 # hostname is localhost or *.localhost, also server.pem: the proxy's own certificate and key (internal/server_cert.py)

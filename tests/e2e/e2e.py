@@ -20,7 +20,7 @@ Attach: an "existing" Step CA with PostgreSQL in its own network, database grant
 started with compose.attach.yml, existing certificates indexed, bootstrap, sign-in through Caddy, doctor --deep.
 
 Access: a bundle with its own CA name whose Caddy uses TINYPKI_PUBLIC_ACME (Step CA's ACME stands in for a public one);
-certificates without access to the panel; operators; identity providers, self-service, one-time codes and blocked
+ACME published by Caddy, for other provisioners than its own; certificates without access to the panel; operators; identity providers, self-service, one-time codes and blocked
 accounts, against mock_services.py.
 """
 import argparse
@@ -61,13 +61,16 @@ ACCESS_PROJECT = "tinypki-e2e-access"
 ACCESS_HOST = "access.e2e.test"
 ACCESS_HTTPS_PORT = 19447
 ACCESS_HTTP_PORT = 19084
+ACME_CLIENT = "tinypki-e2e-acme-client"
+ACME_CLIENT_HOST = "server.e2e.test"
+ACME_CLIENT_PORT = 19448
 MOCK = "tinypki-e2e-mock"
 MOCK_HOST = "mock.e2e.test"
 MOCK_PORT = 19446
 
 # resolve the test hostnames to localhost without touching /etc/hosts
 _getaddrinfo = socket.getaddrinfo
-socket.getaddrinfo = lambda host, *a, **k: _getaddrinfo("127.0.0.1" if host in (HOST, ATTACH_HOST, ACCESS_HOST, MOCK_HOST) else host, *a, **k)
+socket.getaddrinfo = lambda host, *a, **k: _getaddrinfo("127.0.0.1" if host in (HOST, ATTACH_HOST, ACCESS_HOST, ACME_CLIENT_HOST, MOCK_HOST) else host, *a, **k)
 
 
 class TestFailure(AssertionError):
@@ -1279,6 +1282,44 @@ services:
         def code_of(response: dict) -> str:
             return response["error"]["code"]
 
+        with step("access: servers obtain certificates with ACME through Caddy"):
+            check(https.request("GET", "/acme/servers/directory")[0] == 404, "there is no such provisioner yet")
+            created = admin("POST", "step-ca/provisioners", 201, name="servers", type="ACME", acme={"challenges": ["HTTP_01"]})
+            base = f"https://{ACCESS_HOST}:{ACCESS_HTTPS_PORT}/acme/servers"
+            check(created["acme_directory"] == f"{base}/directory", f"address in the panel: {created['acme_directory']}")
+            directory = https.json("GET", "/acme/servers/directory")
+            check(directory["newOrder"] == f"{base}/new-order", f"addresses for clients, with the port: {directory}")
+            # Caddy's own provisioner, however it's written, and the rest of Step CA's API
+            check(admin("GET", "step-ca/provisioners/acme")["acme_directory"] is None, "Caddy's provisioner has no address")
+            for path in ("/acme/acme/directory", "/acme/%61cme/directory", "/acme/%2561cme/directory", "/acme//acme/directory",
+                         "/acme/servers/../acme/directory", "/acme/servers%2F..%2Facme/directory", "/2.0/acme/acme/directory",
+                         "/2.0/acme/servers/directory", "/acme/../admin/provisioners", "/acme/%2e%2e/admin/provisioners",
+                         "/acme/servers/../../provisioners", "/acme/servers/%2e%2e/%2e%2e/roots.pem", "/admin/provisioners",
+                         "/provisioners", "/1.0/sign", "/health", "/acme", "/acme/", "/acme/servers"):
+                status, content, _ = https.request("GET", path)
+                # what isn't ACME is a page of the frontend
+                check(status in (400, 404) or b'<div id="root">' in content, f"{path}: {status} {content[:200]!r}")
+
+            # another Caddy plays the server; both it and Step CA have to reach the other one
+            client = os.path.join(files_dir, "acme-client")
+            open(client, "w").write(f"""{{
+                acme_ca https://{ACCESS_HOST}/acme/servers/directory
+                acme_ca_root /root.pem
+            }}
+            {ACME_CLIENT_HOST} {{
+                respond "hello"
+            }}""")
+            os.chmod(client, 0o644)
+            os.chmod(root, 0o644)
+            run(["docker", "run", "-d", "--name", ACME_CLIENT, "--network", f"{ACCESS_PROJECT}_default",
+                 "--network-alias", ACME_CLIENT_HOST, "-p", f"127.0.0.1:{ACME_CLIENT_PORT}:443", "-v", f"{root}:/root.pem:ro",
+                 "-v", f"{client}:/etc/caddy/Caddyfile:ro", "caddy:2.11.9-alpine"])
+            server = Http(f"https://{ACME_CLIENT_HOST}:{ACME_CLIENT_PORT}", root)
+            wait_until(lambda: server.request("GET", "/")[1] == b"hello", "the server's certificate", timeout=60)
+            certs = wait_until(lambda: admin("GET", f"x509/certs?search={ACME_CLIENT_HOST}")["result"]["data"],
+                               "the certificate to be indexed", timeout=30)
+            check([c["provisioner_name"] for c in certs] == ["servers"], f"the server's certificate: {certs}")
+
         with step("access: start the identity providers, SMTP and Twilio"):
             dc("exec", "-T", "ca", "sh", "-c", f"step ca certificate {MOCK_HOST} /tmp/m.crt /tmp/m.key --provisioner admin "
                "--provisioner-password-file /run/secrets/ca/password --ca-url https://localhost:9000 "
@@ -1802,7 +1843,7 @@ services:
         raise
     finally:
         if not args.keep:
-            run(["docker", "rm", "-f", MOCK], check_rc=False)
+            run(["docker", "rm", "-f", MOCK, ACME_CLIENT], check_rc=False)
             dc("--profile", "tools", "down", "-v", check_rc=False)
 
 

@@ -56,7 +56,7 @@ server's proxy takes care of that.
 
 ## End-to-end tests
 
-`tests/e2e/e2e.py` starts the bundle (twice) and the attach mode in their own compose projects (ports 19000-19447) and
+`tests/e2e/e2e.py` starts the bundle (twice) and the attach mode in their own compose projects (ports 19000-19448) and
 goes through installation, onboarding of the first administrator, sign-in, direct requests to the webapp without
 the reverse proxy, Step CA's configuration, administrators, revocation, the CRL, doctor, backup and restore, the
 rate limit, attaching to a separate Step CA, and operators, identity providers and one-time codes, for which

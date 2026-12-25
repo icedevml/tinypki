@@ -138,6 +138,8 @@ services:
     environment:
       <<: [*tinypki-env, *webapp-options]
       TINYPKI_CA_BUNDLE_DIR: /run/tinypki/ca
+      # where Caddy publishes Step CA's ACME provisioners; the panel shows their addresses
+      TINYPKI_ACME_URL: "https://${TINYPKI_HOSTNAME:-tinypki.localhost}:${TINYPKI_HTTPS_PORT:-443}/acme"
     volumes:
       - *webapp-secrets
       - cabundle:/run/tinypki/ca
@@ -326,6 +328,29 @@ configs:
       			header_up -X-Proxy-Auth
       			header_up -X-Client-Cert
       		}
+      	}
+      	# ACME for servers: the only part of Step CA's API that can be reached from outside. Its provisioner "acme" always
+      	# exists, for Caddy's own certificate, and stays internal: ACME is open to others once an administrator creates a
+      	# provisioner for it. Step CA decodes names once more than Caddy, hence no "%" in them
+      	handle /acme/* {
+      		@published {
+      			path_regexp ^/acme/[^/%]+/.
+      			not path_regexp ^/acme/acme/
+      		}
+      		handle @published {
+      			request_body {
+      				max_size 256KB
+      			}
+      			reverse_proxy https://ca:9000 {
+      				# Step CA builds the addresses it gives to clients from it, and compares them with the signed ones
+      				header_up Host {hostport}
+      				header_up -X-TinyPKI-Proxy
+      				transport http {
+      					tls_trust_pool file /run/tinypki/ca/root.pem
+      				}
+      			}
+      		}
+      		respond 404
       	}
       	handle {
       		reverse_proxy frontend:8080 {

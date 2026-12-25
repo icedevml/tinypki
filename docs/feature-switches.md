@@ -34,7 +34,7 @@ An empty value means `false`. TinyPKI doesn't start if a value is neither true n
   feature is turned on again, everything works as before, including invitations that haven't expired.
 * **Certificates that have been issued stay valid.** Revoke them or block accounts as usual; that always works.
 
-The switches are about TinyPKI. They don't affect other ways to get a certificate from Step CA, such as the ACME provisioner or
+The switches are about TinyPKI. They don't affect other ways to get a certificate from Step CA, such as [ACME](setup-guide.md#acme-for-servers) or
 Step CLI with a provisioner's password.
 
 ## `TINYPKI_DISABLE_OIDC` and `TINYPKI_DISABLE_OAUTH`

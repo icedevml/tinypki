@@ -491,6 +491,36 @@ provisioner used by a Step CA super admin can only be changed with Step CLI.
 > Also avoid `step ca admin update`: until its next restart, Step CA then miscounts its super admins and may refuse to
 > remove any of them, or let you remove the last one. The panel removes and adds the admin instead.
 
+### ACME for servers
+
+Servers can obtain and renew certificates by themselves, with any ACME client (certbot, Caddy, Traefik, cert-manager...):
+
+1. Create a provisioner of the type ACME under "Provisioners", for example `servers`. Its page shows the address of its
+   directory: `https://TINYPKI_HOSTNAME/acme/servers/directory`.
+2. Make the client trust your root certificate, from `https://TINYPKI_HOSTNAME/public/api/roots.pem`. For example:
+   ```
+   REQUESTS_CA_BUNDLE=roots.pem certbot certonly --standalone -d app.example.lan \
+     --server https://pki.example.lan/acme/servers/directory
+   ```
+
+Certificates are valid for 24 hours unless you change it, so the client has to renew them automatically.
+
+Caddy passes on only `/acme/<provisioner>/...`; the rest of Step CA's API stays unreachable from outside. This also doesn't
+include the provisioner `acme`, which always exists for Caddy's own certificate: nothing is open until you create a
+provisioner.
+
+* Step CA has to reach the server to check that it controls the name: on port 80 for `http-01`, or 443 for `tls-alpn-01`. It
+  resolves names with the DNS of the host that runs Docker; that host's `/etc/hosts` doesn't count. With `dns-01` it only
+  needs the DNS record.
+* Other machines can't use it if TinyPKI's own hostname ends with `.localhost`.
+
+> [!WARNING]
+> ACME asks for no password: **everybody who can reach TinyPKI** can get a certificate for each name or IP address they
+> control, without an invitation, and make Step CA connect to it. If TinyPKI can be reached from the Internet, that
+> means everybody's own domains. Limit it with the "Name policy" to your own domains (it applies to all provisioners), or
+> with a firewall. By default these certificates are for clients too, so services that accept any client certificate of your CA
+> would accept them; choose only "server" in the provisioner's certificate template. They never give access to the panel.
+
 ### Keys and validity
 
 Keys of new JWK provisioners are P-384 unless another algorithm is chosen: RSA (2048, 3072 or 4096 bits), P-256, P-521 or
@@ -580,6 +610,18 @@ This is an example how external nginx configuration would look like:
             proxy_set_header X-TinyPKI-Proxy       "<<PROXY_AUTH_TOKEN>> $ssl_client_escaped_cert";
         }
 
+        # only if servers obtain certificates with ACME: Step CA, for the provisioner "servers" and nothing else
+        location ~ ^/acme/servers/ {
+            proxy_pass https://step-ca-container:9000;
+            proxy_ssl_trusted_certificate /etc/nginx/ssl/root_ca.crt;
+            proxy_ssl_verify on;
+            proxy_ssl_name ca;
+
+            # with the port: clients get addresses built from it
+            proxy_set_header Host                  $http_host;
+            proxy_set_header X-TinyPKI-Proxy       "";
+        }
+
         location / {
             proxy_pass http://tinypki-frontend-container:8080;
 
@@ -596,6 +638,9 @@ as nginx provides it, or Base64 DER; nothing after the token when the client pre
 the certificate from nowhere else, so a proxy that authenticates itself always replaces whatever the client sent in
 that header. Send it only to `webapp`, and never let clients reach `webapp` directly: without a correct token it
 answers only the public endpoints (`/public/...`).
+
+`proxy_ssl_name` has to be one of the names in Step CA's `dnsNames`. If the proxy publishes ACME, set `TINYPKI_ACME_URL` in
+the environment of `webapp` (`https://proxy.example.com/acme`), so that the panel shows the right addresses.
 
 Your proxy must also:
 

@@ -72,7 +72,7 @@ function CreateForm() {
                 ? "Certificates are issued with a key: by TinyPKI, or by anyone who has the key's password, with Step CLI."
                 : "Servers obtain and renew certificates automatically, after proving that they control the name."}/>
             <Form.Item name="name" label="Name" rules={[{required: true, whitespace: true}]}
-                       extra={type === "ACME" && "Part of the ACME directory's address: /acme/<name>/directory."}>
+                       extra={type === "ACME" && "Part of the ACME directory's address, which is shown after the provisioner is created: /acme/<name>/directory."}>
                 <Input autoComplete="off"/>
             </Form.Item>
             {type === "JWK" && (
