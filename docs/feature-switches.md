@@ -75,7 +75,7 @@ administrator in, or when nobody can sign in any more:
 
 ## `TINYPKI_DISABLE_GATEWAY`
 
-[Services behind the reverse proxy](services.md) can't be used by anybody. Caddy stops answering under their hostnames, and
+[Services behind the reverse proxy](services.md) can't be used by anybody. The reverse proxy stops answering under their hostnames, and
 TinyPKI refuses every request that still arrives. Services and access groups stay in the panel, where they can only be deleted,
 and work again when the switch is turned off.
 

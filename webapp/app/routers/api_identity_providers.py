@@ -1,3 +1,4 @@
+from contextlib import suppress
 from typing import Annotated, Optional
 
 import jmespath
@@ -9,9 +10,10 @@ from ..dbmodels.tinypki import Account, EnrollmentKind, IdentityProvider, Invita
 from ..dependencies import get_session
 from ..internal.account_revocation import REVOCATION_ERRORS, revoke_account_certificates, split_by_panel_access
 from ..internal.api_examples import errors, examples
-from ..internal.enrollment import begin_sign_in, get_enrollment, self_service_blueprints, start_enrollment, utc_now
+from ..internal.enrollment import (begin_sign_in, find_enrollment, finish_sign_in, get_enrollment, self_service_blueprints,
+                                   start_enrollment, utc_now)
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
-from ..internal.features import SIGN_IN, check_kind_enabled, needs_any
+from ..internal.features import SIGN_IN, check_enrollment_enabled, check_kind_enabled, needs_any
 from ..internal.identity import ATTRIBUTE_NAME, Profile, encrypt_client_secret, redirect_uri
 from ..internal.gateway import check_not_in_groups, forget_decisions
 from ..internal.invitation_logic import delete_invitation
@@ -302,3 +304,22 @@ def route_api_identity_provider_test(request: Request, session: Session = Depend
     enrollment = get_enrollment(session, request, EnrollmentKind.TEST)
     return TestResultResponse(provider=enrollment.provider_name, error=enrollment.error, profile=enrollment.profile,
                               data=enrollment.raw)
+
+
+@router.get("/api/identity-provider-test/callback", summary="Where the portal passes on the provider's answer to a test",
+            status_code=303, dependencies=_NEEDS_SIGN_IN, response_class=Response, responses=errors(_DISABLED))
+async def route_api_identity_provider_test_callback(
+        request: Request,
+        state: Optional[str] = None, code: Optional[str] = None, error: Optional[str] = None, iss: Optional[str] = None,
+        session: Session = Depends(get_session)
+):
+    """For browsers: goes on to the panel's page with the result."""
+    enrollment = find_enrollment(session, request)
+
+    if enrollment and enrollment.kind is EnrollmentKind.TEST:
+        check_enrollment_enabled(session, enrollment)
+
+        with suppress(TinyPKIError):
+            await finish_sign_in(session, enrollment, state=state, code=code, error=error, issuer=iss)
+
+    return Response(status_code=303, headers={"Location": "/identity-providers?tested"})

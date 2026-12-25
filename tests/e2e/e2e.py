@@ -10,7 +10,8 @@ Needs Docker with Compose (volume subpath support) and the `openssl` command. Us
 ports and networks, and removes everything it created when it's done.
 
 Bundle: fresh install with automatic bootstrap; first administrator onboarded through the printed invitation;
-renewal of Caddy's certificate; sign-in through Caddy with and without a certificate; frontend and API routing; API used by the frontend;
+renewal of Caddy's certificate; sign-in through Caddy with and without a certificate; the panel apart from the extranet, whose
+reverse proxy can't use the API even with an administrator's certificate; frontend and API routing; API used by the frontend;
 cross-site requests refused; Step CA's configuration (provisioners, webhooks, name policy, administrators), also after a
 restart of Step CA; regular user denied; immediate revocation of an administrator certificate; CRL over plain HTTP verified with openssl; reserved names refused;
 provisioners with RSA, P-521 and Ed25519 keys; examples in the API's documentation;
@@ -20,7 +21,7 @@ Attach: an "existing" Step CA with PostgreSQL in its own network, database grant
 started with compose.attach.yml, existing certificates indexed, bootstrap, sign-in through Caddy, doctor --deep.
 
 Access: a bundle with its own CA name whose Caddy uses TINYPKI_PUBLIC_ACME (Step CA's ACME stands in for a public one);
-ACME published by Caddy, for other provisioners than its own; certificates without access to the panel; operators; identity providers, self-service, one-time codes and blocked
+ACME published at the panel's address; certificates without access to the panel; operators; identity providers, self-service, one-time codes and blocked
 accounts, against mock_services.py.
 """
 import argparse
@@ -44,8 +45,10 @@ from datetime import datetime, timedelta, timezone
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
-HOST = "tinypki.localhost"  # the default hostname; ATTACH_HOST covers ACME
+HOST = "tinypki.localhost"  # the default hostnames
+ADMIN_HOST = "admin.tinypki.localhost"
 HTTPS_PORT = 19443
+ADMIN_PORT = 19449
 HTTP_PORT = 19080
 STEPCA_PORT = 19000
 
@@ -53,13 +56,16 @@ BUNDLE_PROJECT = "tinypki-e2e"
 ATTACH_PROJECT = "tinypki-e2e-attach"
 ATTACH_HOST = "pki.e2e.test"
 ATTACH_HTTPS_PORT = 19445
+ATTACH_ADMIN_PORT = 19450  # the panel at the same hostname
 ATTACH_HTTP_PORT = 19082
 ATTACH_NETWORK = "tinypki-e2e-ext"
 EXT_DB = "tinypki-e2e-ext-db"
 EXT_CA = "tinypki-e2e-ext-ca"
 ACCESS_PROJECT = "tinypki-e2e-access"
 ACCESS_HOST = "access.e2e.test"
+ACCESS_ADMIN_HOST = "panel.e2e.test"
 ACCESS_HTTPS_PORT = 19447
+ACCESS_ADMIN_PORT = 19451
 ACCESS_HTTP_PORT = 19084
 ACME_CLIENT = "tinypki-e2e-acme-client"
 ACME_CLIENT_HOST = "server.e2e.test"
@@ -74,7 +80,8 @@ SERVICE_TLS_HOST = "wiki.access.localhost"
 ATTACH_SERVICE_HOST = "service.e2e.test"
 
 # resolve the test hostnames to localhost without touching /etc/hosts
-TEST_HOSTS = (HOST, ATTACH_HOST, ACCESS_HOST, ACME_CLIENT_HOST, MOCK_HOST, SERVICE_HOST, SERVICE_TLS_HOST, ATTACH_SERVICE_HOST)
+TEST_HOSTS = (HOST, ADMIN_HOST, ATTACH_HOST, ACCESS_HOST, ACCESS_ADMIN_HOST, ACME_CLIENT_HOST, MOCK_HOST, SERVICE_HOST,
+              SERVICE_TLS_HOST, ATTACH_SERVICE_HOST)
 _getaddrinfo = socket.getaddrinfo
 socket.getaddrinfo = lambda host, *a, **k: _getaddrinfo("127.0.0.1" if host in TEST_HOSTS else host, *a, **k)
 
@@ -180,6 +187,30 @@ class Http:
         return json.loads(content) if content else None
 
 
+class TinyPKI(Http):
+    """Sends requests for the API to the panel's address, and what people without a certificate use to the extranet."""
+
+    def __init__(self, extranet: str, panel: str):
+        self.panel = Http(panel, None)
+        super().__init__(extranet, None)
+
+    @property
+    def cafile(self) -> str | None:
+        return self.panel.cafile
+
+    @cafile.setter
+    def cafile(self, value: str | None) -> None:
+        self.panel.cafile = self._cafile = value
+
+    def site(self, path: str) -> Http:
+        """The extranet as an object of its own: this one would send the request on to the panel again."""
+        for_panel = path.startswith(("/api/", "/acme", "/public/docs", "/openapi.json")) and path != "/api/me"
+        return self.panel if for_panel else Http(self.base, self.cafile)
+
+    def request(self, method: str, path: str, **kw):
+        return self.site(path).request(method, path, **kw)
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k):
         return None
@@ -241,11 +272,12 @@ def check_server_key(port: int, host: str) -> None:
 def test_bundle(args, workdir: str) -> None:
     backups = os.path.join(workdir, "backups")
     os.makedirs(backups)
-    env = {"TINYPKI_HOSTNAME": "", "TINYPKI_HTTPS_PORT": str(HTTPS_PORT), "TINYPKI_HTTP_PORT": str(HTTP_PORT),
+    env = {"TINYPKI_HOSTNAME": "", "TINYPKI_HTTPS_PORT": str(HTTPS_PORT), "TINYPKI_HTTP_PORT": str(HTTP_PORT), "TINYPKI_ADMIN_PORT": str(ADMIN_PORT),
            "STEPCA_PORT": str(STEPCA_PORT), "TINYPKI_BACKUP_DIR": backups}
     files = ["compose.yml"] + (["compose.build.yml"] if args.build else [])
     dc = Compose(BUNDLE_PROJECT, files, env)
-    https = Http(f"https://{HOST}:{HTTPS_PORT}", None)
+    https = TinyPKI(f"https://{HOST}:{HTTPS_PORT}", f"https://{ADMIN_HOST}:{ADMIN_PORT}")
+    panel, portal = https.panel, Http(https.base, None)
     http = Http(f"http://{HOST}:{HTTP_PORT}", None)
 
     try:
@@ -253,7 +285,8 @@ def test_bundle(args, workdir: str) -> None:
             dc("up", "-d", *(["--build"] if args.build else []), "--wait", timeout=1800)
             ps = dc("ps", "-a", "--format", "json").stdout
             states = {json.loads(line)["Service"]: json.loads(line)["State"] for line in ps.splitlines() if line}
-            check(states.get("bootstrap") == "exited" and states.get("caddy") == "running", f"services: {states}")
+            check(states.get("bootstrap") == "exited" and states.get("caddy-admin") == states.get("gateway") == "running",
+                  f"services: {states}")
 
         with step("bundle: bootstrap output, Caddy certificate"):
             boot = dc.logs("bootstrap")
@@ -269,15 +302,20 @@ def test_bundle(args, workdir: str) -> None:
             open(root, "wb").write(roots)
             got = openssl("x509", "-in", root, "-noout", "-fingerprint", "-sha256").split("=")[1].strip()
             check(got.replace(":", "").lower() == fingerprint, "served root doesn't match the bootstrap fingerprint")
-            https.cafile = root
+            https.cafile = portal.cafile = root
             https.request("GET", "/public/healthz")  # Caddy's certificate now verified against the root
             check_server_key(HTTPS_PORT, HOST)
+            panel.request("GET", "/")
+            check_server_key(ADMIN_PORT, ADMIN_HOST)
+            check(f"panel at {panel.base}" in boot, boot[-2000:])
 
         with step("bundle: Caddy reloads a renewed certificate"):
-            old = server_serial(HTTPS_PORT, HOST)
-            dc("exec", "-T", "webapp", "rm", "/run/tinypki/ca/server.pem")
+            sites = ((HTTPS_PORT, HOST), (ADMIN_PORT, ADMIN_HOST))
+            old = [server_serial(*site) for site in sites]
+            dc("exec", "-T", "webapp", "rm", "/run/tinypki/admin/server.pem", "/run/tinypki/gateway/server.pem")
             dc("restart", "webapp")
-            wait_until(lambda: server_serial(HTTPS_PORT, HOST) != old, "Caddy to use the new certificate", timeout=120)
+            for site, serial in zip(sites, old):
+                wait_until(lambda: server_serial(*site) != serial, f"the new certificate at {site}", timeout=120)
             wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "TinyPKI after the restart")
 
         with step("bundle: first administrator signs in"):
@@ -291,31 +329,59 @@ def test_bundle(args, workdir: str) -> None:
             check(status == 403, f"reused invitation code must be rejected, got {status}")
 
         with step("bundle: frontend and API are separate"):
-            for path in ("/", "/access", "/certificates/123", "/ui/x509/certificates"):
-                status, content, headers = https.request("GET", path)
-                check(status == 200 and b'<div id="root">' in content, f"{path}: {status} {content[:200]!r}")
-                check("script-src 'self'" in headers.get("Content-Security-Policy", ""), f"{path}: no CSP")
-            script = re.search(r'src="(/assets/[^"]+[.]js)"', content.decode()).group(1)
-            check(https.request("GET", script)[0] == 200, f"{script} must be served")
-            check(https.request("GET", "/assets/missing.js")[0] == 404, "missing assets must not fall back to the page")
+            scripts = {}
+            for site, paths, kw in ((portal, ("/", "/access", "/certificates/123"), {}),
+                                    (panel, ("/", "/certificates/123", "/ui/x509/certificates"), {"cert": adm})):
+                for path in paths:
+                    status, content, headers = site.request("GET", path, **kw)
+                    check(status == 200 and b'<div id="root">' in content, f"{path}: {status} {content[:200]!r}")
+                    check("script-src 'self'" in headers.get("Content-Security-Policy", ""), f"{path}: no CSP")
+                script = scripts[site] = re.search(r'src="(/assets/[^"]+[.]js)"', content.decode()).group(1)
+                check(site.request("GET", script, **kw)[0] == 200, f"{script} must be served")
+                check(site.request("GET", "/assets/missing.js", **kw)[0] == 404, "missing assets must not fall back to the page")
             # the API documentation comes with the image and loads nothing from other hosts
-            status, content, headers = https.request("GET", "/public/docs")
+            status, content, headers = panel.request("GET", "/public/docs", cert=adm)
             check(status == 200 and not re.search(rb"(https?:)?//[a-z]", content), f"docs: {status} {content[:300]!r}")
             check("script-src 'self'" in headers.get("Content-Security-Policy", ""), "docs: no CSP")
             for asset in re.findall(r'(?:src|href)="(/public/docs/[^"]+)"', content.decode()):
-                check(https.request("GET", asset)[0] == 200, f"{asset} must be served")
-            for path in ("/", "/public/healthz", "/public/docs"):
-                hsts = https.request("GET", path)[2].get("Strict-Transport-Security", "")
+                check(panel.request("GET", asset, cert=adm)[0] == 200, f"{asset} must be served")
+            for site, path in ((portal, "/"), (portal, "/public/healthz"), (panel, "/"), (panel, "/public/docs")):
+                hsts = site.request("GET", path)[2].get("Strict-Transport-Security", "")
                 check("max-age=31536000" in hsts, f"{path}: no HSTS ({hsts!r})")
 
+        with step("bundle: the panel is apart from the extranet"):
+            # nothing of the panel's on the extranet, whoever asks
+            for path in ("/api/admins", "/api/x509/certs", "/openapi.json", "/public/docs", "/public/docs/swagger-ui.css",
+                         "/acme/acme/directory", "/internal/gateway/authorize?hostname=x", "/api/me/../admins", "/api/me/",
+                         "/public/api/../../api/admins", "/public/api/%2e%2e/%2e%2e/api/admins", "//api/admins",
+                         scripts[panel]):
+                status, content, _ = portal.request("GET", path, cert=adm)
+                check(status in (400, 403, 404) or b'<div id="root">' in content, f"extranet, {path}: {status} {content[:200]!r}")
+            check(portal.json("GET", "/api/me", cert=adm)["panel_url"] == panel.base, "the panel's address for an administrator")
+            # and at the panel's address only a page for those without a certificate
+            for path in ("/", "/api/me", "/api/admins", "/openapi.json", "/public/docs", "/public/healthz", "/public/api/roots.pem",
+                         "/access", scripts[panel]):
+                status, content, _ = panel.request("GET", path)
+                check(status == 401 and f"{https.base}/access".encode() in content and b"<script" not in content,
+                      f"panel without a certificate, {path}: {status} {content[:200]!r}")
+            # what the reverse proxy that faces the Internet can reach
+            for host, port, expected in (("webapp", 8080, True), ("ca", 9000, False), ("db", 5432, False), ("caddy-admin", 443, False)):
+                reached = dc("exec", "-T", "gateway", "nc", "-z", "-w", "3", host, str(port), check_rc=False).returncode == 0
+                check(reached == expected, f"connection from the gateway to {host}: {reached}")
+            files = dc("exec", "-T", "gateway", "find", "/run/tinypki", "/run/secrets").stdout
+            check("admin" not in files and files.count("proxy_auth_token") == 1, f"files of the gateway: {files}")
+
         with step("bundle: the webapp only believes the reverse proxy"):
-            token = dc("exec", "-T", "webapp", "python", "-m", "app.cli", "proxy-token").stdout.strip()
+            token, extranet_token = (dc("exec", "-T", "webapp", "python", "-m", "app.cli", "proxy-token", *option).stdout.strip()
+                                     for option in ((), ("--extranet",)))
+            check(extranet_token == dc("exec", "-T", "gateway", "cat", "/run/secrets/proxy/proxy_auth_token").stdout.strip()
+                  != token, "the gateway's token")
             pem = "".join(open(adm[0]).read().partition("-----END CERTIFICATE-----")[:2])
             der = base64.b64encode(ssl.PEM_cert_to_DER_cert(pem)).decode()
             probe = ("import http.client, json, sys\n"
-                     "for host, headers in json.loads(sys.argv[1]):\n"
+                     "for host, headers, path in json.loads(sys.argv[1]):\n"
                      "    c = http.client.HTTPConnection('127.0.0.1', 8080)\n"
-                     "    c.putrequest('GET', '/api/admins', skip_host=True)\n"
+                     "    c.putrequest('GET', path, skip_host=True)\n"
                      "    c.putheader('Host', host)\n"
                      "    for k, v in headers.items(): c.putheader(k, v)\n"
                      "    c.endheaders()\n"
@@ -330,10 +396,18 @@ def test_bundle(args, workdir: str) -> None:
                 (HOST, {"X-Proxy-Auth": token, "X-Client-Cert": der}, "401 PROXY_AUTH_INVALID"),
                 (HOST, {"X-TinyPKI-Proxy": token, "X-Client-Cert": der}, "401 AUTH_NO_CLIENT_CERT"),
                 (HOST, {"X-TinyPKI-Proxy": f"{token} {der}"}, "200 OK"),
+                # somebody who took over the extranet's reverse proxy, and sends an administrator's certificate, which is public
+                (HOST, {"X-TinyPKI-Proxy": f"{extranet_token} {der}"}, "403 NOT_ON_EXTRANET"),
             ]
+            stolen = {"X-TinyPKI-Proxy": f"{extranet_token} {der}"}
+            cases = [(host, headers, "/api/admins", expected) for host, headers, expected in cases] + [
+                (HOST, stolen, path, "403 NOT_ON_EXTRANET") for path in ("/openapi.json", "/public/docs", "/public/x", "/api/me/")
+            ] + [(HOST, stolen, "/api/me", "200 OK"),
+                 # which only the extranet asks about
+                 (HOST, {"X-TinyPKI-Proxy": f"{token} {der}"}, "/internal/gateway/authorize?hostname=x", "401 PROXY_AUTH_INVALID")]
             out = dc("exec", "-T", "webapp", "python3", "-c", probe,
-                     json.dumps([c[:2] for c in cases])).stdout.strip().splitlines()
-            check(out == [c[2] for c in cases], f"direct requests to the webapp: {out}")
+                     json.dumps([c[:3] for c in cases])).stdout.strip().splitlines()
+            check(out == [c[3] for c in cases], f"direct requests to the webapp: {out}")
             # the backend itself has no pages
             probe = ("import urllib.request, urllib.error\n"
                      "for p in ('/public/ui/redeem', '/public/static/css/dashboard.css'):\n"
@@ -606,7 +680,7 @@ def test_bundle(args, workdir: str) -> None:
 
         with step("bundle: name policy and Step CA's administrators"):
             required = [n["name"] for n in ca("GET", "/policy")["required_names"]]
-            check(set(required) == {"step", "tinypki-admin", HOST}, f"required names: {required}")
+            check(set(required) == {"step", "tinypki-admin", HOST, ADMIN_HOST}, f"required names: {required}")
             ca("PUT", "/policy", 400, x509={"allow": {"dns": ["*.lan"]}})  # locks out Step CA's administrators
             ca("PUT", "/policy", 400, x509={"deny": {"common_names": ["tinypki-admin"]}})  # Step CA doesn't notice
             check(ca("GET", "/policy")["policy"] is None, "the policy must be reverted")
@@ -774,10 +848,10 @@ def test_bundle(args, workdir: str) -> None:
         with step("bundle: requests from other websites are refused"):
             revoke = {"serial_no": serial_of(adm[0]), "reason": "unused"}
             for headers in ({"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"},
-                            {"Origin": "https://evil.example"}):
+                            {"Origin": "https://evil.example"}, {"Origin": https.base}):
                 status, content, _ = https.request("POST", "/api/x509/revoke", cert=adm, body=revoke, headers=headers)
                 check(status == 403 and b"CROSS_SITE_REQUEST" in content, f"{headers}: {status} {content[:200]!r}")
-            for headers in ({"Sec-Fetch-Site": "same-origin"}, {"Origin": https.base}):
+            for headers in ({"Sec-Fetch-Site": "same-origin"}, {"Origin": panel.base}):
                 status, content, _ = https.request("POST", "/api/blueprints", cert=adm, body={}, headers=headers)
                 check(status == 422, f"{headers}: {status} {content[:200]!r}")
 
@@ -1035,11 +1109,6 @@ services:
     networks: [default, ext]
   webapp:
     networks: [default, ext]
-  caddy:
-    networks:
-      default: {{}}
-      ext:
-        aliases: [{ATTACH_HOST}]
 networks:
   ext:
     name: {ATTACH_NETWORK}
@@ -1048,7 +1117,8 @@ networks:
     env = {
         "TINYPKI_HOSTNAME": ATTACH_HOST, "TINYPKI_HTTPS_PORT": str(ATTACH_HTTPS_PORT),
         "TINYPKI_HTTP_PORT": str(ATTACH_HTTP_PORT), "TINYPKI_WEBAPP_PORT": "19081",
-        "TINYPKI_FRONTEND_PORT": "19083",
+        "TINYPKI_ADMIN_HOSTNAME": ATTACH_HOST, "TINYPKI_ADMIN_PORT": str(ATTACH_ADMIN_PORT),
+        "TINYPKI_FRONTEND_PORT": "19083", "TINYPKI_PORTAL_PORT": "19085",
         "STEPCA_URL": "https://ca.ext:9000",
         "STEPCA_DATABASE_URL": f"postgresql://tinypki:tinypki-db-e2e@{EXT_DB}:5432/stepca",
         "TINYPKI_DATABASE_URL": f"postgresql://tinypki:tinypki-db-e2e@{EXT_DB}:5432/tinypki",
@@ -1056,7 +1126,7 @@ networks:
     }
     files = ["compose.attach.yml"] + (["compose.attach.build.yml"] if args.build else []) + [override]
     dc = Compose(ATTACH_PROJECT, files, env)
-    https = Http(f"https://{ATTACH_HOST}:{ATTACH_HTTPS_PORT}", None)
+    https = TinyPKI(f"https://{ATTACH_HOST}:{ATTACH_HTTPS_PORT}", f"https://{ATTACH_HOST}:{ATTACH_ADMIN_PORT}")
 
     try:
         with step("attach: an existing Step CA with PostgreSQL"):
@@ -1107,7 +1177,7 @@ networks:
             check("Replaced the P-256 key" not in boot, "keys of an existing Step CA must stay as they are")
             code = invitation_code(boot)
             dc("up", "-d", "--wait", timeout=600)
-            wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "Caddy (certificate via ACME)")
+            wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "Caddy")
             check_server_key(ATTACH_HTTPS_PORT, ATTACH_HOST)
             adm = redeem_client_side(https, workdir, code, "attach-adm", "/CN=tinyadmin", "DNS:tinyadmin")
             check(https.request("GET", "/api/admins", cert=adm)[0] == 200, "attach: admin sign-in")
@@ -1185,17 +1255,18 @@ class Browser:
     """Keeps cookies, and signs in with the providers of mock_services.py."""
 
     def __init__(self, https: Http):
-        self.https, self.cookies = https, {}
+        self.https, self.cookies = https, {}  # by the site they belong to
         self.mock = Http(f"https://{MOCK_HOST}:{MOCK_PORT}", https.cafile)
 
     def request(self, method: str, path: str, **kw):
-        cookie = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
+        cookies = self.cookies.setdefault(self.https.site(path).base, {})
+        cookie = "; ".join(f"{k}={v}" for k, v in cookies.items())
         status, content, headers = self.https.request(method, path, headers={"Cookie": cookie} if cookie else {}, **kw)
 
         for name, value in headers.items():
             if name.lower() == "set-cookie":
                 check(all(a in value for a in ("Secure", "HttpOnly", "SameSite=lax", "Path=/")), f"cookie: {value}")
-                self.cookies[value.partition("=")[0]] = value.partition("=")[2].partition(";")[0]
+                cookies[value.partition("=")[0]] = value.partition("=")[2].partition(";")[0]
 
         return status, content, headers
 
@@ -1255,28 +1326,39 @@ services:
     environment:
       TINYPKI_TWILIO_API_URL: https://{MOCK_HOST}:{MOCK_PORT}
       TINYPKI_REDEEM_RATE_LIMIT: "1000"
-  caddy:
+  caddy-admin:
+    networks:
+      default:
+        aliases: [{ACCESS_ADMIN_HOST}]
+  gateway:
     environment:
       # Step CA's ACME server plays a public one, which the system would trust
-      SSL_CERT_FILE: /run/tinypki/ca/root.pem
+      SSL_CERT_FILE: /run/tinypki/gateway/root.pem
+    # they reach each other as over the Internet
     networks:
+      extranet: {{}}
       default:
         aliases: [{ACCESS_HOST}, {SERVICE_HOST}]
 """)
     env = {"TINYPKI_HOSTNAME": ACCESS_HOST, "TINYPKI_HTTPS_PORT": str(ACCESS_HTTPS_PORT),
            "TINYPKI_HTTP_PORT": str(ACCESS_HTTP_PORT), "STEPCA_PORT": "19001", "TINYPKI_CA_NAME": "E2E Works",
-           "TINYPKI_PUBLIC_ACME": "https://ca:9000/acme/acme/directory", "TINYPKI_PUBLIC_ACME_EMAIL": "pki@e2e.test",
+           "TINYPKI_ADMIN_HOSTNAME": ACCESS_ADMIN_HOST, "TINYPKI_ADMIN_PORT": str(ACCESS_ADMIN_PORT),
+           "TINYPKI_PUBLIC_ACME": "https://ca:9000/acme/public/directory", "TINYPKI_PUBLIC_ACME_EMAIL": "pki@e2e.test",
            "TINYPKI_LANDING_URL": "https://intranet.e2e.test",
            "TINYPKI_SMTP_HOST": MOCK_HOST, "TINYPKI_SMTP_USERNAME": "mailer", "TINYPKI_SMTP_PASSWORD": "e2e-smtp",
            "TINYPKI_SMTP_FROM": "pki@e2e.test", "TINYPKI_TWILIO_ACCOUNT_SID": "AC" + "0" * 32,
            "TINYPKI_TWILIO_AUTH_TOKEN": "e2e-twilio-token", "TINYPKI_TWILIO_FROM": "+15005550006"}
     dc = Compose(ACCESS_PROJECT, ["compose.yml"] + (["compose.build.yml"] if args.build else []) + [override], env)
-    https = Http(f"https://{ACCESS_HOST}:{ACCESS_HTTPS_PORT}", None)
+    https = TinyPKI(f"https://{ACCESS_HOST}:{ACCESS_HTTPS_PORT}", f"https://{ACCESS_ADMIN_HOST}:{ACCESS_ADMIN_PORT}")
     tag = os.environ.get("TINYPKI_VERSION", "latest")
 
     try:
         with step("access: name of the CA, Caddy's certificate from TINYPKI_PUBLIC_ACME"):
-            dc("up", "-d", *(["--build"] if args.build else []), "--wait", timeout=1800)
+            dc("up", "-d", *(["--build"] if args.build else []), "--wait", "caddy-admin", timeout=1800)
+            dc("exec", "-T", "ca", "step", "ca", "provisioner", "add", "public", "--type", "ACME", "--admin-subject", "step",
+               "--admin-provisioner", "admin", "--admin-password-file", "/run/secrets/ca/password",
+               "--ca-url", "https://localhost:9000", "--root", "/home/step/certs/root_ca.crt")
+            dc("up", "-d", "--wait", timeout=300)
             root = os.path.join(workdir, "access-root.pem")
             open(root, "w").write(dc("exec", "-T", "ca", "cat", "/home/step/certs/root_ca.crt").stdout)
             subject = openssl("x509", "-in", root, "-noout", "-subject", "-nameopt", "RFC2253")
@@ -1299,25 +1381,25 @@ services:
         with step("access: servers obtain certificates with ACME through Caddy"):
             check(https.request("GET", "/acme/servers/directory")[0] == 404, "there is no such provisioner yet")
             created = admin("POST", "step-ca/provisioners", 201, name="servers", type="ACME", acme={"challenges": ["HTTP_01"]})
-            base = f"https://{ACCESS_HOST}:{ACCESS_HTTPS_PORT}/acme/servers"
+            base = f"https://{ACCESS_ADMIN_HOST}:{ACCESS_ADMIN_PORT}/acme/servers"
             check(created["acme_directory"] == f"{base}/directory", f"address in the panel: {created['acme_directory']}")
             directory = https.json("GET", "/acme/servers/directory")
             check(directory["newOrder"] == f"{base}/new-order", f"addresses for clients, with the port: {directory}")
-            # Caddy's own provisioner, however it's written, and the rest of Step CA's API
-            check(admin("GET", "step-ca/provisioners/acme")["acme_directory"] is None, "Caddy's provisioner has no address")
-            for path in ("/acme/acme/directory", "/acme/%61cme/directory", "/acme/%2561cme/directory", "/acme//acme/directory",
-                         "/acme/servers/../acme/directory", "/acme/servers%2F..%2Facme/directory", "/2.0/acme/acme/directory",
+            # the rest of Step CA's API, however it's written; what isn't ACME needs a certificate
+            for path in ("/acme/servers/../../admin/provisioners", "/acme/servers%2F..%2F..%2Fadmin/provisioners",
                          "/2.0/acme/servers/directory", "/acme/../admin/provisioners", "/acme/%2e%2e/admin/provisioners",
-                         "/acme/servers/../../provisioners", "/acme/servers/%2e%2e/%2e%2e/roots.pem", "/admin/provisioners",
+                         "/acme/%252e%252e/admin/provisioners", "/acme/servers/../../provisioners",
+                         "/acme/servers/%2e%2e/%2e%2e/roots.pem", "/admin/provisioners",
                          "/provisioners", "/1.0/sign", "/health", "/acme", "/acme/", "/acme/servers"):
-                status, content, _ = https.request("GET", path)
-                # what isn't ACME is a page of the frontend
-                check(status in (400, 404) or b'<div id="root">' in content, f"{path}: {status} {content[:200]!r}")
+                status, content, _ = https.panel.request("GET", path)
+                check(status in (400, 401, 404) and b"provisioner" not in content.lower(), f"{path}: {status} {content[:200]!r}")
+            status, content, _ = Http(https.base, root).request("GET", "/acme/servers/directory")
+            check(b"newOrder" not in content, f"ACME isn't on the extranet: {status} {content[:200]!r}")
 
             # another Caddy plays the server; both it and Step CA have to reach the other one
             client = os.path.join(files_dir, "acme-client")
             open(client, "w").write(f"""{{
-                acme_ca https://{ACCESS_HOST}/acme/servers/directory
+                acme_ca https://{ACCESS_ADMIN_HOST}/acme/servers/directory
                 acme_ca_root /root.pem
             }}
             {ACME_CLIENT_HOST} {{
@@ -1378,6 +1460,9 @@ services:
             def test_provider(browser: Browser, user: dict, name: str = "Work / SSO") -> dict:
                 url = browser.json("POST", f"/api/identity-providers/{urllib.parse.quote(name, safe='')}/test", cert=adm)["url"]
                 status, _, headers = browser.request("GET", browser.to_provider(user, url))
+                # the provider only knows the extranet's address, which sends the administrator back to the panel
+                check(status == 303 and headers["Location"].startswith(f"{https.panel.base}/api/"), f"callback: {status} {headers}")
+                status, _, headers = browser.request("GET", headers["Location"].removeprefix(https.panel.base), cert=adm)
                 check(headers["Location"] == "/identity-providers?tested", f"back from the test: {status} {headers}")
                 return browser.json("GET", "/api/identity-provider-test", cert=adm)
 
@@ -1508,7 +1593,8 @@ services:
         with step("access: services behind the reverse proxy: settings"):
             tls = {"hostname": SERVICE_TLS_HOST, "upstream": mock, "upstream_ca": open(root).read()}
             plain = {"hostname": SERVICE_HOST, "upstream": "http://echo_service:8000"}
-            for wrong in ({"hostname": ACCESS_HOST}, {"hostname": "*.e2e.test"}, {"hostname": "grafana"}, {"hostname": "10.0.0.1"},
+            for wrong in ({"hostname": ACCESS_HOST}, {"hostname": ACCESS_ADMIN_HOST}, {"upstream": f"https://{ACCESS_ADMIN_HOST}"},
+                          {"upstream": "http://caddy-admin:443"}, {"hostname": "*.e2e.test"}, {"hostname": "grafana"}, {"hostname": "10.0.0.1"},
                           {"hostname": "a.test {\n}"}, {"hostname": "a.test/x"}, {"upstream": "http://webapp:8080"},
                           {"upstream": "https://ca:9000"}, {"upstream": "http://localhost:2019"}, {"upstream": "http://127.0.0.1:80"},
                           {"upstream": "http://127.1"}, {"upstream": "http://0x7f000001"}, {"upstream": "http://[::1]:80"},
@@ -1640,7 +1726,7 @@ services:
             # asking is only for the reverse proxy
             path = f"/internal/gateway/authorize?hostname={SERVICE_HOST}"
             status, content, _ = https.request("GET", path, cert=janusz)
-            check(b'<div id="root">' in content, f"it's the panel's page: {status} {content[:200]!r}")
+            check(b'<div id="root">' in content, f"it's the portal's page: {status} {content[:200]!r}")
             probe = dc("exec", "-T", "webapp", "python3", "-c", "import http.client\nc = http.client.HTTPConnection('127.0.0.1', 8080)\n"
                        f"c.request('GET', '{path}')\nprint(c.getresponse().status)").stdout.strip()
             check(probe == "401", f"without the token: {probe}")
@@ -1672,13 +1758,13 @@ services:
             check(status_of(grazyna, tls_service) in (502, 503), "TinyPKI is down")
             dc("start", "webapp")
             wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "the webapp", interval=0.5)
-            dc("exec", "-T", "webapp", "sh", "-c", "echo 'broken {' > /run/tinypki/ca/gateway.caddy")
-            dc("restart", "caddy")
+            dc("exec", "-T", "webapp", "sh", "-c", "echo 'broken {' > /run/tinypki/gateway/gateway.caddy")
+            dc("restart", "gateway")
             wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "the panel without services", timeout=60)
-            check("starting without them" in dc.logs("caddy"), "Caddy's log")
+            check("starting without them" in dc.logs("gateway"), "Caddy's log")
             for name in ("Grafana%20%2F%20main", "Wiki"):
                 admin("DELETE", f"services/{name}", 204)
-            files = dc("exec", "-T", "webapp", "sh", "-c", "ls /run/tinypki/ca; cat /run/tinypki/ca/gateway.caddy").stdout
+            files = dc("exec", "-T", "webapp", "sh", "-c", "ls /run/tinypki/gateway; cat /run/tinypki/gateway/gateway.caddy").stdout
             check("service-" not in files and "{" not in files, f"leftovers: {files}")
             for name in ("staff", "github", "sales", "not-both"):
                 admin("DELETE", f"access-groups/{name}", 204)
@@ -2047,7 +2133,7 @@ services:
     except Exception:
         if not args.keep:
             log(run(["docker", "logs", MOCK], check_rc=False).stderr[-2000:])
-            log(dc.logs("caddy")[-1500:])
+            log(dc.logs("gateway")[-1500:])
             log(dc.logs("webapp")[-5000:])
         raise
     finally:

@@ -9,7 +9,6 @@ import {Link, Outlet, useLocation} from "react-router";
 import {ApiError} from "../api/client";
 import {useMe} from "../api/queries";
 import type {Me} from "../api/types";
-import {hasDownloadedCertificate} from "../lib/redeem";
 import {Brand} from "./Brand";
 import {ROLES} from "./Tags";
 import {IndexAlerts} from "./IndexAlerts";
@@ -55,7 +54,6 @@ const MENU = [
 
 function SignInProblem({error, onRetry}: { error: Error; onRetry: () => void }) {
     const refused = error instanceof ApiError && (error.status === 401 || error.status === 403);
-    const noCertificate = error instanceof ApiError && error.code === "AUTH_NO_CLIENT_CERT";
 
     return (
         <Layout style={{minHeight: "100%"}}>
@@ -63,47 +61,24 @@ function SignInProblem({error, onRetry}: { error: Error; onRetry: () => void }) 
                 status={refused ? "warning" : "error"}
                 title={refused ? "You can't sign in to TinyPKI" : "TinyPKI is unavailable"}
                 subTitle={error.message}
-                extra={[
-                    <Button key="retry" onClick={onRetry}>Try again</Button>,
-                    refused && <Link key="code" to="/access"><Button type="primary">Redeem an invitation</Button></Link>,
-                ]}
-            >
-                {noCertificate && hasDownloadedCertificate() && (
-                    <Alert type="info" showIcon title="Have you just installed your certificate?"
-                           description="Restart the browser: close all of its windows and open this page again. If that doesn't help, try a private (incognito) window. Browsers remember that no certificate was chosen before."/>
-                )}
-            </Result>
+                extra={<Button onClick={onRetry}>Try again</Button>}
+            />
         </Layout>
     );
 }
 
 /** The certificate is fine, it's just not for this panel. */
-function SignedIn({me}: { me: Me }) {
-    return (
-        <Layout style={{minHeight: "100%"}}>
-            <title>Signed in · TinyPKI</title>
-            <Result
-                status="success"
-                title="Your certificate works"
-                subTitle={<>You're signed in as <strong>{me.identity}</strong> and can use {me.services.length
-                    ? "these services." : "the services that accept your certificate."}</>}
-                extra={me.landing_url && (
-                    <Button type={me.services.length ? "default" : "primary"} size="large" href={me.landing_url}>Continue</Button>
-                )}
-            >
-                {me.services.length > 0 && (
-                    <Flex component="ul" gap={12} wrap justify="center" style={{listStyle: "none", margin: 0, padding: 0}}>
-                        {me.services.map(({name, url}) => (
-                            <li key={url}>
-                                <Button size="large" icon={<AppstoreOutlined/>} href={url} style={{minWidth: 180}}>{name}</Button>
-                            </li>
-                        ))}
-                    </Flex>
-                )}
-            </Result>
-        </Layout>
-    );
-}
+const NoAccess = ({me}: { me: Me }) => (
+    <Layout style={{minHeight: "100%"}}>
+        <title>No access · TinyPKI</title>
+        <Result
+            status="403"
+            title="This panel is only for administrators and operators"
+            subTitle={<>Your certificate works and you're signed in as <strong>{me.identity}</strong>.</>}
+            extra={me.portal_url && <Button type="primary" size="large" href={me.portal_url}>Go to your services</Button>}
+        />
+    </Layout>
+);
 
 /** Pages that operators can't use, e.g. opened from a link. */
 export function AdminOnly() {
@@ -128,7 +103,7 @@ export function AdminLayout() {
     }
 
     if (!me.role) {
-        return <SignedIn me={me}/>;
+        return <NoAccess me={me}/>;
     }
 
     const menu = MENU.filter((item) => me.role === "ADMIN" || !("adminOnly" in item))

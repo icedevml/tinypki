@@ -3,15 +3,15 @@ import {Alert, Button, Card, Descriptions, Divider, Flex, Form, Input, Layout, S
 import {type ReactNode, useEffect, useState} from "react";
 import {useSearchParams} from "react-router";
 
-import type {Enrollment, EnrollmentStep, Offer, RedeemInit} from "../api/types";
-import {Brand} from "../components/Brand";
-import {Tags} from "../components/Tags";
-import {ThemeSwitch} from "../components/ThemeSwitch";
-import {formatDuration} from "../lib/duration";
+import type {Enrollment, EnrollmentStep, Offer, RedeemInit} from "../src/api/types";
+import {Brand} from "../src/components/Brand";
+import {Tags} from "../src/components/Tags";
+import {ThemeSwitch} from "../src/components/ThemeSwitch";
+import {formatDuration} from "../src/lib/duration";
 import {
     downloadBundle, endEnrollment, getEnrollment, getRedeemOptions, initRedeem, type IssuedBundle, normalizeRedeemCode,
     redeem, type RedeemOptions, sendCode, signInUrl, startRedeem, verifyCode,
-} from "../lib/redeem";
+} from "../src/lib/redeem";
 
 type Stage =
     | { name: "loading" | "code" }

@@ -7,14 +7,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import update
 from sqlmodel import Session
 
-from ..config import TINYPKI_REDEEM_RATE_LIMIT
+from ..config import TINYPKI_ADMIN_URL, TINYPKI_REDEEM_RATE_LIMIT
 from ..dbmodels.tinypki import EnrollmentKind, TinyInvitation, KeygenFlow, InvitationStatus
 from ..dependencies import get_session
 from ..indexer import indexer
 from ..internal.api_examples import (CERT_PEM, CSR_PEM, INTERMEDIATE_PEM, PKCS12, REDEEM_CODE, REDEEM_TOKEN,
                                      detail_errors, errors)
 from ..internal.duration import to_go_duration
-from ..internal.enrollment import (Step, begin_sign_in, check_verification_code, complete_invitation, complete_self_service,
+from ..internal.enrollment import (TEST_STATE, Step, begin_sign_in, check_verification_code, complete_invitation, complete_self_service,
                                    end_enrollment, enrollment_invitation, enrollment_profile, find_enrollment, finish_sign_in,
                                    get_enrollment, invitation_steps, is_code_confirmed, needs_enrollment, self_service_blueprints,
                                    self_service_offers, send_verification_code, start_enrollment)
@@ -344,12 +344,17 @@ async def route_public_api_callback(
         session: Session = Depends(get_session)
 ):
     """The redirect URI to register at identity providers."""
+    if (state or "").startswith(TEST_STATE):
+        # an administrator's test, whose cookie belongs to the panel
+        return Response(status_code=303, headers={
+            "Location": f"{TINYPKI_ADMIN_URL or ''}/api/identity-provider-test/callback?{request.scope['query_string'].decode('latin-1')}"})
+
     enrollment = find_enrollment(session, request)
     location = "/access?sign-in=expired"
 
-    if enrollment:
+    if enrollment and enrollment.kind is not EnrollmentKind.TEST:
         check_enrollment_enabled(session, enrollment)
-        location = "/identity-providers?tested" if enrollment.kind is EnrollmentKind.TEST else "/access"
+        location = "/access"
 
         try:
             await finish_sign_in(session, enrollment, state=state, code=code, error=error, issuer=iss)

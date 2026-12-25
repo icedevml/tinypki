@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from sqlmodel import Session
 
-from ..config import REQUIRE_CODE, TINYPKI_LANDING_URL
+from ..config import REQUIRE_CODE, TINYPKI_ADMIN_URL, TINYPKI_LANDING_URL, TINYPKI_PUBLIC_URL
 from ..dbmodels.index import Certificate
 from ..dbmodels.tinypki import AdminRole
 from ..dependencies import get_session
@@ -32,6 +32,10 @@ class MeResponse(BaseModel):
                                                                               "give access to the panel")
     landing_url: Optional[str] = Field(examples=[None], description="TINYPKI_LANDING_URL: where to go without access to "
                                                                     "the panel")
+    portal_url: Optional[str] = Field(examples=["https://pki.example.com"],
+                                      description="Where people get certificates and find their services")
+    panel_url: Optional[str] = Field(examples=["https://pki-admin.example.lan:8443"],
+                                     description="Only for those with access to the panel")
     services: list[AvailableService] = Field(description="Services behind the reverse proxy that the certificate gives access to")
     disabled_features: list[Feature] = Field(
         examples=[[]], description="Turned off with TINYPKI_DISABLE_... for the whole installation; requests that would use "
@@ -73,6 +77,8 @@ def route_api_me(request: Request, session: Session = Depends(get_session)) -> M
         serial_no=client["serial_no"],
         role=client["role"],
         landing_url=TINYPKI_LANDING_URL,
+        portal_url=TINYPKI_PUBLIC_URL,
+        panel_url=TINYPKI_ADMIN_URL if client["role"] else None,
         services=_available_services(session, client["serial_no"]),
         # of no concern to those without access to the panel
         disabled_features=sorted(DISABLED) if client["role"] else [],

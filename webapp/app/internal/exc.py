@@ -61,6 +61,7 @@ class TinyPKIErrorReason(Enum):
     CODE_TOO_SOON = "A code was sent a moment ago. Wait a minute before requesting another one."
     CODE_LIMIT = "Too many codes were sent today. Try again tomorrow or contact the administrator."
     ADMIN_INVITATION_WITHOUT_IDENTITY = "An invitation to the panel needs a Common Name, DNS or e-mail SAN to use as the user's identity."
+    NOT_ON_EXTRANET = "This isn't available on the extranet. Use the address of the panel."
     SERVICE_ACCESS_DENIED = "Your certificate doesn't give access to this service."
     SERVICE_ALREADY_EXISTS = "A service with this name or hostname already exists."
     ACCESS_GROUP_ALREADY_EXISTS = "An access group with this name already exists."

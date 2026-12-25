@@ -72,8 +72,8 @@ Put the password of the super admin's JWK provisioner (`admin`, super admin `ste
 docker compose -f compose.attach.yml run --rm bootstrap
 ```
 
-It creates TinyPKI's provisioner `tinypki` and Step CA admin `tinypki-admin` (type `ADMIN`), makes sure the ACME
-provisioner `acme` exists, and prints the setup link for the first administrator. The password isn't stored
+It creates TinyPKI's provisioner `tinypki` and Step CA admin `tinypki-admin` (type `ADMIN`),
+and prints the setup link for the first administrator. The password isn't stored
 anywhere by TinyPKI; delete the file afterwards.
 
 ### Without remote provisioner management
@@ -99,16 +99,22 @@ always a part of it, also when it is 80. Set it in `ca.json`, restart Step CA, a
 
 `doctor` (below) shows both URLs when they differ.
 
-## Reverse proxy
+## Reverse proxies
 
-The bundled Caddy obtains its certificate from Step CA's ACME provisioner `acme`, so Step CA must be able to reach
-`TINYPKI_HOSTNAME` on port 80. This isn't needed for names ending with `.localhost`: TinyPKI issues their
-certificate itself (see "Hostname" in the setup guide). To use your own reverse proxy instead, start only the webapp
-and the frontend (`docker compose -f compose.attach.yml up -d webapp frontend`, published on `127.0.0.1:8080` and
-`127.0.0.1:8081`) and follow "Using TinyPKI with
-an external reverse proxy" in the setup guide; [services](services.md) can be published with the bundled Caddy only. The bundled Caddy doesn't publish Step CA's ACME provisioners here: clients
-connect to `STEPCA_URL`, as before. Don't publish the `webapp`'s port any further: everything but its
-public endpoints requires the proxy's token.
+As in the bundle, the panel and the extranet are apart, each behind a Caddy of its own: `caddy-admin`, by default at
+`https://admin.tinypki.localhost:8443` on this machine only, and `gateway`, at `https://TINYPKI_HOSTNAME`. See
+[Panel and extranet](setup-guide.md#panel-and-extranet) to change that. TinyPKI issues their certificates through its
+provisioner, so Step CA doesn't have to reach them.
+
+`caddy-admin` doesn't publish Step CA's ACME provisioners here: clients connect to `STEPCA_URL`, as before.
+
+To use your own reverse proxy instead, start only the webapp and the frontend
+(`docker compose -f compose.attach.yml up -d webapp frontend`) and follow
+[Using TinyPKI with an external reverse proxy](setup-guide.md#using-tinypki-with-an-external-reverse-proxy). They are
+published on `127.0.0.1`: the webapp on port `8080`, the panel's files on `8081` and the extranet's on `8082`
+(`TINYPKI_WEBAPP_PORT`, `TINYPKI_FRONTEND_PORT`, `TINYPKI_PORTAL_PORT`). [Services](services.md) can be published with the
+bundled `gateway` only. Don't publish the `webapp`'s port any further: everything but its public endpoints requires a proxy's
+token.
 
 ## Checking the setup
 

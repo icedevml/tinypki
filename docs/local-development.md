@@ -31,20 +31,21 @@ npm ci --ignore-scripts
 cp node_modules/swagger-ui-dist/swagger-ui-bundle.js node_modules/swagger-ui-dist/swagger-ui.css ../app/docs_assets/
 ```
 
-Requests other than `/public/...` must carry the reverse proxy's header (`X-TinyPKI-Proxy: <token> <certificate>`,
+Requests other than `/public/...` must carry a reverse proxy's header (`X-TinyPKI-Proxy: <token> <certificate>`,
 see `webapp/app/internal/proxy.py`), unless `UNSAFE_OVERRIDE_CLIENT_CN` is set.
 
 ## Frontend
 
-The web panel in `frontend/` is a React application (TypeScript, Vite, [Ant Design](https://ant.design)). It needs
-Node.js 24:
+`frontend/` has two React applications (TypeScript, Vite, [Ant Design](https://ant.design)): the panel in `src/`, and the
+extranet's pages in `portal/`, which use the same components but are built apart. They need Node.js 24:
 
 ```
 cd frontend
 npm ci
 npm run dev      # http://localhost:5173, forwards API requests to the webapp on port 8080
+npm run dev:portal    # the extranet's pages instead
 npm test
-npm run build    # type check and production build into dist/
+npm run build    # type check and production build into dist/panel and dist/portal
 ```
 
 With `UNSAFE_OVERRIDE_CLIENT_CN` set in the webapp, no client certificate is needed. The API is described in
@@ -56,8 +57,8 @@ server's proxy takes care of that.
 
 ## End-to-end tests
 
-`tests/e2e/e2e.py` starts the bundle (twice) and the attach mode in their own compose projects (ports 19000-19448) and
-goes through installation, onboarding of the first administrator, sign-in, direct requests to the webapp without
+`tests/e2e/e2e.py` starts the bundle (twice) and the attach mode in their own compose projects (ports 19000-19451) and
+goes through installation, the separation of the panel and the extranet, onboarding of the first administrator, sign-in, direct requests to the webapp without
 the reverse proxy, Step CA's configuration, administrators, revocation, the CRL, doctor, backup and restore, the
 rate limit, attaching to a separate Step CA, and operators, identity providers and one-time codes, for which
 `tests/e2e/mock_services.py` plays an OpenID Connect and an OAuth 2.0 provider, an SMTP server and Twilio, and services behind the reverse proxy

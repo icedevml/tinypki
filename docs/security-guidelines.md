@@ -2,7 +2,7 @@
 
 1. If you wish to expose Step CA to the public internet directly, we recommend to hide it behind a reverse proxy and only allow whitelisted endpoints to pass through.
    For example, if you only need to expose ACME provisioner to the public internet, the reverse proxy shouldn't allow anything apart from `/acme/<provisioner>/` routes.
-   The bundled Caddy does that, once you create an ACME provisioner: see [ACME for servers](setup-guide.md#acme-for-servers) for who can
+   The panel's Caddy does that, once you create an ACME provisioner: see [ACME for servers](setup-guide.md#acme-for-servers) for who can
    obtain certificates then, and how to limit it.
 2. Make sure that none of your JWK provisioners is using a weak (<32 characters secure random) password. As per Step CA design, the provisioner configuration
    is remotely and publicly discoverable. In consequence, passwords for JWK provisioners may be offline brute-forced, so make sure to use really strong values everywhere.
@@ -24,8 +24,10 @@
    to Step CA's API, they can act as a super admin. Treat every TinyPKI administrator as someone who controls the
    CA, give the role only to people you would also give Step CA's super admin to, and keep Step CA's API
    unreachable for everyone else (the bundle publishes it on `127.0.0.1` only).
-5. Never expose the `webapp` container's port to anything but the reverse proxy. The proxy authenticates itself and
-   passes the verified client certificate in the `X-TinyPKI-Proxy` header; `webapp` trusts whoever knows that token.
+5. Never expose the `webapp` container's port to anything but the reverse proxies. They authenticate themselves and
+   pass the verified client certificate in the `X-TinyPKI-Proxy` header; `webapp` trusts whoever knows the token. The extranet's
+   token opens only what the extranet offers. The panel's token opens everything, so never give it to a reverse proxy that
+   faces the Internet.
 6. Removing a TinyPKI administrator revokes their certificates, and an administrator invitation is refused while
    valid certificates with the same name exist: administrators are recognized by the name in their certificate.
    Only certificates of provisioners allowed for signing in count, by default those of `tinypki`, whose key only TinyPKI
@@ -49,12 +51,17 @@
 10. The API documentation (`/public/docs`) and the panel load nothing from other hosts, so TinyPKI works without
     access to the Internet. It connects to other hosts only for what you configure: identity providers, SMTP, Twilio and a
     public ACME server.
-
 11. Turn off what you don't use: identity providers, certificates without an invitation, or invitations. A one-time code can
     be made obligatory for every certificate. See [Feature switches](feature-switches.md).
 12. [Services behind the reverse proxy](services.md) trust it to tell them who somebody is. Make sure that nobody can connect to
     them past it. Publishing a service gives people on the Internet a way into your network, and every TinyPKI administrator can
-    publish anything that Caddy can reach: if that's too much, limit what Caddy's container can connect to with a firewall, or
+    publish anything that `gateway` can reach: if that's too much, limit what this container can connect to with a firewall, or
     set `TINYPKI_DISABLE_GATEWAY`.
+13. Only the extranet needs to be reachable from the Internet. Keep the panel on a VPN or an SSH tunnel, as it is by default: see
+    [Panel and extranet](setup-guide.md#panel-and-extranet). Whoever took over the extranet's reverse proxy could still see what
+    passes through it: codes of invitations, keys of certificates that the server generates, and everything people do in published
+    services, where they could also pretend to be anybody. If that happens, create the container anew
+    (`docker compose up -d --force-recreate gateway`) and revoke certificates issued at that time. Its token is of use only to
+    somebody who can connect to `webapp`.
 
 Also see [Production considerations when running a certificate authority server](https://smallstep.com/docs/step-ca/certificate-authority-server-production/) article.

@@ -9,7 +9,8 @@ from urllib.parse import urlsplit
 
 from fastapi import Request
 
-from ..config import TINYPKI_PUBLIC_URL
+from .proxy import Proxy, sending_proxy
+from ..config import TINYPKI_ADMIN_URL, TINYPKI_PUBLIC_URL
 
 _SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
@@ -29,4 +30,6 @@ def is_cross_site(request: Request) -> bool:
     if not origin:
         return False
 
-    return origin != TINYPKI_PUBLIC_URL and urlsplit(origin).netloc != request.headers.get("host")
+    # the portal and the panel are different sites for each other
+    own = TINYPKI_PUBLIC_URL if sending_proxy(request) is Proxy.EXTRANET else TINYPKI_ADMIN_URL
+    return origin != own and urlsplit(origin).netloc != request.headers.get("host")

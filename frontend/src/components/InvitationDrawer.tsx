@@ -2,7 +2,7 @@ import {DeleteOutlined, PlusOutlined} from "@ant-design/icons";
 import {Alert, Button, Card, Descriptions, Drawer, Flex, Form, Input, Select, Space, Typography} from "antd";
 import {useState} from "react";
 
-import {useBlueprints, useCreateInvitation, useInvitationOptions} from "../api/queries";
+import {useBlueprints, useCreateInvitation, useInvitationOptions, useMe} from "../api/queries";
 import type {Blueprint, CreatedInvitation, InvitationCreate} from "../api/types";
 import {SAN_PLACEHOLDERS, SAN_TYPES, sanProblem, type SanType} from "../lib/san";
 import {DurationInput} from "./DurationInput";
@@ -252,7 +252,7 @@ function InvitationForm({blueprints, onCreated}: {
 }
 
 function InvitationResult({invitation}: { invitation: CreatedInvitation }) {
-    const url = `${window.location.origin}/access`;
+    const url = `${useMe().data?.portal_url ?? window.location.origin}/access`;
 
     return (
         <Space orientation="vertical" size="large" style={{width: "100%"}}>

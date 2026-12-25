@@ -12,7 +12,7 @@ from jwcrypto.jwk import JWK
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
-from ..config import (STEPCA_URL, TINYPKI_ACME_URL, TINYPKI_CA_BUNDLE_DIR, TINYPKI_CRL_URL, TINYPKI_MANAGED_PROVISIONER,
+from ..config import (STEPCA_URL, TINYPKI_ACME_URL, TINYPKI_ADMIN_URL, TINYPKI_CRL_URL, TINYPKI_MANAGED_PROVISIONER,
                       TINYPKI_PUBLIC_URL, TINYPKI_STEP_ADMIN_SUBJECT)
 from ..dbmodels.tinypki import TinyJWKProvisioner
 from ..dependencies import get_session
@@ -21,7 +21,8 @@ from ..internal.api_examples import ENCRYPTED_KEY, PROVISIONER_JWK, X509_TEMPLAT
 from ..internal.exc import ProvisionerNotFound, TinyPKIError, TinyPKIErrorReason
 from ..internal.provisioner_store import save_provisioner
 from ..internal.reserved_names import forget_reserved_names
-from ..internal.server_cert import local_hostname
+from ..internal.gateway_config import issued_hostnames
+from ..internal.server_cert import own_certificates
 from ..internal.step_admin import tinypki_admin_client, verify_own_access
 from ..internal.step_ca_config import (
     DEFAULT_SSH_TEMPLATE, NO_POLICY, ACMESettings, CertificateUsage, Claims, GenerateKey, ImportKey, JWKInfo, NamePolicy,
@@ -54,8 +55,6 @@ AdminId = Annotated[str, Path(examples=["9d8c1a52-6f0e-4b57-8a35-0c1f7e2b4d96"])
 # one change at a time: provisioners are read, modified and written back as a whole
 _write_lock = asyncio.Lock()
 
-# the provisioner Caddy obtains the panel's certificate from
-PROXY_ACME_PROVISIONER = "acme"
 
 
 def _error(status_code: int, reason: TinyPKIErrorReason, message: Optional[str] = None) -> TinyPKIError:
@@ -181,11 +180,9 @@ class ProvisionerDetails(ProvisionerSummary):
     jwk: Optional[JWKInfo] = Field(description="null for ACME")
     acme: Optional[ACMESettings] = Field(examples=[None], description="null for JWK")
     acme_directory: Optional[str] = Field(
-        examples=[None], description="The address for ACME clients. null for JWK, and for the provisioner that the bundled "
-                                     "Caddy keeps to itself")
+        examples=[None], description="The address for ACME clients. null for JWK")
     webhooks: list[WebhookOut]
     key_locked: bool = Field(examples=[False], description="The key can't be changed here")
-    used_by_proxy: bool = Field(examples=[False], description="The bundled Caddy obtains the panel's certificate from it")
 
 
 class ProvisionerSettings(BaseModel):
@@ -303,13 +300,8 @@ def _key_obstacle(is_own: bool, admins: list[dict]) -> Optional[str]:
     return None
 
 
-def _used_by_proxy(record: dict) -> bool:
-    return (record["type"] == "ACME" and record["name"] == PROXY_ACME_PROVISIONER
-            and bool(TINYPKI_CA_BUNDLE_DIR) and not local_hostname())
-
-
 def _acme_directory(record: dict) -> Optional[str]:
-    if record["type"] != "ACME" or (TINYPKI_ACME_URL and record["name"] == PROXY_ACME_PROVISIONER):
+    if record["type"] != "ACME":
         return None
 
     return f"{TINYPKI_ACME_URL or STEPCA_URL + '/acme'}/{quote(record['name'], safe='')}/directory"
@@ -319,8 +311,8 @@ def _required_usages(record: dict, is_own: bool, admins: list[dict]) -> list[Cer
     """What TinyPKI and Step CA need the provisioner's certificates for."""
     usages = []
 
-    # the panel's certificate
-    if _used_by_proxy(record) or (is_own and TINYPKI_CA_BUNDLE_DIR and local_hostname()):
+    # the reverse proxies' certificates
+    if is_own and own_certificates():
         usages.append("server")
 
     # signing in to the panel and to Step CA's admin API
@@ -353,7 +345,6 @@ async def _details(client: StepAdminClient, session: Session, record: dict) -> P
         acme=None if is_jwk else acme_from_step(data.get("ACME") or {}),
         acme_directory=_acme_directory(record),
         webhooks=[webhook_from_step(w) for w in record.get("webhooks") or []],
-        used_by_proxy=_used_by_proxy(record),
     )
 
 
@@ -695,24 +686,25 @@ async def route_delete_webhook(name: Name, webhook_name: HookName, request: Requ
 
 class RequiredName(BaseModel):
     name: str = Field(examples=["tinypki-admin"])
-    reason: Literal["STEP_ADMIN", "PANEL"] = Field(examples=["STEP_ADMIN"])
+    reason: Literal["STEP_ADMIN", "TINYPKI", "SERVICE"] = Field(examples=["STEP_ADMIN"])
 
 
 class PolicyResponse(BaseModel):
     policy: Optional[NamePolicy] = Field(description="null: any name is allowed")
     required_names: list[RequiredName] = Field(
         examples=[[{"name": "step", "reason": "STEP_ADMIN"}, {"name": "tinypki-admin", "reason": "STEP_ADMIN"},
-                   {"name": "pki.example.com", "reason": "PANEL"}]],
+                   {"name": "pki.example.com", "reason": "TINYPKI"}]],
         description="DNS names an X.509 policy has to allow: Step CA's administrators (Step CA refuses a policy that "
-                    "locks them out) and the panel's host name (its certificate couldn't be renewed)")
+                    "locks them out), and hostnames of TinyPKI and of services whose certificates it issues")
 
 
 async def _policy_response(client: StepAdminClient) -> PolicyResponse:
     policy, admins = await client.get_policy(), await client.list_admins()
     names = [RequiredName(name=s, reason="STEP_ADMIN") for s in sorted({a["subject"] for a in admins})]
 
-    if host := urlsplit(TINYPKI_PUBLIC_URL or "").hostname:
-        names.append(RequiredName(name=host, reason="PANEL"))
+    own = {urlsplit(url or "").hostname for url in (TINYPKI_PUBLIC_URL, TINYPKI_ADMIN_URL)} - {None}
+    names += [RequiredName(name=host, reason="TINYPKI") for host in sorted(own)]
+    names += [RequiredName(name=host, reason="SERVICE") for host in await asyncio.to_thread(issued_hostnames)]
 
     return PolicyResponse(policy=policy_from_step(policy), required_names=names)
 

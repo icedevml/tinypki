@@ -20,7 +20,9 @@ def derive_token(master_secret: str, purpose: str) -> str:
     return base64.urlsafe_b64encode(derive_key(master_secret, purpose)).decode("ascii").rstrip("=")
 
 
+# one for each reverse proxy, because they may do different things (internal/proxy.py)
 PROXY_AUTH_PURPOSE = "proxy-auth/v1"
+GATEWAY_AUTH_PURPOSE = "gateway-auth/v1"
 
 # uid/gid of the users the official images run as
 UID_ROOT = 0
@@ -75,9 +77,11 @@ def generate_secrets(root: str, *, attach: bool = False) -> list[str]:
         db/postgres_password      PostgreSQL superuser
         db/stepca_password        password of the "stepca" database role
         db/tinypki_password       password of the "tinypki" database role
-        caddy/proxy_auth_token    token of the X-TinyPKI-Proxy header, derived from the master secret
+        caddy-admin/proxy_auth_token, gateway/proxy_auth_token
+                                  the panel's and the extranet's token of the X-TinyPKI-Proxy header, derived from the
+                                  master secret
 
-    With attach=True only webapp/tinypki_secret and caddy/proxy_auth_token are created.
+    With attach=True only webapp/tinypki_secret and the tokens are created.
     """
     created = []
 
@@ -100,12 +104,12 @@ def generate_secrets(root: str, *, attach: bool = False) -> list[str]:
             created.append(rel)
 
     master = canonical("webapp/tinypki_secret", UID_TINYPKI)
+    copy("caddy-admin/proxy_auth_token", derive_token(master, PROXY_AUTH_PURPOSE), UID_ROOT)
+    copy("gateway/proxy_auth_token", derive_token(master, GATEWAY_AUTH_PURPOSE), UID_ROOT)
 
     if attach:
         # attach mode (compose.attach.yml): Step CA and the databases are managed elsewhere
-        copy("caddy/proxy_auth_token", derive_token(master, PROXY_AUTH_PURPOSE), UID_ROOT)
-
-        for directory in ("webapp", "caddy"):
+        for directory in ("webapp", "caddy-admin", "gateway"):
             os.chmod(os.path.join(root, directory), 0o755)
 
         return created
@@ -118,9 +122,8 @@ def generate_secrets(root: str, *, attach: bool = False) -> list[str]:
     copy("webapp/db_password", tinypki_db, UID_TINYPKI)
     copy("ca/db_password", stepca_db, UID_STEP)
     copy("bootstrap/stepca_password", ca_password, UID_TINYPKI)
-    copy("caddy/proxy_auth_token", derive_token(master, PROXY_AUTH_PURPOSE), UID_ROOT)
 
-    for directory in ("webapp", "bootstrap", "ca", "db", "caddy"):
+    for directory in ("webapp", "bootstrap", "ca", "db", "caddy-admin", "gateway"):
         os.chmod(os.path.join(root, directory), 0o755)
 
     return created

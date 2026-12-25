@@ -6,8 +6,7 @@ password once, to:
   1. create the JWK provisioner "tinypki" with a template and max certificate duration; its private
      key is generated here and stored only in TinyPKI's database (encrypted at rest),
   2. create a Step CA admin (type ADMIN, not SUPER_ADMIN) bound to that provisioner, so that TinyPKI
-     can manage provisioners later with short-lived certificates it issues to itself,
-  3. make sure an ACME provisioner exists (used by the reverse proxy for the panel's certificate).
+     can manage provisioners later with short-lived certificates it issues to itself.
 With rotate_admin_key (the bundle, whose Step CA is new), the super admin's provisioner first gets a P-384 key,
 encrypted with the same password, instead of the P-256 one that Step CA creates.
 
@@ -53,7 +52,6 @@ logger = structlog.stdlib.get_logger(LOG_NAME)
 
 MANAGED_PROVISIONER = TINYPKI_MANAGED_PROVISIONER
 DEFAULT_FIRST_ADMIN = "tinyadmin"
-ACME_PROVISIONER = "acme"
 ADMIN_BLUEPRINT = "admin"
 MAX_ADMIN_VALIDITY = "1y"
 
@@ -229,19 +227,6 @@ async def _rotate_admin_key(sa: StepAdminClient, provisioner: dict, opts: Bootst
     return True
 
 
-async def _ensure_acme_provisioner(sa: StepAdminClient, result: BootstrapResult) -> None:
-    if await sa.get_provisioner(ACME_PROVISIONER):
-        return
-
-    await sa.create_provisioner({
-        "type": "ACME",
-        "name": ACME_PROVISIONER,
-        "details": {"ACME": {}},
-        "claims": {"x509": {"enabled": True, "durations": {}}, "ssh": {"enabled": False}},
-    })
-    result.actions.append(f"Created ACME provisioner '{ACME_PROVISIONER}'")
-
-
 async def _ensure_step_admin(sa: StepAdminClient, provisioner: dict, result: BootstrapResult) -> None:
     remote = await sa.get_provisioner(MANAGED_PROVISIONER)
     prov_id = remote["id"]
@@ -395,7 +380,6 @@ async def bootstrap(opts: BootstrapOptions) -> BootstrapResult:
 
         provisioner = await _ensure_managed_provisioner(superadmin, opts, result)
         await _ensure_step_admin(superadmin, provisioner, result)
-        await _ensure_acme_provisioner(superadmin, result)
 
         # make sure TinyPKI can act as its own admin from now on
         own = await tinypki_admin_client(provisioner)

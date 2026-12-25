@@ -18,6 +18,10 @@ export interface Me {
     /** null: the certificate is valid, but doesn't give access to the panel. */
     role: PanelRole | null;
     landing_url: string | null;
+    /** Where people get certificates and find their services. */
+    portal_url: string | null;
+    /** null for those without access to the panel. */
+    panel_url: string | null;
     /** Services behind the reverse proxy that the certificate gives access to. */
     services: { name: string; url: string }[];
     disabled_features: Feature[];
@@ -426,7 +430,6 @@ export interface StepProvisionerDetails extends StepProvisioner, ProvisionerSett
     webhooks: Webhook[];
     /** The key can't be changed in TinyPKI. */
     key_locked: boolean;
-    used_by_proxy: boolean;
 }
 
 export interface NameRules<Names> {
@@ -445,7 +448,7 @@ export interface NamePolicy {
 
 export interface NamePolicyResponse {
     policy: NamePolicy | null;
-    required_names: { name: string; reason: "STEP_ADMIN" | "PANEL" }[];
+    required_names: { name: string; reason: "STEP_ADMIN" | "TINYPKI" | "SERVICE" }[];
 }
 
 export type StepAdminType = "ADMIN" | "SUPER_ADMIN";

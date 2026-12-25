@@ -28,8 +28,7 @@ if [ ! -f "$CONFIG" ]; then
     --provisioner "${STEPCA_INIT_PROVISIONER:-admin}" \
     --password-file "$PASSWORD_FILE" \
     --provisioner-password-file "$PASSWORD_FILE" \
-    --deployment-type standalone \
-    --acme >/dev/null
+    --deployment-type standalone >/dev/null
 
   edit_config --arg url "$(db_url)" --arg name "$STEPCA_DB_NAME" '
     .db = {type: "postgresql", dataSource: $url, database: $name}

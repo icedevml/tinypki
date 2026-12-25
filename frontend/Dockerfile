@@ -10,4 +10,5 @@ FROM caddy:2.11.9-alpine
 COPY Caddyfile /etc/caddy/Caddyfile
 COPY --from=build /app/dist /srv
 USER nobody
-EXPOSE 8080
+# the panel and the portal
+EXPOSE 8080 8081

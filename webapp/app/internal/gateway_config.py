@@ -1,12 +1,13 @@
 """
-The part of the bundled reverse proxy's configuration that publishes services (see gateway.py for who can use them).
+The part of the gateway's configuration that publishes services (see gateway.py for who can use them). The gateway is the
+extranet's reverse proxy, a Caddy of its own; the panel has another one, whose configuration never changes.
 
-TinyPKI writes it to TINYPKI_CA_BUNDLE_DIR, next to Step CA's certificates, and Caddy imports it and reloads it when it
+TinyPKI writes it to TINYPKI_GATEWAY_DIR, next to Step CA's certificates, and Caddy imports it and reloads it when it
 changes (see compose.yml). Everything that comes from an administrator is validated so strictly that it can't be anything
 but a value in this file. Every request first goes to TinyPKI; if it doesn't answer, nobody gets through.
 
 The certificates for the services' hostnames are from the public CA that Caddy is configured with. Without one, TinyPKI
-issues them itself: Step CA would have to reach every hostname to validate it.
+issues them itself (server_cert.py).
 """
 import asyncio
 import base64
@@ -27,8 +28,8 @@ from .access import GATEWAY_PATH
 from .exc import NoDefaultProvisioner
 from .features import DISABLED, Feature
 from .gateway import forget_decisions, service_url
-from .server_cert import ensure_server_cert
-from ..config import LOG_NAME, PUBLIC_ACME, STEPCA_URL, TINYPKI_CA_BUNDLE_DIR, TINYPKI_PUBLIC_URL
+from .server_cert import ensure_server_cert, is_issued_here
+from ..config import LOG_NAME, STEPCA_URL, TINYPKI_ADMIN_URL, TINYPKI_GATEWAY_DIR, TINYPKI_PUBLIC_URL
 from ..dbmodels.tinypki import Service
 from ..dependencies import engine
 
@@ -48,17 +49,21 @@ _HOSTNAME = re.compile(rf"{_LABEL}(\.{_LABEL})+")
 # names of containers may have underscores
 _UPSTREAM_HOST = re.compile(r"[a-z0-9]([a-z0-9_.-]{0,251}[a-z0-9])?")
 # services of the bundle itself. The reverse proxy is trusted by some of them
-_OWN_HOSTS = {"webapp", "frontend", "ca", "db", "caddy", "secrets", "bootstrap"}
+_OWN_HOSTS = {"webapp", "frontend", "ca", "db", "caddy-admin", "gateway", "secrets", "bootstrap"}
 
 
 # --- validation ---
+
+def _own_hostnames() -> set[str]:
+    return {(urlsplit(url or "").hostname or "").lower() for url in (TINYPKI_PUBLIC_URL, TINYPKI_ADMIN_URL)}
+
 
 def _hostname(value: str) -> str:
     value = value.lower().removesuffix(".")
 
     if len(value) > 253 or not _HOSTNAME.fullmatch(value) or value.rpartition(".")[2].isdigit():
         raise ValueError("expected a complete hostname, e.g. grafana.example.com")
-    if value == (urlsplit(TINYPKI_PUBLIC_URL or "").hostname or "").lower():
+    if value in _own_hostnames():
         raise ValueError("this is TinyPKI's own hostname")
 
     return value
@@ -81,7 +86,7 @@ def _check_host(host: str) -> None:
         if address.is_loopback or address.is_unspecified or address.is_link_local or address.is_multicast:
             raise ValueError(f"{host} can't be the address of a service")
 
-    if host in _OWN_HOSTS or host == (urlsplit(STEPCA_URL).hostname or "").lower():
+    if host in _OWN_HOSTS | _own_hostnames() or host == (urlsplit(STEPCA_URL).hostname or "").lower():
         raise ValueError(f"\"{host}\" is a part of TinyPKI, which must not be published")
 
 
@@ -127,11 +132,6 @@ Certificates = Annotated[str, _STRIP, AfterValidator(_certificates)]
 
 # --- Caddy's configuration ---
 
-def has_own_certificate(hostname: str) -> bool:
-    """Whether TinyPKI issues it, and not the public CA."""
-    return not PUBLIC_ACME or hostname.endswith(".localhost")
-
-
 def certificate_file(hostname: str) -> str:
     return f"service-{hashlib.sha256(hostname.encode('ascii')).hexdigest()[:16]}.pem"
 
@@ -154,7 +154,7 @@ def _transport(service: Service) -> str:
 def render_service(service: Service, directory: str) -> str:
     host = service.hostname
     pem = os.path.join(directory, certificate_file(host))
-    files = f" {pem} {pem}" if has_own_certificate(host) else ""
+    files = f" {pem} {pem}" if is_issued_here(host) else ""
     # programs that get headers as variables can't tell "-" from "_"
     removed = "\n".join(f"\t\trequest_header -{name}" for header in IDENTITY_HEADERS for name in (header, header.replace("-", "_")))
 
@@ -221,6 +221,11 @@ def _enabled_services() -> list[Service]:
         return list(session.exec(select(Service).where(Service.enabled).order_by(Service.hostname)).all())
 
 
+def issued_hostnames() -> list[str]:
+    """Hostnames of services for which TinyPKI issues the certificates."""
+    return [s.hostname for s in _enabled_services() if is_issued_here(s.hostname)] if TINYPKI_GATEWAY_DIR else []
+
+
 _lock = asyncio.Lock()
 # hostname -> why it isn't published
 problems: dict[str, str] = {}
@@ -230,7 +235,7 @@ async def publish_services() -> None:
     """Write the configuration, after issuing the certificates it needs. Services without one are left out."""
     forget_decisions()
 
-    if not TINYPKI_CA_BUNDLE_DIR:
+    if not TINYPKI_GATEWAY_DIR:
         return
 
     async with _lock:
@@ -239,10 +244,10 @@ async def publish_services() -> None:
 
         for service in services:
             try:
-                if has_own_certificate(service.hostname):
-                    await ensure_server_cert(TINYPKI_CA_BUNDLE_DIR, service.hostname, certificate_file(service.hostname))
+                if is_issued_here(service.hostname):
+                    await ensure_server_cert(TINYPKI_GATEWAY_DIR, service.hostname, certificate_file(service.hostname))
 
-                published.append(render_service(service, TINYPKI_CA_BUNDLE_DIR))
+                published.append(render_service(service, TINYPKI_GATEWAY_DIR))
             except NoDefaultProvisioner:
                 found[service.hostname] = "TinyPKI has no provisioner to issue the certificate for this hostname with."
             except Exception as e:  # noqa: a service mustn't stop the others from being published
@@ -253,14 +258,14 @@ async def publish_services() -> None:
         problems.clear()
         problems.update(found)
 
-        if await asyncio.to_thread(_write, TINYPKI_CA_BUNDLE_DIR, "\n".join(published)):
+        if await asyncio.to_thread(_write, TINYPKI_GATEWAY_DIR, "\n".join(published)):
             logger.info("Wrote the reverse proxy's configuration of services", services=len(published))
 
         needed = {certificate_file(s.hostname) for s in services}
 
-        for name in os.listdir(TINYPKI_CA_BUNDLE_DIR):
+        for name in os.listdir(TINYPKI_GATEWAY_DIR):
             if re.fullmatch(r"service-[0-9a-f]{16}\.pem", name) and name not in needed:
-                os.remove(os.path.join(TINYPKI_CA_BUNDLE_DIR, name))
+                os.remove(os.path.join(TINYPKI_GATEWAY_DIR, name))
 
 
 async def keep_services_published() -> None:
@@ -280,8 +285,8 @@ def problem_of(service: Service) -> Optional[str]:
     if Feature.GATEWAY in DISABLED or not service.enabled:
         return None
 
-    if not TINYPKI_CA_BUNDLE_DIR:
-        return "TINYPKI_CA_BUNDLE_DIR isn't set: only the bundled reverse proxy can publish services."
+    if not TINYPKI_GATEWAY_DIR:
+        return "TINYPKI_GATEWAY_DIR isn't set: only the bundled reverse proxy can publish services."
 
     return problems.get(service.hostname)
 
@@ -291,7 +296,7 @@ def unpublished() -> tuple[int, list[str]]:
     services = _enabled_services()
 
     try:
-        with open(os.path.join(TINYPKI_CA_BUNDLE_DIR or "", FILE_NAME)) as f:
+        with open(os.path.join(TINYPKI_GATEWAY_DIR or "", FILE_NAME)) as f:
             lines = set(f.read().splitlines())
     except FileNotFoundError:
         lines = set()

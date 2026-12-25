@@ -5,19 +5,29 @@ What users of the panel may do. Every endpoint outside of /public/ is for admini
 from fastapi import Request
 
 from .exc import TinyPKIError, TinyPKIErrorReason
+from .proxy import Proxy, sending_proxy
 from ..dbmodels.tinypki import AdminRole
 
 # the only one for certificates that don't give access to the panel: it tells their owners so
 ME_PATH = "/api/me"
-
-
-# asked by the reverse proxy about requests to services behind it; checks the client certificate itself
+# asked by the extranet's reverse proxy about requests to services behind it; checks the client certificate itself
 GATEWAY_PATH = "/internal/gateway/authorize"
 
 
 def is_public_path(request: Request) -> bool:
     # the path as the router sees it; request.url is built from the Host header, which the client controls
     return request.scope["path"].startswith("/public/")
+
+
+def check_proxy(request: Request) -> None:
+    """The extranet's reverse proxy can only use what the extranet consists of, even with an administrator's certificate."""
+    path = request.scope["path"]
+
+    if sending_proxy(request) is Proxy.EXTRANET:
+        if not (path.startswith("/public/api/") or path in ("/public/healthz", ME_PATH, GATEWAY_PATH)):
+            raise TinyPKIError(403, TinyPKIErrorReason.NOT_ON_EXTRANET)
+    elif path == GATEWAY_PATH:
+        raise TinyPKIError(401, TinyPKIErrorReason.PROXY_AUTH_INVALID)
 
 
 def operator_access(endpoint):

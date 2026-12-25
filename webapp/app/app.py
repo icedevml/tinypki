@@ -9,16 +9,16 @@ from starlette.responses import JSONResponse
 from .middleware import StructLogMiddleware, app_logger
 from .custom_logger import setup_logging
 from .config import LOG_JSON_FORMAT, LOG_LEVEL
-from .config import UNSAFE_OVERRIDE_CLIENT_CN, TINYPKI_CA_BUNDLE_DIR
+from .config import UNSAFE_OVERRIDE_CLIENT_CN, TINYPKI_ADMIN_DIR, TINYPKI_GATEWAY_DIR
 from .dbmodels.tinypki import AdminRole
 from .indexer import indexer
-from .internal.access import GATEWAY_PATH, ME_PATH, check_role, is_public_path
+from .internal.access import GATEWAY_PATH, ME_PATH, check_proxy, check_role, is_public_path
 from .internal.api_examples import AUTH_ERRORS, VALIDATION_ERROR
 from .internal.client_auth import authenticate_client_cert
 from .internal.cross_site import is_cross_site
 from .internal.gateway_config import keep_services_published
 from .internal.proxy import client_address, forwarded_client_cert
-from .internal.server_cert import keep_server_cert, local_hostname, try_ensure_server_cert
+from .internal.server_cert import keep_server_certs, own_certificates, try_ensure_server_cert
 from .stepapi.ca_fingerprint import write_ca_bundle
 from .internal.exc import TinyPKIError, TinyPKIErrorReason
 from .routers import public_api_proxy, public_api_redeem, api_x509, api_blueprints, api_invitations, api_admins, \
@@ -33,11 +33,13 @@ setup_logging(json_logs=LOG_JSON_FORMAT, log_level=LOG_LEVEL)
 
 @asynccontextmanager
 async def app_lifespan(_app: FastAPI):
-    if TINYPKI_CA_BUNDLE_DIR:
+    if directories := [d for d in (TINYPKI_ADMIN_DIR, TINYPKI_GATEWAY_DIR) if d]:
         for attempt in range(10):
             try:
-                await write_ca_bundle(TINYPKI_CA_BUNDLE_DIR)
-                app_logger.info("Wrote Step CA certificates for the reverse proxy", directory=TINYPKI_CA_BUNDLE_DIR)
+                for directory in directories:
+                    await write_ca_bundle(directory)
+
+                app_logger.info("Wrote Step CA certificates for the reverse proxies", directories=directories)
                 break
             except Exception as e:  # noqa
                 app_logger.warning("Unable to write Step CA certificates, retrying", error=f"{e.__class__.__name__}: {e}")
@@ -45,12 +47,14 @@ async def app_lifespan(_app: FastAPI):
 
     tasks = [asyncio.create_task(indexer.run_forever())]
 
-    if TINYPKI_CA_BUNDLE_DIR and (hostname := local_hostname()):
-        # before the application is ready, so that the reverse proxy starts with a certificate for this hostname
-        await try_ensure_server_cert(TINYPKI_CA_BUNDLE_DIR, hostname)
-        tasks.append(asyncio.create_task(keep_server_cert(TINYPKI_CA_BUNDLE_DIR, hostname)))
+    if certificates := own_certificates():
+        # before the application is ready, so that the reverse proxies start with their certificates
+        for directory, hostname in certificates:
+            await try_ensure_server_cert(directory, hostname)
 
-    if TINYPKI_CA_BUNDLE_DIR:
+        tasks.append(asyncio.create_task(keep_server_certs()))
+
+    if TINYPKI_GATEWAY_DIR:
         tasks.append(asyncio.create_task(keep_services_published()))
 
     yield
@@ -91,7 +95,13 @@ async def check_client_cert(request: Request, call_next):
     request.state.is_debug = False
     request.state.auth_client_cert = None
 
-    # the reverse proxy asks about people who mostly have no access to the panel
+    try:
+        check_proxy(request)
+    except TinyPKIError as e:
+        app_logger.warning("Request refused", reason=e.reason.name, path=request.scope["path"], client=client_address(request))
+        return e.to_response()
+
+    # the gateway asks about people who mostly have no access to the panel
     if is_public_path(request) or request.scope["path"] == GATEWAY_PATH:
         return await call_next(request)
 

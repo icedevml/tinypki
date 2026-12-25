@@ -44,7 +44,7 @@ function Rules({path, fields}: { path: string[]; fields: readonly (readonly [str
     );
 }
 
-const REASONS = {STEP_ADMIN: "CA administrator", PANEL: "this panel"};
+const REASONS = {STEP_ADMIN: "CA administrator", TINYPKI: "TinyPKI", SERVICE: "service"};
 
 function PolicyForm({data}: { data: NamePolicyResponse }) {
     const {message} = App.useApp();
@@ -96,8 +96,8 @@ function PolicyForm({data}: { data: NamePolicyResponse }) {
                                                <Tag key={`${n.reason}/${n.name}`} style={{margin: 0}}>{n.name} ({REASONS[n.reason]})</Tag>
                                            ))}
                                        </Flex>
-                                       Step CA refuses a policy that locks out its administrators. Without its own name, the
-                                       panel's certificate couldn't be renewed.
+                                       Step CA refuses a policy that locks out its administrators. Without the others,
+                                       certificates of TinyPKI and of published services couldn't be renewed.
                                    </Flex>
                                }/>
                     )}
