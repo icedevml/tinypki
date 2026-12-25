@@ -66,7 +66,7 @@ async def app_lifespan(_app: FastAPI):
 app = FastAPI(
     title="TinyPKI",
     description="Live index of all X.509 Certificates in Step CA queryable via API, easy human onboarding with in-browser CSR generation.",
-    version="3.0.0",
+    version="4.0.0",
     # served by routers/public_docs.py, from files in the image
     docs_url=None,
     redoc_url=None,
