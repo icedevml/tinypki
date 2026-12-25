@@ -432,6 +432,19 @@ def test_bundle(args, workdir: str) -> None:
                 reached = [a for a, ok in zip(attempts, pool.map(lambda a: reaches(*a), attempts)) if ok]
             check(reached == [(proxy, "dmz", 8080) for proxy in proxies[:2]], f"connections from the extranet: {reached}")
 
+            # nor does the intranet's side reach more than it needs
+            attempts = [(name, *target) for name in ("caddy-admin", "frontend")
+                        for target in (("webapp", 8080), ("frontend", 8080), ("ca", 9000), ("db", 5432), ("dmz", 8080))]
+            with ThreadPoolExecutor(len(attempts)) as pool:
+                reached = [a for a, ok in zip(attempts, pool.map(lambda a: reaches(*a), attempts)) if ok]
+            check(reached == [("caddy-admin", "webapp", 8080), ("caddy-admin", "frontend", 8080), ("caddy-admin", "ca", 9000),
+                              ("frontend", "webapp", 8080), ("frontend", "frontend", 8080)], f"connections of the panel: {reached}")
+
+            for container in json.loads(run(["docker", "inspect", *dc("ps", "-a", "-q").stdout.split()]).stdout):
+                name, host = container["Config"]["Labels"]["com.docker.compose.service"], container["HostConfig"]
+                check(host["CapDrop"] == ["ALL"] and "no-new-privileges:true" in host["SecurityOpt"], f"privileges of {name}: {host}")
+                check(host["ReadonlyRootfs"] == (name in ("secrets", "ca", "bootstrap", "webapp", "frontend", "dmz")), f"{name}: read-only")
+
             for proxy, other in zip(proxies, ("gateway", "portal")):
                 files = dc("exec", "-T", proxy, "find", "/run/tinypki", "/run/secrets").stdout
                 check("admin" not in files and f"tinypki/{other}" not in files and files.count("token") == 1, f"files of {proxy}: {files}")

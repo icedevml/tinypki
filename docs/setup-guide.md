@@ -86,6 +86,28 @@ the services, and the other way around.
 What this doesn't protect from: correct requests still reach the `webapp` that holds the key of TinyPKI's provisioner. An
 error in how it handles them would still be serious, so keep TinyPKI up to date.
 
+### Networks and privileges
+
+Each service of the bundle is only in the Docker networks that it needs:
+
+| Network | Services | Way out |
+|---|---|---|
+| `database` | `db`, and what uses it: `ca`, `webapp`, `bootstrap`, `backup` | no |
+| `panel` | `caddy-admin`, `frontend`, `webapp` | no |
+| `intranet` | `caddy-admin` with its published port, and `ca`, whose [ACME server](#acme-for-servers) it publishes | yes |
+| `dmz` | `dmz`, `webapp` | no |
+| `extranet` | `caddy-portal`, `gateway`, `dmz` | no |
+| `edge` | `caddy-portal`, `gateway`, `caddy-http` with their published ports | yes |
+| `default` | `webapp`, `ca`; for identity providers, SMTP and Twilio, and for checks of ACME and webhooks | yes |
+
+So `caddy-admin` can't connect to the database, but it can to all of Step CA's API, not only to ACME. In the attach mode there is
+no `database` network, and `webapp` connects to your Step CA and database through `default`.
+
+All of them run without Linux capabilities, except for the few that the compose file names for a service, and can't gain any.
+`webapp`, `ca`, `frontend`, `dmz`, `bootstrap` and `secrets` also have a read-only file system, apart from their volumes and
+`/tmp`; Compose can't do that for services that get their configuration from the compose file. If you add a service or a
+`compose.override.yml`, connect it to the networks it needs: the database isn't in `default` any more.
+
 ### Name of the CA
 
 `TINYPKI_CA_NAME` becomes a part of the CA's certificates: `Example Ltd Root CA` and `Example Ltd Intermediate CA`. It is

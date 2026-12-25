@@ -15,7 +15,15 @@ UNSAFE_OVERRIDE_CLIENT_CN={"Common Name": "tinyadmin"}
 `UNSAFE_OVERRIDE_CLIENT_CN` turns authentication off. With `"Role": "OPERATOR"` or `"Role": null` in it, you see the panel as
 an operator or as somebody without access.
 
-The database password is in the `secrets` volume (`db/tinypki_password`). Publish the `db` service's port to reach it.
+The database password is in the `secrets` volume (`db/tinypki_password`). To reach the `db` service, publish its port, which
+takes another network than its own internal one, in a `compose.override.yml` (with `-f`, if you use that option):
+
+```
+services:
+  db:
+    networks: [default]
+    ports: ["127.0.0.1:5432:5432"]
+```
 
 If Step CA keeps on throwing "401 Unauthorized" you may need to adjust `STEPCA_INIT_DNS_NAMES` (before the CA is
 initialized) to cover the exact hostname/IP that TinyPKI is using to connect to Step CA.
@@ -77,7 +85,7 @@ rate limit, attaching to a separate Step CA, and operators, identity providers a
 
 ```
 python3 tests/e2e/e2e.py              # builds the images from this repository
-python3 tests/e2e/e2e.py --only attach # or bundle, access, wildcard; they can run at the same time with --no-build
+python3 tests/e2e/e2e.py --only attach # or bundle, access, wildcard; two can run at the same time with --no-build
 python3 tests/e2e/e2e.py --keep       # keep the containers on failure
 ```
 

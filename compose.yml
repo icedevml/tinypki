@@ -63,12 +63,22 @@ x-healthcheck: &healthcheck
   start_period: 60s
   start_interval: 1s
 
+# Every service runs without capabilities (cap_drop), apart from the ones it's shown to need, and can't gain any
+# (no-new-privileges). The file system is read-only too, except where Compose has to write one of the configs below into it.
+# Each service is only in the networks that it needs; the "default" one is the way out. A new service that you add
+# here can't reach the database, unless you connect it to that network.
 services:
   # generates missing secrets, one directory per service; never replaces existing ones
   secrets:
     image: *tinypki-image
     # as root: the secrets are given to the users the services run as
     user: "0"
+    # nothing but what that takes; the root of the other containers has as little
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
     command: ["python3", "-m", "app.cli", "gen-secrets", "/secrets", "--writable-dir", "/run/tinypki/admin",
               "--writable-dir", "/run/tinypki/portal", "--writable-dir", "/run/tinypki/gateway"]
     volumes:
@@ -80,6 +90,11 @@ services:
   db:
     image: postgres:19.0-alpine
     restart: unless-stopped
+    # postgres; its image would start as root and need capabilities just to become this user
+    user: "70:70"
+    networks: [database]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     shm_size: 128mb
     environment:
       POSTGRES_PASSWORD_FILE: /run/secrets/db/postgres_password
@@ -104,6 +119,13 @@ services:
   ca:
     image: ghcr.io/icedevml/tinypki-ca:${TINYPKI_VERSION:-latest}
     restart: unless-stopped
+    networks: [default, database, intranet]
+    read_only: true
+    tmpfs: [/tmp]
+    # Step CA's program is marked as one that may use ports below 1024, and can't be started at all without this
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
     ports:
       - "127.0.0.1:${STEPCA_PORT:-9000}:9000"
     environment:
@@ -130,6 +152,11 @@ services:
   # one-off: database migrations and bootstrap; the only service that can read Step CA's admin password
   bootstrap:
     image: *tinypki-image
+    networks: [database]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     command: ["sh", "-c", "alembic upgrade head && python3 -m app.cli bootstrap --if-needed"]
     environment:
       <<: *tinypki-env
@@ -151,7 +178,11 @@ services:
   webapp:
     image: *tinypki-image
     restart: unless-stopped
-    networks: [default, dmz]
+    networks: [default, database, panel, dmz]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     environment:
       <<: [*tinypki-env, *webapp-options]
       # with a public CA, the extranet's certificates aren't issued by TinyPKI
@@ -180,6 +211,10 @@ services:
   frontend:
     image: ghcr.io/icedevml/tinypki-frontend:${TINYPKI_VERSION:-latest}
     restart: unless-stopped
+    networks: [panel]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     healthcheck:
       <<: *healthcheck
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
@@ -189,7 +224,12 @@ services:
   caddy-admin:
     image: caddy:2.11.9-alpine
     restart: unless-stopped
+    networks: [panel, intranet]
     entrypoint: ["sh", "/usr/local/bin/tinypki-caddy-start"]
+    # root without its usual powers, except for reading TinyPKI's files, which belong to another user
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
     environment:
       TINYPKI_ADMIN_HOSTNAME: "${TINYPKI_ADMIN_HOSTNAME:-admin.tinypki.localhost}"
       TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME:-tinypki.localhost}:${TINYPKI_PORTAL_PORT:-8443}"
@@ -381,6 +421,11 @@ services:
   backup:
     image: postgres:19.0-alpine
     profiles: ["tools"]
+    networks: [database]
+    # root, to read the files of all services, and to give the backup to the owner of the directory
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
     entrypoint: ["sh", "/usr/local/bin/tinypki-backup"]
     configs:
       - source: backup-script
@@ -398,6 +443,11 @@ services:
   restore:
     image: postgres:19.0-alpine
     profiles: ["tools"]
+    network_mode: none
+    # root, to restore the files with their owners; the database itself runs as postgres
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
     entrypoint: ["sh", "/usr/local/bin/tinypki-restore"]
     environment:
       POSTGRES_PASSWORD_FILE: /run/secrets/db/postgres_password
@@ -859,6 +909,14 @@ networks:
     internal: true
   # the dmz and the webapp
   dmz:
+    internal: true
+  # caddy-admin, with what the panel consists of: the frontend and the webapp
+  panel:
+    internal: true
+  # caddy-admin with its published port, and Step CA, whose ACME server it publishes
+  intranet:
+  # PostgreSQL, and the only ones that use it: Step CA, the webapp, bootstrap and backup
+  database:
     internal: true
 
 volumes:

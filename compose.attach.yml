@@ -67,11 +67,20 @@ x-healthcheck: &healthcheck
   start_period: 60s
   start_interval: 1s
 
+# Every service runs without capabilities (cap_drop), apart from the ones it's shown to need, and can't gain any
+# (no-new-privileges). The file system is read-only too, except where Compose has to write one of the configs below into it.
+# Each service is only in the networks that it needs; the "default" one is the way out and to Step CA and its database.
 services:
   secrets:
     image: *tinypki-image
     # as root: the secrets are given to the users the services run as
     user: "0"
+    # nothing but what that takes; the root of the other containers has as little
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
     command: ["python3", "-m", "app.cli", "gen-secrets", "--attach", "/secrets", "--writable-dir", "/run/tinypki/admin",
               "--writable-dir", "/run/tinypki/portal", "--writable-dir", "/run/tinypki/gateway"]
     volumes:
@@ -87,6 +96,11 @@ services:
     profiles: ["bootstrap"]
     # as root, to read the password file from the host whatever its owner and mode are
     user: "0"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
     command: ["sh", "-c", "alembic upgrade head && python3 -m app.cli bootstrap"]
     environment:
       <<: *tinypki-env
@@ -103,7 +117,11 @@ services:
   webapp:
     image: *tinypki-image
     restart: unless-stopped
-    networks: [default, dmz]
+    networks: [default, panel, dmz]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     environment:
       <<: [*tinypki-env, *webapp-options]
       # with a public CA, the extranet's certificates aren't issued by TinyPKI
@@ -133,6 +151,10 @@ services:
   frontend:
     image: ghcr.io/icedevml/tinypki-frontend:${TINYPKI_VERSION:-latest}
     restart: unless-stopped
+    networks: [panel, intranet]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     ports:
       # for an external reverse proxy instead of Caddy
       - "127.0.0.1:${TINYPKI_FRONTEND_PORT:-8081}:8080"
@@ -145,7 +167,12 @@ services:
   caddy-admin:
     image: caddy:2.11.9-alpine
     restart: unless-stopped
+    networks: [panel, intranet]
     entrypoint: ["sh", "/usr/local/bin/tinypki-caddy-start"]
+    # root without its usual powers, except for reading TinyPKI's files, which belong to another user
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
     environment:
       TINYPKI_ADMIN_HOSTNAME: "${TINYPKI_ADMIN_HOSTNAME:-admin.tinypki.localhost}"
       TINYPKI_PUBLIC_URL: "https://${TINYPKI_HOSTNAME}:${TINYPKI_PORTAL_PORT:-8443}"
@@ -698,6 +725,11 @@ networks:
   # the dmz and the webapp
   dmz:
     internal: true
+  # caddy-admin, with what the panel consists of: the frontend and the webapp
+  panel:
+    internal: true
+  # caddy-admin and the frontend with their published ports
+  intranet:
   # Docker publishes no ports of containers that are only in internal networks
   dmz-port:
 
