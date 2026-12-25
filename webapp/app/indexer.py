@@ -177,6 +177,20 @@ def parse_revocation(serial: str, value: bytes) -> dict:
         raise RowError(f"Unable to parse revocation: {e.__class__.__name__}: {e}")
 
 
+def unreadable_revocation(serial: str) -> dict:
+    """
+    What is indexed instead of a revocation that can't be read. For Step CA the certificate is revoked as soon as there is
+    a row with its serial number, whatever is in it, so it must not count as valid here either.
+    """
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    return {
+        "serial_no": serial, "provisioner_id": "", "reason_code": 0,
+        "reason": "unknown: TinyPKI can't read the revocation in Step CA's database",
+        "revoked_at": now, "expires_at": now, "token_id": "", "mtls": False, "acme": False,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Indexer
 # ---------------------------------------------------------------------------
@@ -354,7 +368,7 @@ class StepCAIndexer:
 
         # snapshot before reading the keys: index_serials() may add keys concurrently, those must not be
         # mistaken for rows that disappeared from Step CA
-        known_before = set(known)
+        known_before = known | self._failed[table]
         src_keys = {_decode_key(k) for k in src.execute(text(f"SELECT nkey FROM {table}")).scalars()}
         missing = sorted(src_keys - known)
         gone = known_before - src_keys
@@ -436,6 +450,12 @@ class StepCAIndexer:
                         session.rollback()
                         parsed.remove(item)
                         failed[item["serial_no"]] = f"{e.__class__.__name__}: {e}"
+
+            if table == SRC_REVOKED and failed:
+                # replaced once the row can be read. If even this fails, so does the whole cycle: the index becomes stale,
+                # and nobody gets in
+                session.exec(pg_insert(Revocation).values([unreadable_revocation(key) for key in failed])
+                             .on_conflict_do_nothing(index_elements=["serial_no"]))
 
             ok_keys = [p["serial_no"] for p in parsed]
 
@@ -525,9 +545,12 @@ class StepCAIndexer:
             if table in self._failed:
                 self._failed[table].add(key)
 
-        if not retry_failed:
-            # failed rows count as known until the next full sync retries them
-            for table in SOURCE_TABLES:
+        for table in SOURCE_TABLES:
+            if retry_failed:
+                # revocations that can't be read are in the index too
+                self._known[table] -= self._failed[table]
+            else:
+                # failed rows count as known until the next full sync retries them
                 self._known[table] |= self._failed[table]
 
     def _update_counts(self) -> None:

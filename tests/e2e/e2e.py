@@ -1007,6 +1007,35 @@ def test_bundle(args, workdir: str) -> None:
             check(status == 401 and b"CLIENT_CERT_REVOKED" in content, f"revoked: {status} {content[:200]!r}")
             check(https.request("GET", "/api/admins", cert=adm)[0] == 200, "first admin must still work")
 
+        with step("bundle: a revocation that can't be read counts too"):
+            inv = https.json("POST", "/api/invitations/users", cert=adm, body={
+                "subject_mode": "DEFAULT", "req_default": {"subject_common_name": "rita", "subject_alt_names": ["dns:rita"]}})
+            rita = redeem_client_side(https, workdir, inv["redeem_code"], "rita", "/CN=rita", "DNS:rita")
+            serial = serial_of(rita[0])
+            check(https.request("GET", "/api/me", cert=rita)[0] == 200, "rita's certificate must work")
+
+            def revoked_row(sql: str) -> None:
+                dc("exec", "-T", "db", "psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "stepca", "-c", sql)
+
+            def refusal() -> bytes:
+                status, content, _ = https.request("GET", "/api/me", cert=rita)
+                return content if status == 401 else b""
+
+            # as if another version of Step CA wrote something else there
+            revoked_row(f"INSERT INTO revoked_x509_certs VALUES ('{serial}', '{{\"Serial\": \"{serial}\"}}')")
+            wait_until(lambda: b"CLIENT_CERT_REVOKED" in refusal(), "rita to be refused", timeout=30)
+            check(https.json("GET", "/api/index/status", cert=adm)["failed_rows"] == 1, "the row must be reported")
+            shown = https.json("GET", f"/api/x509/certs/{serial}", cert=adm)["revocation"]
+            check(shown and "can't read" in shown["reason"], f"revocation: {shown}")
+            # tried again after a restart, and still refused
+            dc("restart", "webapp")
+            https.wait_ready("TinyPKI after a restart")
+            wait_until(lambda: b"CLIENT_CERT_REVOKED" in refusal(), "rita to be refused after a restart", timeout=30)
+            # nothing is left behind once the row is gone
+            revoked_row(f"DELETE FROM revoked_x509_certs WHERE nkey = '{serial}'")
+            wait_until(lambda: https.request("GET", "/api/me", cert=rita)[0] == 200, "rita to be let in again", timeout=30)
+            check(https.json("GET", "/api/index/status", cert=adm)["failed_rows"] == 0, "nothing must be reported any more")
+
         with step("bundle: administrators are their certificates' names"):
             # alice has a certificate already, which must not become an administrator's
             status, content, _ = https.request("POST", "/api/invitations/admin", cert=adm, body={
