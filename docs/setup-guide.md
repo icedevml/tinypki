@@ -290,7 +290,7 @@ docker buildx imagetools inspect ghcr.io/icedevml/tinypki:latest --format '{{jso
 docker buildx imagetools inspect ghcr.io/icedevml/tinypki:latest --format '{{json .Provenance}}'
 ```
 
-`latest` changes with every release. Set `TINYPKI_VERSION` in `.env` to a version (e.g. `2.3.1`), and change it when you have
+`latest` changes with every release. Set `TINYPKI_VERSION` in `.env` to a version (e.g. `3.0.0`), and change it when you have
 checked the new one. The images of PostgreSQL, Caddy and lego are pinned by their digests in the compose file.
 
 ## Bootstrap
