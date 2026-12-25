@@ -23,7 +23,7 @@ from .exc import TinyPKIError, TinyPKIErrorReason
 from .features import DISABLED, Feature
 from .identity import provider_issuer
 from .validators import NonEmptyStr
-from ..config import TINYPKI_PUBLIC_URL
+from ..config import TINYPKI_SERVICES_PORT
 from ..dbmodels.index import Certificate
 from ..dbmodels.tinypki import AccessGroup, Account, IdentityProvider, Service, TinyInvitation
 from ..dependencies import engine
@@ -193,9 +193,7 @@ def decide_all(session: Session, facts: Facts) -> list[tuple[Service, Decision]]
 
 
 def service_url(service: Service) -> str:
-    # the port is a part of TinyPKI's own address: both are served by the same reverse proxy
-    port = (TINYPKI_PUBLIC_URL or "").rpartition("//")[2].partition("/")[0].rpartition(":")[2]
-    return f"https://{service.hostname}" + (f":{port}" if port.isdigit() else "")
+    return f"https://{service.hostname}" + (f":{TINYPKI_SERVICES_PORT}" if TINYPKI_SERVICES_PORT != 443 else "")
 
 
 # --- requests ---

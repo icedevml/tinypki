@@ -1,16 +1,21 @@
 # Services behind the reverse proxy
 
-People often need a certificate to get to something: Grafana, a wiki, an internal application. The extranet's reverse proxy
+People often need a certificate to get to something: Grafana, a wiki, an internal application. A reverse proxy only for this
 (the Caddy called `gateway`, see [Panel and extranet](setup-guide.md#panel-and-extranet)) can publish such services, also to the Internet, and let in only people whose certificate gives them access. They get
 the certificate from an invitation or by signing in, and open `https://grafana.example.com` in the same browser. No VPN is
 needed, and the services don't need to know anything about certificates.
 
 Every request is checked, not just the first one:
 
-1. Caddy verifies during the TLS handshake that the certificate is from your CA.
-2. It asks TinyPKI whether the certificate is valid and gives access to this service. Revoking it, or changing who can use the
+1. Caddy verifies during the TLS handshake that the certificate is from your CA. Nobody gets further without one, under any
+   hostname: this Caddy serves nothing else.
+2. It asks TinyPKI, through the [DMZ](setup-guide.md#the-dmz), whether the certificate is valid and gives access to this service. Revoking it, or changing who can use the
    service, takes effect with the next request.
 3. Only then does the service get the request.
+
+Who gets in depends on the whole hostname, never on the path. Programs often disagree about what a path like `/public/..;/admin`
+means, and rules for paths have been bypassed that way in many reverse proxies. If a part of an application is for other people,
+publish it under a hostname of its own.
 
 If TinyPKI doesn't answer, or doesn't know the latest revocations, nobody gets in. Whoever isn't named explicitly has no
 access; there is no "everybody with a certificate" by accident.
@@ -20,7 +25,8 @@ Only services that speak HTTP can be published, WebSocket included. SSH, RDP and
 ## Publishing a service
 
 1. Add its hostname to DNS, with the same address as `TINYPKI_HOSTNAME`. It has to be a name of its own; a path of
-   TinyPKI's address isn't possible.
+   TinyPKI's address isn't possible. Services are on port `443`, unless you
+   [change it](setup-guide.md#ports).
 2. Create a group under "Access groups", for example `staff`, unless you only want to name single people.
 3. Under "Services", choose "Publish service" and enter:
    * **Public hostname**, for example `grafana.example.com`,
@@ -39,14 +45,14 @@ container's name, for example `http://grafana:3000`:
 ```yaml
 services:
   gateway:
-    networks: [extranet, monitoring]
+    networks: [edge, extranet, monitoring]
 networks:
   monitoring:
     external: true
 ```
 A service on the host itself is reached under the host's address, not `localhost`, which would be Caddy's own container.
 TinyPKI refuses that and the names of its own containers and addresses, so that the panel can't publish Step CA, the database or
-itself; `gateway` has no connection to the first two anyway. An administrator can publish everything else that it can connect to.
+itself; `gateway` has no connection to them anyway. An administrator can publish everything else that it can connect to.
 
 ### If the service uses HTTPS
 
@@ -57,8 +63,8 @@ Services get the public hostname in the `Host` header. If one only answers under
 
 ### Certificates of the hostnames
 
-They come from the same place as [the extranet's own](setup-guide.md#certificates-of-tinypkis-addresses): with `TINYPKI_PUBLIC_ACME`, from the public CA.
-Without it, or for names ending with `.localhost`, TinyPKI issues them for 90 days with your CA and renews them.
+They come from the same place as [the portal's](setup-guide.md#certificates-of-tinypkis-addresses): with `TINYPKI_PUBLIC_ACME`, from the public CA, one for each
+service, whose name becomes public that way, or a wildcard one for all of them. Without it, or for names ending with `.localhost`, TinyPKI issues them for 90 days with your CA and renews them.
 
 ## Access groups
 
@@ -104,7 +110,8 @@ Services get these headers, unless "Tell the service who it is" is off:
 | `Remote-Groups` | this service's access groups that the person belongs to, separated by commas |
 
 Headers without a value are left out. Values are UTF-8. Caddy removes these headers from what people send themselves, so the
-service can use them to sign people in without a password. For Grafana:
+service can use them to sign people in without a password. That includes other spellings of
+the names, such as `Remote_User`. For Grafana:
 ```
 GF_AUTH_PROXY_ENABLED=true
 GF_AUTH_PROXY_HEADER_NAME=Remote-User
@@ -113,12 +120,13 @@ GF_AUTH_PROXY_HEADERS=Name:Remote-Name Email:Remote-Email
 
 ## What people see
 
-* **Without a certificate**: nothing. Caddy closes the connection without an answer, and the browser shows an error of its own.
+* **Without a certificate**, or with an expired one or one of another CA: nothing. The TLS handshake fails, and the browser shows
+  an error of its own.
   Whoever scans your addresses doesn't learn what the service is, or how to get in. Tell people to get their certificate at
-  `https://TINYPKI_HOSTNAME/access` first, and to restart the browser after installing it: browsers remember that no
+  `https://TINYPKI_HOSTNAME:8443/access` first, and to restart the browser after installing it: browsers remember that no
   certificate was chosen.
 * **With a certificate that gives no access**: a page that says who they are and which service it is.
-* **At `https://TINYPKI_HOSTNAME`**: the list of services they can use.
+* **At `https://TINYPKI_HOSTNAME:8443`**: the list of services they can use.
 
 Administrators see on a certificate's page which services it gives access to, and why. The webapp's log has a line for every refused
 request, and for granted access at most one every 5 seconds per person and service. Connections closed because
@@ -127,10 +135,12 @@ there was no certificate aren't in it.
 ## Limits
 
 * A service isn't invisible: its hostname is in DNS, and whoever connects to it sees the server's certificate and that a client
-  certificate of your CA, by its name, is asked for. TLS works that way. The service itself gets no request from them.
+  certificate of your CA, by its name, is asked for. TLS works that way. With a
+  [wildcard certificate](setup-guide.md#public-ca-with-dns-01), at least names that don't exist look the same. The service itself gets no request from them.
 * An open WebSocket isn't checked again until it's closed, which Caddy does after an hour. After revoking a certificate, existing
   connections can last that long; restart `gateway` to close them at once.
-* If Caddy can't start with the configuration of the services, it starts without them, so that you can fix it in the panel.
+* If Caddy can't start with the configuration of the services, it starts without them. The portal and the panel don't depend
+  on it, so you can fix it there.
 * It works with the bundled `gateway` only, in the bundle and in the [attach mode](attach.md). With
   [your own reverse proxy](setup-guide.md#using-tinypki-with-an-external-reverse-proxy) nothing is published.
 * `TINYPKI_DISABLE_GATEWAY=true` turns all of it off: see [Feature switches](feature-switches.md).

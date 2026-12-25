@@ -47,6 +47,11 @@ jobs:
             context: webapp
           - image: tinypki-frontend
             context: frontend
+          # the portal's pages are built with the panel's
+          - image: tinypki-dmz
+            context: frontend
+            target: dmz
+            build-contexts: dmz-source=dmz
           - image: tinypki-ca
             context: images/tinypki-ca
     steps:
@@ -76,6 +81,8 @@ jobs:
       - uses: docker/build-push-action@v7
         with:
           context: ${{ matrix.context }}
+          target: ${{ matrix.target }}
+          build-contexts: ${{ matrix.build-contexts }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

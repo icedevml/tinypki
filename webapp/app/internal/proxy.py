@@ -8,9 +8,10 @@ it's left out when the client presented none. Because the token and the certific
 is never read from a header that the proxy forwarded from the client, and a proxy that sets the token sets (and
 thereby replaces) the certificate too.
 
-There are two reverse proxies with a token each. The panel's one is only reachable by administrators and operators. The
-extranet's one faces the Internet, and certificates aren't secret: somebody who took it over could send an administrator's.
-That's why requests with its token only get to what the extranet needs (access.py), whatever certificate comes with them.
+Two of them have a token. The panel's reverse proxy is only reachable by administrators and operators. For the extranet it's
+the DMZ (dmz/), a program that the reverse proxies facing the Internet send their requests to. Certificates aren't secret:
+somebody who took it over could send an administrator's. That's why requests with its token only get to what the extranet
+needs (access.py), whatever certificate comes with them.
 """
 import base64
 import enum
@@ -23,7 +24,7 @@ from cryptography.x509 import load_pem_x509_certificate
 from fastapi import Request
 
 from .exc import TinyPKIError, TinyPKIErrorReason
-from ..config import GATEWAY_AUTH_TOKEN, PROXY_AUTH_TOKEN
+from ..config import DMZ_AUTH_TOKEN, PROXY_AUTH_TOKEN
 
 PROXY_HEADER = "x-tinypki-proxy"
 
@@ -33,7 +34,7 @@ _CADDY_PLACEHOLDER = "{http.request.tls.client.certificate_der_base64}"
 
 class Proxy(enum.Enum):
     PANEL = PROXY_AUTH_TOKEN
-    EXTRANET = GATEWAY_AUTH_TOKEN
+    EXTRANET = DMZ_AUTH_TOKEN
 
 
 def _split(request: Request) -> tuple[Optional[Proxy], str]:

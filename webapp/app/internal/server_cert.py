@@ -2,9 +2,10 @@
 Certificates of the reverse proxies.
 
 TinyPKI issues them through its own provisioner and writes them next to Step CA's certificates, where Caddy picks them up.
-Nothing has to be reachable by Step CA for that, names ending with `.localhost` work, and the reverse proxy that faces the
-Internet needs no connection to Step CA. Certificates of published services are issued in the same way (gateway_config.py).
-Only the extranet can have certificates from a public CA instead (TINYPKI_PUBLIC_ACME); Caddy obtains those.
+Nothing has to be reachable by Step CA for that, names ending with `.localhost` work, and the reverse proxies that face the
+Internet need no connection to Step CA. Certificates of published services are issued in the same way (gateway_config.py).
+Only the extranet can have certificates from a public CA instead (TINYPKI_PUBLIC_ACME). Caddy obtains those with http-01, and
+the bundle's `wildcard` service with dns-01.
 """
 import asyncio
 import os
@@ -22,7 +23,7 @@ from .exc import NoDefaultProvisioner
 from .key_spec import KeySpec
 from .provisioner_store import load_provisioner
 from .san_utils import unmap_sans
-from ..config import (LOG_NAME, PUBLIC_ACME, TINYPKI_ADMIN_DIR, TINYPKI_ADMIN_URL, TINYPKI_GATEWAY_DIR, TINYPKI_MANAGED_PROVISIONER,
+from ..config import (LOG_NAME, PUBLIC_ACME, TINYPKI_ADMIN_DIR, TINYPKI_ADMIN_URL, TINYPKI_MANAGED_PROVISIONER, TINYPKI_PORTAL_DIR,
                       TINYPKI_PUBLIC_URL)
 from ..dependencies import engine
 from ..stepapi.provisioner import get_provisioner_max_days
@@ -51,7 +52,7 @@ def own_certificates() -> list[tuple[str, str]]:
     """Directories and hostnames of the certificates TinyPKI issues for the reverse proxies themselves."""
     panel, portal = _hostname(TINYPKI_ADMIN_URL), _hostname(TINYPKI_PUBLIC_URL)
     return ([(TINYPKI_ADMIN_DIR, panel)] if TINYPKI_ADMIN_DIR and panel else []) \
-        + ([(TINYPKI_GATEWAY_DIR, portal)] if TINYPKI_GATEWAY_DIR and portal and is_issued_here(portal) else [])
+        + ([(TINYPKI_PORTAL_DIR, portal)] if TINYPKI_PORTAL_DIR and portal and is_issued_here(portal) else [])
 
 
 def _is_current(directory: str, hostname: str, file_name: str) -> bool:

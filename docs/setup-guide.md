@@ -18,30 +18,33 @@ from the hostname. The panel has [an address of its own](#panel-and-extranet). T
 | Variable | Default | |
 |---|---|---|
 | `TINYPKI_HOSTNAME` | `tinypki.localhost` | see [Hostname](#hostname) |
-| `TINYPKI_ADMIN_HOSTNAME`, `TINYPKI_ADMIN_BIND`, `TINYPKI_ADMIN_PORT` | `admin.tinypki.localhost`, `127.0.0.1`, `8443` | see [Panel and extranet](#panel-and-extranet) |
+| `TINYPKI_ADMIN_HOSTNAME`, `TINYPKI_ADMIN_BIND`, `TINYPKI_ADMIN_PORT` | `admin.tinypki.localhost`, `127.0.0.1`, `14443` | see [Panel and extranet](#panel-and-extranet) |
 | `TINYPKI_CA_NAME` | `TinyPKI` | see [Name of the CA](#name-of-the-ca) |
-| `TINYPKI_HTTPS_PORT`, `TINYPKI_HTTP_PORT` | `443`, `80` | see [Ports](#ports) |
-| `TINYPKI_PUBLIC_ACME`, `TINYPKI_PUBLIC_ACME_EMAIL` | | see [Certificates of TinyPKI's addresses](#certificates-of-tinypkis-addresses) |
+| `TINYPKI_SERVICES_PORT`, `TINYPKI_PORTAL_PORT`, `TINYPKI_HTTP_PORT`, `TINYPKI_SERVICES_BIND`, `TINYPKI_PORTAL_BIND` | `443`, `8443`, `80` | see [Ports](#ports) |
+| `TINYPKI_PUBLIC_ACME...`, `TINYPKI_WILDCARD_DOMAIN`, `TINYPKI_DNS_...` | | see [Certificates of TinyPKI's addresses](#certificates-of-tinypkis-addresses) |
 | `TINYPKI_LANDING_URL` | | see [Certificates without access to the panel](#certificates-without-access-to-the-panel) |
 | `TINYPKI_SMTP_...`, `TINYPKI_TWILIO_...` | | see [Verifying invited people](#verifying-invited-people) |
 | `TINYPKI_DISABLE_...`, `TINYPKI_REQUIRE_CODE` | | turn off features you don't use, or always require a one-time code: see [Feature switches](feature-switches.md) |
 
 ### Panel and extranet
 
-TinyPKI has two addresses, each with a reverse proxy of its own (both are Caddy):
+TinyPKI has three addresses, each with a reverse proxy of its own (all are Caddy). A fourth one answers plain HTTP, see
+[Ports](#ports).
 
-| | Extranet | Panel |
-|---|---|---|
-| Address | `https://TINYPKI_HOSTNAME:TINYPKI_HTTPS_PORT` | `https://TINYPKI_ADMIN_HOSTNAME:TINYPKI_ADMIN_PORT` |
-| For | everybody who gets a certificate or uses a service; it can face the Internet | administrators and operators, and servers that use ACME |
-| Offers | the page `/access`, where invitations are redeemed, the list of a person's services, the CRL and the root certificates, and [published services](services.md) | the panel, the API and its documentation, [ACME](#acme-for-servers) |
-| Without a client certificate | everything except the services | only a page that says so, and ACME |
-| Service in `compose.yml` | `gateway` | `caddy-admin` |
+| | Portal | Services | Panel |
+|---|---|---|---|
+| Address | `https://TINYPKI_HOSTNAME:TINYPKI_PORTAL_PORT` | hostnames of [published services](services.md), port `TINYPKI_SERVICES_PORT` | `https://TINYPKI_ADMIN_HOSTNAME:TINYPKI_ADMIN_PORT` |
+| For | everybody who gets a certificate; it can face the Internet | people who use a service; it can face the Internet | administrators and operators, and servers that use ACME |
+| Offers | the page `/access`, where invitations are redeemed, the list of a person's services, the CRL and the root certificates | the services | the panel, the API and its documentation, [ACME](#acme-for-servers) |
+| Without a client certificate | everything except the list of services | nothing: the TLS handshake fails, whatever hostname is asked for | only a page that says so, and ACME |
+| Service in `compose.yml` | `caddy-portal` | `gateway` | `caddy-admin` |
+
+The first two are the *extranet*. Neither can connect to TinyPKI itself, only to `dmz`, see [below](#the-dmz).
 
 The panel listens on `127.0.0.1` by default, so only the machine that runs TinyPKI can reach it. To open it from elsewhere,
 either
 
-* use an SSH tunnel, with the same port at both ends: `ssh -L 8443:127.0.0.1:8443 <server>`. The default hostname,
+* use an SSH tunnel, with the same port at both ends: `ssh -L 14443:127.0.0.1:14443 <server>`. The default hostname,
   `admin.tinypki.localhost`, then works in your browser without DNS;
 * or, for several administrators, let it listen on the server's address in a VPN, such as WireGuard, and add a name for it to
   DNS (or `/etc/hosts`):
@@ -58,13 +61,29 @@ a certificate of your CA.
 > Docker publishes ports past the firewall rules of `ufw` and `firewalld`. `TINYPKI_ADMIN_BIND` decides who can reach the
 > panel, not these rules.
 
-What the separation protects from: the extranet's reverse proxy is the part that strangers talk to, and its configuration
-changes when services are published. It has a token of its own, with which `webapp` refuses everything that isn't a part of
-the extranet, even with an administrator's certificate. It has no connection to Step CA and the database, and can't read
-the panel's key. Its pages contain no code of the panel.
+### The DMZ
 
-What it doesn't: people redeem invitations at the same `webapp` that holds the key of TinyPKI's provisioner. An error there
-would still be serious, so keep TinyPKI up to date.
+`dmz` is a small program between the Internet-facing reverse proxies and `webapp`:
+```
+Internet ─┬─ caddy-portal ─┐
+          └─ gateway ──────┴─ dmz ─ webapp ─ Step CA, database
+```
+* It serves the portal's pages, and knows the few endpoints of the API that the extranet needs. Everything else is refused
+  there.
+* It doesn't forward requests. It checks every parameter, including the certificate signing request and its signature, and
+  makes a new request of them. Other headers, cookies and fields are left out. Answers of `webapp` are checked too, for
+  example where they send the browser.
+* It is a second lock for the services. `gateway` removes headers that only it may set and picks the service by the hostname; `dmz`
+  checks both again, and refuses the request if anything slipped through, however the header's name is written.
+* It has no connection to Step CA and the database, and in the bundle no way out to the Internet. It keeps nothing, and runs
+  without root privileges and with a read-only file system.
+
+Each reverse proxy has its own token for `dmz`, and `dmz` has one for `webapp`, with which `webapp` refuses everything that
+isn't a part of the extranet, even with an administrator's certificate. The portal's reverse proxy can't read the keys of
+the services, and the other way around.
+
+What this doesn't protect from: correct requests still reach the `webapp` that holds the key of TinyPKI's provisioner. An
+error in how it handles them would still be serious, so keep TinyPKI up to date.
 
 ### Name of the CA
 
@@ -74,8 +93,25 @@ certificate; `ca` then logs a warning if the variable has another value.
 
 ### Ports
 
-The extranet uses the ports `443` and `80`, the panel `8443`. Choose `TINYPKI_HTTP_PORT` before issuing certificates: the
-CRL's address, with its port, is a part of every one of them.
+| Port | Reverse proxy | For | Variables |
+|---|---|---|---|
+| `443` | `gateway` | [published services](services.md); nobody gets in without a client certificate | `TINYPKI_SERVICES_PORT`, `TINYPKI_SERVICES_BIND` |
+| `8443` | `caddy-portal` | the portal, for everybody: invitations, signing in, the CRL | `TINYPKI_PORTAL_PORT`, `TINYPKI_PORTAL_BIND` |
+| `80` | `caddy-http` | checks by [a public CA](#certificates-of-tinypkis-addresses); everything else is redirected to port 443 | `TINYPKI_HTTP_PORT` |
+| `14443` on `127.0.0.1` | `caddy-admin` | the panel | `TINYPKI_ADMIN_PORT`, `TINYPKI_ADMIN_BIND` |
+
+Open 443, 8443 and 80 to the Internet, the last one only for certificates with `http-01` or for the redirect. Without `..._BIND`
+the first three are open on all addresses of the machine.
+
+They are four programs, not one, so that an error in one of them can't open another one's doors. If Caddy ever mixed up
+hostnames, for example, port 443 would still refuse everybody without a certificate, because it knows no hostname where that is
+different, and port 8443 would have nothing to mix up, because it knows only TinyPKI's own.
+
+Choose `TINYPKI_PORTAL_PORT` before issuing certificates: the CRL's address, with its port, is a part of every one of them.
+
+The redirect is the same for every hostname and path, so it doesn't tell which services exist. It also leads from
+`http://TINYPKI_HOSTNAME` to port 443, where nothing is without a certificate: give people the portal's complete address,
+`https://TINYPKI_HOSTNAME:8443/access`, which is also in invitations.
 
 ### Hostname
 
@@ -92,40 +128,78 @@ bootstrap by hand (see below), so that new certificates get the new URL.
 
 ### Certificates of TinyPKI's addresses
 
-By default, TinyPKI issues these certificates itself, with your CA, and renews them 30 days before they expire. People see a
-warning until they trust your root. If the extranet can be reached from the Internet, a public CA can issue its certificate
-instead:
+There are three ways to get the certificates that the portal and the services identify themselves with:
+
+| | Your own CA (default) | Public CA, `http-01` | Public CA, `dns-01` |
+|---|---|---|---|
+| Certificates | one for each hostname | one for each hostname | a wildcard one, `*.example.com` |
+| People without your root certificate | get a warning | get none | get none |
+| Names of services become public | no | **yes**, in Certificate Transparency logs | no, only `*.example.com` |
+| Needs | nothing; no public CA is ever contacted | public DNS records, port 80 open to the Internet | an account with a DNS provider that has an API |
+
+For a gateway on the Internet, `dns-01` is the best choice.
+
+The panel's certificate is always from your CA, whose root administrators need to have anyway. Whoever signs in, signs in with a
+certificate of your CA, whatever you choose here. There is no fallback: if a public CA refuses, the portal or the service can't be
+opened. Names ending with `.localhost` can't have a public certificate.
+
+#### Public CA with http-01
 ```
 TINYPKI_PUBLIC_ACME=letsencrypt
 TINYPKI_PUBLIC_ACME_EMAIL=pki@example.com
 ```
 `TINYPKI_PUBLIC_ACME` can also be the `https://` address of another CA's ACME directory. The e-mail address is optional.
-The panel's certificate is always from your CA, whose root administrators need to have anyway.
 
-* The hostname has to be in public DNS, and port 80 or 443 of that address has to lead to `gateway`: public CAs connect to
-  these two ports only.
-* Names in certificates of public CAs are published in Certificate Transparency logs, so everybody can learn your
-  hostname.
-* There is no fallback. If the public CA refuses, the extranet has no certificate and can't be opened; the reason is in
-  `docker compose logs gateway`. Remove the variable to return to your own CA.
-* Only certificates of the extranet and of [published services](services.md) change. The ones TinyPKI issues, and what Caddy accepts for signing in, are still from your
-  CA. Names ending with `.localhost` can't have a public certificate.
+The hostnames of the portal and of every service have to be in public DNS, and port 80 of that address has to lead to `caddy-http`, so
+leave `TINYPKI_HTTP_PORT` at `80`. If there is no certificate, `docker compose logs caddy-portal` says why, for services
+`docker compose logs gateway`.
+
+#### Public CA with dns-01
+```
+COMPOSE_PROFILES=dns-01
+TINYPKI_HOSTNAME=pki.example.com
+TINYPKI_PUBLIC_ACME=letsencrypt
+TINYPKI_PUBLIC_ACME_CHALLENGE=dns-01
+TINYPKI_WILDCARD_DOMAIN=example.com
+TINYPKI_DNS_PROVIDER=cloudflare
+```
+`TINYPKI_DNS_PROVIDER` is the code of one of the [providers that lego supports](https://go-acme.github.io/lego/dns/), whose page
+names the variables it needs. Put them in a file called `dns-credentials.env` next to `compose.yml`, readable only by you, for example:
+```
+CLOUDFLARE_DNS_API_TOKEN=...
+```
+`docker compose logs wildcard` shows what happens. After an error it tries again in 15 minutes, or at once after
+`docker compose restart wildcard`. To try it out without using up the limits of Let's Encrypt, start with
+`TINYPKI_PUBLIC_ACME=https://acme-staging-v02.api.letsencrypt.org/directory`.
+
+* The portal and all services have to be directly under the domain: `grafana.example.com`, but not `grafana.lab.example.com` or
+  `example.com`. TinyPKI refuses other names.
+* Whoever has the DNS provider's credentials can get certificates for your domain. They are only in the container `wildcard`, to which
+  nobody can connect, and never in a reverse proxy. Give them as few permissions as the provider allows: only this zone, only
+  DNS records. Better still, point `_acme-challenge.example.com` with a CNAME record to a zone used for nothing else, and give
+  access only to that one; lego follows it.
+* The portal and the services get a certificate and a key each, so neither reverse proxy has the other's key. Both keys are for
+  every name in the domain, though. A domain used only for TinyPKI, such as `*.gw.example.com`, limits what a stolen key is good for.
+* The hostnames still have to be in DNS for people to reach them, but a DNS server doesn't list its names. With a wildcard
+  DNS record, not even guessing names tells which ones exist.
 
 ### Services
 
-The extranet's reverse proxy can also publish other internal websites, for people whose certificate gives them access: see
+TinyPKI can also publish other internal websites, for people whose certificate gives them access: see
 [Services behind the reverse proxy](services.md).
 
-### Plain HTTP
+### CRL
 
-The CRL is served over plain HTTP at `http://TINYPKI_HOSTNAME:TINYPKI_HTTP_PORT/public/api/crl`; every other HTTP
-request is redirected to HTTPS.
+The CRL is at `https://TINYPKI_HOSTNAME:TINYPKI_PORTAL_PORT/public/api/crl`, and this address is in every certificate. Nothing is
+served over plain HTTP.
 
-TinyPKI always sends `Strict-Transport-Security`: after their first visit, browsers use HTTPS for this hostname only
-and don't offer to ignore certificate errors. With the standard ports that changes nothing. With other ports (like
-`9080` and `9443`) a browser no longer opens `http://TINYPKI_HOSTNAME:9080/...`, not even the CRL; clients
-that check revocation aren't browsers and aren't affected. Don't serve anything else over plain HTTP under the same
-hostname.
+> [!IMPORTANT]
+> Some programs, such as Windows, download CRLs only over plain HTTP, and count a certificate as not checked, or refuse it. If you use
+> these certificates elsewhere, have such servers fetch the CRL themselves, for example with `curl` every hour. TinyPKI and
+> its services aren't affected: they ask TinyPKI about every request.
+
+TinyPKI always sends `Strict-Transport-Security`: after their first visit, browsers use HTTPS for a hostname only and don't offer to
+ignore certificate errors. Don't serve anything else over plain HTTP under the same hostnames.
 
 Redeeming invitations (`/public/api/redeem/*`) is limited to 30 requests per minute and client address; change it
 with `TINYPKI_REDEEM_RATE_LIMIT` in the `webapp` service's environment (`0` turns it off).
@@ -194,10 +268,10 @@ doesn't match.
 ## Onboarding the first administrator
 
 1. Open the setup link from the logs, enter the code and obtain the administrator certificate.
-2. Download `https://tinypki.localhost/public/api/roots.pem`, check its fingerprint against the logs and import it
+2. Download `https://tinypki.localhost:8443/public/api/roots.pem`, check its fingerprint against the logs and import it
    as a trusted root CA in your system/browser.
 3. Import the administrator certificate as a client certificate in your system/browser.
-4. Visit the panel, `https://admin.tinypki.localhost:8443`, and select your client certificate. It's reachable only from the
+4. Visit the panel, `https://admin.tinypki.localhost:14443`, and select your client certificate. It's reachable only from the
    machine that runs TinyPKI until you change that: see [Panel and extranet](#panel-and-extranet).
 
 > [!TIP]
@@ -358,7 +432,7 @@ Third-party Access.
 ### Certificates without an invitation
 
 A blueprint that is "Available without an invitation" gives certificates to people who sign in at
-`https://TINYPKI_HOSTNAME/access` with the provider chosen there:
+`https://TINYPKI_HOSTNAME:8443/access` with the provider chosen there:
 
 * **Conditions** limit who gets one: an attribute has to be one of the given values (for lists such as `groups`, any element),
   or the e-mail address has to be in one of the given domains. All conditions have to be met.
@@ -424,7 +498,7 @@ openssl pkcs12 -in bundle.p12 -noenc -out offboarding.pem
 ```
 This blocks the accounts with exactly this username at the provider; the search itself also finds parts of names:
 ```
-TINYPKI=https://pki-admin.example.lan:8443    # the panel's address
+TINYPKI=https://pki-admin.example.lan:14443    # the panel's address
 PROVIDER=GitHub
 USERNAME=janusz
 
@@ -498,7 +572,7 @@ of the backup; it obtains a new one on start.
 ## CA certificates
 
 The page "CA certificates" (and `/api/x509/authorities`) shows Step CA's root and intermediate certificates, and downloads each
-as PEM or DER. Operators see it too. Everybody else gets them, as PEM, from `https://TINYPKI_HOSTNAME/public/api/roots.pem` and
+as PEM or DER. Operators see it too. Everybody else gets them, as PEM, from `https://TINYPKI_HOSTNAME:8443/public/api/roots.pem` and
 `/public/api/intermediates.pem`.
 
 ## Configuring Step CA
@@ -543,10 +617,10 @@ Servers can obtain and renew certificates by themselves, with any ACME client (c
 
 1. Create a provisioner of the type ACME under "Provisioners", for example `servers`. Its page shows the address of its
    directory: `https://TINYPKI_ADMIN_HOSTNAME:TINYPKI_ADMIN_PORT/acme/servers/directory`.
-2. Make the client trust your root certificate, from `https://TINYPKI_HOSTNAME/public/api/roots.pem`. For example:
+2. Make the client trust your root certificate, from `https://TINYPKI_HOSTNAME:8443/public/api/roots.pem`. For example:
    ```
    REQUESTS_CA_BUNDLE=roots.pem certbot certonly --standalone -d app.example.lan \
-     --server https://pki-admin.example.lan:8443/acme/servers/directory
+     --server https://pki-admin.example.lan:14443/acme/servers/directory
    ```
 
 Certificates are valid for 24 hours unless you change it, so the client has to renew them automatically.
@@ -620,43 +694,34 @@ step ca certificate step step.crt step.key --provisioner admin --password-file s
 
 ## Using TinyPKI with an external reverse proxy
 
-TinyPKI consists of two HTTP services: `webapp` (the API) and `frontend` (static files: of the panel on port 8080, of the
-extranet's pages on port 8081). The bundled reverse proxies verify client certificates in front of them. You can use your own
-one instead. [Services](services.md) are published by the bundled `gateway` only.
+TinyPKI consists of three HTTP services: `webapp` (the API) and `frontend` (static files) for the panel, and `dmz` for the
+portal. The bundled reverse proxies verify client certificates in front of them. You can use your own one instead. [Services](services.md) are published by the bundled `gateway` only.
 
-The panel and the extranet need an address each, and each address its own token. For nginx:
+The panel and the portal need an address each, and each address its own token. For nginx:
 ```
     # in both servers
     #   ssl_client_certificate: Step CA's root and intermediate
     #   X-TinyPKI-Proxy:        the token and the verified client certificate, separated by a space, in ONE header
 
-    # the extranet
+    # the portal
     server {
         listen 443 ssl;
         server_name pki.example.com;
 
-        ssl_certificate         /etc/nginx/ssl/extranet.crt;
-        ssl_certificate_key     /etc/nginx/ssl/extranet.key;
+        ssl_certificate         /etc/nginx/ssl/portal.crt;
+        ssl_certificate_key     /etc/nginx/ssl/portal.key;
         ssl_client_certificate  /etc/nginx/ssl/client_chain.crt;
         ssl_verify_client       optional;
 
         # required: browsers must never use plain HTTP for this host
         add_header Strict-Transport-Security "max-age=31536000" always;
 
-        # nothing else of the API belongs here
-        location ~ ^/(public/api/|public/healthz$|api/me$) {
-            proxy_pass http://tinypki-container:8080;
-
-            proxy_set_header Host                  $host;
-            proxy_set_header X-Forwarded-For       $proxy_add_x_forwarded_for;
-            proxy_set_header X-TinyPKI-Proxy       "<<GATEWAY_AUTH_TOKEN>> $ssl_client_escaped_cert";
-        }
-
+        # everything, also the pages. Never let this server connect to tinypki-container
         location / {
-            proxy_pass http://tinypki-frontend-container:8081;
+            proxy_pass http://tinypki-dmz-container:8080;
 
-            # wherever the header isn't set, remove what the client sent in it
-            proxy_set_header X-TinyPKI-Proxy       "";
+            proxy_set_header X-Forwarded-For       $proxy_add_x_forwarded_for;
+            proxy_set_header X-TinyPKI-Proxy       "<<PORTAL_TOKEN>> $ssl_client_escaped_cert";
         }
     }
 
@@ -700,12 +765,15 @@ The panel and the extranet need an address each, and each address its own token.
         }
     }
 ```
-The two tokens are derived from the master secret. Print them, or set `PROXY_AUTH_TOKEN` and `GATEWAY_AUTH_TOKEN` explicitly:
+The tokens are derived from the master secret. Print them:
 ```
-docker compose exec webapp python -m app.cli proxy-token
-docker compose exec webapp python -m app.cli proxy-token --extranet
+docker compose exec webapp python -m app.cli proxy-token               # <<PROXY_AUTH_TOKEN>>
+docker compose exec webapp python -m app.cli proxy-token --extranet    # <<PORTAL_TOKEN>>
 ```
-Don't use the panel's token for the extranet: it opens the whole API.
+Don't use the panel's token for the portal: it opens the whole API.
+
+If you run `dmz` without the bundled compose files, copy its settings from there: it reads its three tokens from files, which
+`python -m app.cli gen-secrets` creates.
 
 Tell `webapp` both addresses in its environment, exactly as browsers use them: `TINYPKI_PUBLIC_URL=https://pki.example.com` and
 `TINYPKI_ADMIN_URL=https://pki-admin.example.lan`. It refuses changes requested by pages of any other address. In the bundle and
@@ -714,7 +782,7 @@ the attach mode, they follow from `TINYPKI_HOSTNAME`, `TINYPKI_ADMIN_HOSTNAME` a
 The `X-TinyPKI-Proxy` header carries the token and the client certificate that the proxy verified (URL-encoded PEM
 as nginx provides it, or Base64 DER; nothing after the token when the client presented no certificate). TinyPKI reads
 the certificate from nowhere else, so a proxy that authenticates itself always replaces whatever the client sent in
-that header. Send it only to `webapp`, and never let clients reach `webapp` directly: without a correct token it
+that header. Send each token only where it belongs, and never let clients reach `webapp` directly: without a correct token it
 answers only the public endpoints (`/public/...`).
 
 `proxy_ssl_name` has to be one of the names in Step CA's `dnsNames`. If the proxy publishes ACME, set `TINYPKI_ACME_URL` in
@@ -723,7 +791,7 @@ the environment of `webapp` (`https://pki-admin.example.lan/acme`), so that the 
 Your proxy must also:
 
 * send `Strict-Transport-Security` (as above),
-* remove the client's `X-TinyPKI-Proxy` header wherever it doesn't set its own (`frontend`, plain HTTP for the CRL),
+* remove the client's `X-TinyPKI-Proxy` header wherever it doesn't set its own (`frontend`),
 * pass the client's address in `X-Forwarded-For` (the last entry is used), for the rate limit of
   `/public/api/redeem/*` (`TINYPKI_REDEEM_RATE_LIMIT`, 30 requests per minute and address by default); without it
   all clients share one limit.

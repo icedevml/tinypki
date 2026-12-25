@@ -56,7 +56,7 @@ function ServiceForm({service, onSaved}: { service: Service | null; onSaved: () 
                 <Input disabled={!!service} autoComplete="off" placeholder="Grafana"/>
             </Form.Item>
             <Form.Item name="hostname" label="Public hostname" rules={[{required: true, whitespace: true}]}
-                       extra="Add it to DNS, with the same address as this panel.">
+                       extra="Add it to DNS, with the address that services are published on. It is usually not the panel's.">
                 <Input autoComplete="off" placeholder="grafana.example.com"/>
             </Form.Item>
             <Form.Item name="upstream" label="Internal address"

@@ -37,13 +37,13 @@ see `webapp/app/internal/proxy.py`), unless `UNSAFE_OVERRIDE_CLIENT_CN` is set.
 ## Frontend
 
 `frontend/` has two React applications (TypeScript, Vite, [Ant Design](https://ant.design)): the panel in `src/`, and the
-extranet's pages in `portal/`, which use the same components but are built apart. They need Node.js 24:
+portal in `portal/`, which use the same components but are built apart. They need Node.js 24:
 
 ```
 cd frontend
 npm ci
 npm run dev      # http://localhost:5173, forwards API requests to the webapp on port 8080
-npm run dev:portal    # the extranet's pages instead
+npm run dev:portal    # the portal instead
 npm test
 npm run build    # type check and production build into dist/panel and dist/portal
 ```
@@ -55,10 +55,21 @@ Browsers send the client certificate with every request, so the API refuses stat
 websites (`webapp/app/internal/cross_site.py`). The panel and the API must therefore share an origin; the development
 server's proxy takes care of that.
 
+## DMZ
+
+`dmz/` is the Go program between the Internet-facing reverse proxies and the webapp. It has no dependencies. `endpoints.go` lists
+what it lets through: **a new public endpoint, parameter or field of the API has to be added there too**; the end-to-end tests
+compare the list with the API's description. Its image is built by `frontend/Dockerfile`, because it contains the portal. Without
+Go on your machine:
+
+```
+docker run --rm -v "$PWD/dmz:/src" -w /src golang:1.27.5-alpine3.25 sh -c "gofmt -l . && go vet ./... && go test ./..."
+```
+
 ## End-to-end tests
 
-`tests/e2e/e2e.py` starts the bundle (twice) and the attach mode in their own compose projects (ports 19000-19451) and
-goes through installation, the separation of the panel and the extranet, onboarding of the first administrator, sign-in, direct requests to the webapp without
+`tests/e2e/e2e.py` starts the bundle (twice) and the attach mode in their own compose projects (ports 19000-19457) and
+goes through installation, the separation of the panel, the extranet and the DMZ, onboarding of the first administrator, sign-in, direct requests to the webapp without
 the reverse proxy, Step CA's configuration, administrators, revocation, the CRL, doctor, backup and restore, the
 rate limit, attaching to a separate Step CA, and operators, identity providers and one-time codes, for which
 `tests/e2e/mock_services.py` plays an OpenID Connect and an OAuth 2.0 provider, an SMTP server and Twilio, and services behind the reverse proxy
@@ -66,7 +77,7 @@ rate limit, attaching to a separate Step CA, and operators, identity providers a
 
 ```
 python3 tests/e2e/e2e.py              # builds the images from this repository
-python3 tests/e2e/e2e.py --only attach # or bundle, access; they can run at the same time with --no-build
+python3 tests/e2e/e2e.py --only attach # or bundle, access, wildcard; they can run at the same time with --no-build
 python3 tests/e2e/e2e.py --keep       # keep the containers on failure
 ```
 

@@ -1,13 +1,14 @@
 """
-The part of the gateway's configuration that publishes services (see gateway.py for who can use them). The gateway is the
-extranet's reverse proxy, a Caddy of its own; the panel has another one, whose configuration never changes.
+The part of the gateway's configuration that publishes services (see gateway.py for who can use them). The gateway is a Caddy
+of its own, which nobody gets a word out of without a certificate of the CA, whatever hostname they ask for. The portal and
+the panel have other ones, whose configuration never changes.
 
 TinyPKI writes it to TINYPKI_GATEWAY_DIR, next to Step CA's certificates, and Caddy imports it and reloads it when it
 changes (see compose.yml). Everything that comes from an administrator is validated so strictly that it can't be anything
-but a value in this file. Every request first goes to TinyPKI; if it doesn't answer, nobody gets through.
+but a value in this file. Every request first goes to TinyPKI, through the DMZ; if it doesn't answer, nobody gets through.
 
-The certificates for the services' hostnames are from the public CA that Caddy is configured with. Without one, TinyPKI
-issues them itself (server_cert.py).
+The certificates for the services' hostnames are from the public CA that Caddy is configured with, or there is a wildcard one
+for all of them. Without a public CA, TinyPKI issues them itself (server_cert.py).
 """
 import asyncio
 import base64
@@ -15,6 +16,7 @@ import hashlib
 import ipaddress
 import os
 import re
+from contextlib import suppress
 from typing import Annotated, Optional
 from urllib.parse import urlsplit
 
@@ -27,9 +29,9 @@ from sqlmodel import Session, select
 from .access import GATEWAY_PATH
 from .exc import NoDefaultProvisioner
 from .features import DISABLED, Feature
-from .gateway import forget_decisions, service_url
+from .gateway import forget_decisions
 from .server_cert import ensure_server_cert, is_issued_here
-from ..config import LOG_NAME, STEPCA_URL, TINYPKI_ADMIN_URL, TINYPKI_GATEWAY_DIR, TINYPKI_PUBLIC_URL
+from ..config import LOG_NAME, STEPCA_URL, TINYPKI_ADMIN_URL, TINYPKI_GATEWAY_DIR, TINYPKI_PUBLIC_URL, WILDCARD_DOMAIN
 from ..dbmodels.tinypki import Service
 from ..dependencies import engine
 
@@ -40,6 +42,8 @@ CHECK_SECONDS = 3600
 RETRY_SECONDS = 30
 # an open WebSocket isn't asked about any more, so it has to be opened again after this time
 STREAM_TIMEOUT = "1h"
+# the wildcard certificate and its key, in the reverse proxy's container (see compose.yml); TinyPKI can't read them
+WILDCARD_FILE = "/run/tinypki/wildcard/server.pem"
 
 # what a service is told about whoever uses it, and only by the reverse proxy
 IDENTITY_HEADERS = ("Remote-User", "Remote-Name", "Remote-Email", "Remote-Groups")
@@ -49,13 +53,19 @@ _HOSTNAME = re.compile(rf"{_LABEL}(\.{_LABEL})+")
 # names of containers may have underscores
 _UPSTREAM_HOST = re.compile(r"[a-z0-9]([a-z0-9_.-]{0,251}[a-z0-9])?")
 # services of the bundle itself. The reverse proxy is trusted by some of them
-_OWN_HOSTS = {"webapp", "frontend", "ca", "db", "caddy-admin", "gateway", "secrets", "bootstrap"}
+_OWN_HOSTS = {"webapp", "frontend", "ca", "db", "caddy-admin", "caddy-portal", "caddy-http", "wildcard", "dmz",
+              "gateway", "secrets", "bootstrap"}
 
 
 # --- validation ---
 
 def _own_hostnames() -> set[str]:
     return {(urlsplit(url or "").hostname or "").lower() for url in (TINYPKI_PUBLIC_URL, TINYPKI_ADMIN_URL)}
+
+
+def _fits_wildcard(hostname: str) -> bool:
+    """A wildcard is for one label: *.example.com is for a.example.com, but not for a.b.example.com or example.com."""
+    return not WILDCARD_DOMAIN or is_issued_here(hostname) or hostname.partition(".")[2] == WILDCARD_DOMAIN.lower()
 
 
 def _hostname(value: str) -> str:
@@ -65,6 +75,8 @@ def _hostname(value: str) -> str:
         raise ValueError("expected a complete hostname, e.g. grafana.example.com")
     if value in _own_hostnames():
         raise ValueError("this is TinyPKI's own hostname")
+    if not _fits_wildcard(value):
+        raise ValueError(f"the wildcard certificate is only for names directly under {WILDCARD_DOMAIN}")
 
     return value
 
@@ -153,33 +165,21 @@ def _transport(service: Service) -> str:
 
 def render_service(service: Service, directory: str) -> str:
     host = service.hostname
-    pem = os.path.join(directory, certificate_file(host))
-    files = f" {pem} {pem}" if is_issued_here(host) else ""
+    pem = os.path.join(directory, certificate_file(host)) if is_issued_here(host) else WILDCARD_FILE if WILDCARD_DOMAIN else None
+    files = f" {pem} {pem}" if pem else ""
     # programs that get headers as variables can't tell "-" from "_"
     removed = "\n".join(f"\t\trequest_header -{name}" for header in IDENTITY_HEADERS for name in (header, header.replace("-", "_")))
 
     return f"""\
-http://{host} {{
-	redir {service_url(service)}{{uri}}
-}}
-
 {host} {{
 	tls{files} {{
-		client_auth {{
-			mode verify_if_given
-			trust_pool file {{
-				pem_file {directory}/roots.pem {directory}/intermediates.pem
-			}}
-		}}
+		import certificate_required
 	}}
 	header >Strict-Transport-Security "max-age=31536000"
-	# no answer at all without a certificate, so that scanners don't learn what is here (Base64 DER begins with "MI")
-	@anonymous not vars_regexp {{tls_client_certificate_der_base64}} ^MI
 	route {{
-		abort @anonymous
 		request_header -X-TinyPKI-Proxy
 {removed}
-		forward_auth webapp:8080 {{
+		forward_auth dmz:8080 {{
 			uri {GATEWAY_PATH}?hostname={host}
 			header_up X-TinyPKI-Proxy "{{$PROXY_AUTH_TOKEN}} {{tls_client_certificate_der_base64}}"
 			header_up -Connection
@@ -246,6 +246,10 @@ async def publish_services() -> None:
         found, published = {}, []
 
         for service in services:
+            if not _fits_wildcard(service.hostname):
+                found[service.hostname] = f"The wildcard certificate is only for names directly under {WILDCARD_DOMAIN}."
+                continue
+
             try:
                 if is_issued_here(service.hostname):
                     await ensure_server_cert(TINYPKI_GATEWAY_DIR, service.hostname, certificate_file(service.hostname))
@@ -265,6 +269,10 @@ async def publish_services() -> None:
             logger.info("Wrote the reverse proxy's configuration of services", services=len(published))
 
         needed = {certificate_file(s.hostname) for s in services}
+
+        # the portal's key was here when both had the same reverse proxy
+        with suppress(FileNotFoundError):
+            os.remove(os.path.join(TINYPKI_GATEWAY_DIR, "server.pem"))
 
         for name in os.listdir(TINYPKI_GATEWAY_DIR):
             if re.fullmatch(r"service-[0-9a-f]{16}\.pem", name) and name not in needed:

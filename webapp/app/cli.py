@@ -148,8 +148,9 @@ def cmd_gen_secrets(args) -> int:
 
 def cmd_proxy_token(args) -> int:
     _setup_logging()
-    from .config import GATEWAY_AUTH_TOKEN, PROXY_AUTH_TOKEN
-    print(GATEWAY_AUTH_TOKEN if args.extranet else PROXY_AUTH_TOKEN)
+    from . import secrets_util
+    from .config import PROXY_AUTH_TOKEN, derive_token
+    print(derive_token(secrets_util.PORTAL_AUTH_PURPOSE) if args.extranet else PROXY_AUTH_TOKEN)
     return 0
 
 
@@ -243,7 +244,7 @@ def main(argv=None) -> int:
     p.set_defaults(func=cmd_doctor)
 
     p = sub.add_parser("proxy-token", help="Print the token of the X-TinyPKI-Proxy header for an external reverse proxy")
-    p.add_argument("--extranet", action="store_true", help="The token for the extranet, instead of the one for the panel")
+    p.add_argument("--extranet", action="store_true", help="The token for the portal, which the DMZ expects, instead of the panel's")
     p.set_defaults(func=cmd_proxy_token)
 
     p = sub.add_parser("admin-link", help="Create an administrator invitation (e.g. to regain access)")

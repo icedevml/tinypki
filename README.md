@@ -20,7 +20,7 @@ minimized hassle.
 * Step CA configuration - manage JWK and ACME provisioners, webhooks, the name policy and Step CA's administrators;
 * ACME - servers obtain and renew certificates automatically, once you create an ACME provisioner;
 * Panel and extranet - the panel has an address of its own that stays in your network or VPN; the Internet only sees where
-  people redeem invitations, and the services you publish;
+  people redeem invitations, behind a small program that checks every request, and the services you publish;
 * Services - publish internal websites on the extranet, for chosen people and groups only: access is decided by their
   certificate, checked with every request;
 * Bootstrap - TinyPKI sets up its own provisioner and Step CA admin and prints a setup link for the first administrator;
@@ -40,13 +40,13 @@ docker compose logs bootstrap
 ```
 
 `TINYPKI_CA_NAME` is the name that people see in certificates ("Example Ltd Root CA"). Choose it now: it can't be changed
-once the CA exists. People get their certificates at `https://pki.example.lan` (ports 80 and 443). The panel is at
-`https://admin.tinypki.localhost:8443`, reachable from the same machine only; see
+once the CA exists. People get their certificates at `https://pki.example.lan:8443`; published services are on port 443, and port 80 only redirects. The panel is at
+`https://admin.tinypki.localhost:14443`, reachable from the same machine only; see
 [Panel and extranet](docs/setup-guide.md#panel-and-extranet) to open it from elsewhere.
 
 The last command prints the setup link and code for the first administrator. See the [Demo Guide](docs/demo-guide.md)
-for the details. Images are published to `ghcr.io/icedevml/tinypki`, `ghcr.io/icedevml/tinypki-frontend` and
-`ghcr.io/icedevml/tinypki-ca`. `TINYPKI_VERSION` in `.env` chooses the release, which has to be the one that `compose.yml`
+for the details. Images are published to `ghcr.io/icedevml/tinypki`, `ghcr.io/icedevml/tinypki-frontend`,
+`ghcr.io/icedevml/tinypki-dmz` and `ghcr.io/icedevml/tinypki-ca`. `TINYPKI_VERSION` in `.env` chooses the release, which has to be the one that `compose.yml`
 is from; `edge` follows `master`. There is no upgrade from installations older than 2.0.0.
 
 ### Compatibility

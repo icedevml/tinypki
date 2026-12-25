@@ -1,13 +1,13 @@
-# Static file server of the frontend image: the panel on port 8080, and the portal, which faces the Internet, on 8081.
-# TLS, client certificates and the API are handled by the reverse proxies in front of it (see compose.yml).
+# Static file server of the frontend image: the panel. The portal is served by dmz/.
+# TLS, client certificates and the API are handled by the reverse proxy in front of it (see compose.yml).
 {
 	admin off
 	auto_https off
 	persist_config off
 }
 
-(site) {
-	root * /srv/{args[0]}
+:8080 {
+	root * /srv
 	encode zstd gzip
 
 	header {
@@ -46,12 +46,4 @@
 		try_files {path} /index.html
 		file_server
 	}
-}
-
-:8080 {
-	import site panel
-}
-
-:8081 {
-	import site portal
 }

@@ -10,7 +10,7 @@ from ..dbmodels.tinypki import AdminRole
 
 # the only one for certificates that don't give access to the panel: it tells their owners so
 ME_PATH = "/api/me"
-# asked by the extranet's reverse proxy about requests to services behind it; checks the client certificate itself
+# asked by the services' reverse proxy, through the DMZ, about requests to services behind it; checks the client certificate itself
 GATEWAY_PATH = "/internal/gateway/authorize"
 
 
@@ -20,7 +20,7 @@ def is_public_path(request: Request) -> bool:
 
 
 def check_proxy(request: Request) -> None:
-    """The extranet's reverse proxy can only use what the extranet consists of, even with an administrator's certificate."""
+    """The DMZ can only use what the extranet consists of, even with an administrator's certificate."""
     path = request.scope["path"]
 
     if sending_proxy(request) is Proxy.EXTRANET:

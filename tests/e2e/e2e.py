@@ -11,9 +11,9 @@ ports and networks, and removes everything it created when it's done.
 
 Bundle: fresh install with automatic bootstrap; first administrator onboarded through the printed invitation;
 renewal of Caddy's certificate; sign-in through Caddy with and without a certificate; the panel apart from the extranet, whose
-reverse proxy can't use the API even with an administrator's certificate; frontend and API routing; API used by the frontend;
+reverse proxies reach nothing but the DMZ, which can't use the API even with an administrator's certificate; frontend and API routing; API used by the frontend;
 cross-site requests refused; Step CA's configuration (provisioners, webhooks, name policy, administrators), also after a
-restart of Step CA; regular user denied; immediate revocation of an administrator certificate; CRL over plain HTTP verified with openssl; reserved names refused;
+restart of Step CA; regular user denied; immediate revocation of an administrator certificate; CRL verified with openssl; reserved names refused;
 provisioners with RSA, P-521 and Ed25519 keys; examples in the API's documentation;
 doctor; backup, `down -v`, restore, and the same administrator certificate working again.
 
@@ -23,6 +23,9 @@ started with compose.attach.yml, existing certificates indexed, bootstrap, sign-
 Access: a bundle with its own CA name whose Caddy uses TINYPKI_PUBLIC_ACME (Step CA's ACME stands in for a public one);
 ACME published at the panel's address; certificates without access to the panel; operators; identity providers, self-service, one-time codes and blocked
 accounts, against mock_services.py.
+
+Wildcard: a bundle whose portal and services have wildcard certificates from TINYPKI_PUBLIC_ACME with dns-01 (Step CA again),
+against mock_dns.py.
 """
 import argparse
 import base64
@@ -40,6 +43,7 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -51,6 +55,7 @@ HTTPS_PORT = 19443
 ADMIN_PORT = 19449
 HTTP_PORT = 19080
 STEPCA_PORT = 19000
+SERVICES_PORT = 19452
 
 BUNDLE_PROJECT = "tinypki-e2e"
 ATTACH_PROJECT = "tinypki-e2e-attach"
@@ -58,6 +63,7 @@ ATTACH_HOST = "pki.e2e.test"
 ATTACH_HTTPS_PORT = 19445
 ATTACH_ADMIN_PORT = 19450  # the panel at the same hostname
 ATTACH_HTTP_PORT = 19082
+ATTACH_SERVICES_PORT = 19453
 ATTACH_NETWORK = "tinypki-e2e-ext"
 EXT_DB = "tinypki-e2e-ext-db"
 EXT_CA = "tinypki-e2e-ext-ca"
@@ -67,6 +73,14 @@ ACCESS_ADMIN_HOST = "panel.e2e.test"
 ACCESS_HTTPS_PORT = 19447
 ACCESS_ADMIN_PORT = 19451
 ACCESS_HTTP_PORT = 19084
+ACCESS_SERVICES_PORT = 19454
+WILDCARD_PROJECT = "tinypki-e2e-wildcard"
+WILDCARD_DOMAIN = "wild.test"
+WILDCARD_HOST, WILDCARD_SERVICE_HOST = f"pki.{WILDCARD_DOMAIN}", f"app.{WILDCARD_DOMAIN}"
+WILDCARD_HTTPS_PORT = 19455
+WILDCARD_ADMIN_PORT = 19456
+WILDCARD_HTTP_PORT = 19086
+WILDCARD_SERVICES_PORT = 19457
 ACME_CLIENT = "tinypki-e2e-acme-client"
 ACME_CLIENT_HOST = "server.e2e.test"
 ACME_CLIENT_PORT = 19448
@@ -81,7 +95,7 @@ ATTACH_SERVICE_HOST = "service.e2e.test"
 
 # resolve the test hostnames to localhost without touching /etc/hosts
 TEST_HOSTS = (HOST, ADMIN_HOST, ATTACH_HOST, ACCESS_HOST, ACCESS_ADMIN_HOST, ACME_CLIENT_HOST, MOCK_HOST, SERVICE_HOST,
-              SERVICE_TLS_HOST, ATTACH_SERVICE_HOST)
+              SERVICE_TLS_HOST, ATTACH_SERVICE_HOST, WILDCARD_HOST, WILDCARD_SERVICE_HOST)
 _getaddrinfo = socket.getaddrinfo
 socket.getaddrinfo = lambda host, *a, **k: _getaddrinfo("127.0.0.1" if host in TEST_HOSTS else host, *a, **k)
 
@@ -216,18 +230,35 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def no_answer(http: Http, path: str = "/") -> bool:
-    """Whether the server closes the connection of somebody without a certificate, once it's encrypted, and says nothing."""
+def no_answer(http: Http, path: str = "/", hostname: str | None = None) -> bool:
+    """Whether the server refuses somebody without a certificate during the TLS handshake, and never gets to HTTP."""
     host, port = http.base.removeprefix("https://").split(":")
+    ctx = ssl._create_unverified_context()
 
     with socket.create_connection(("127.0.0.1", int(port)), timeout=10) as sock:
-        with ssl.create_default_context(cafile=http.cafile).wrap_socket(sock, server_hostname=host) as tls:
-            tls.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: text/html\r\n\r\n".encode())
-
-            try:
+        try:
+            # with TLS 1.3, the client only learns it when it reads
+            with ctx.wrap_socket(sock, server_hostname=hostname or host) as tls:
+                tls.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: text/html\r\n\r\n".encode())
                 return tls.recv(1) == b""
-            except (ConnectionResetError, ssl.SSLEOFError):
-                return True
+        except (ConnectionResetError, ssl.SSLError) as e:
+            return isinstance(e, ConnectionResetError) or "alert" in str(e).lower() or isinstance(e, ssl.SSLEOFError)
+
+
+def redirected(http: Http, path: str, port: int, host: str) -> bool:
+    """Whether plain HTTP says nothing but that the same address is at the services' port."""
+    status, content, headers = http.request("GET", path, headers={"Host": host})
+    return (status, content, headers.get("Location")) == (302, b"", f"https://{host}:{port}{path}")
+
+
+def check_gateway(dc: Compose) -> None:
+    """Every TLS connection to the services' reverse proxy needs a certificate, in the configuration that is really in use."""
+    config = json.loads(dc("exec", "-T", "gateway", "cat", "/config/caddy/autosave.json").stdout)
+    servers = config["apps"]["http"]["servers"].values()
+    check([s["listen"] for s in servers] == [[":443"]], f"the gateway listens at: {servers}")
+    policies = [p for s in servers for p in s["tls_connection_policies"]]
+    check(policies and all(p["client_authentication"]["mode"] == "require_and_verify" for p in policies)
+          and "match" not in policies[-1], f"the gateway's TLS: {policies}")
 
 
 def openssl(*args: str, input: str | None = None) -> str:
@@ -286,8 +317,8 @@ def check_server_key(port: int, host: str) -> None:
 def test_bundle(args, workdir: str) -> None:
     backups = os.path.join(workdir, "backups")
     os.makedirs(backups)
-    env = {"TINYPKI_HOSTNAME": "", "TINYPKI_HTTPS_PORT": str(HTTPS_PORT), "TINYPKI_HTTP_PORT": str(HTTP_PORT), "TINYPKI_ADMIN_PORT": str(ADMIN_PORT),
-           "STEPCA_PORT": str(STEPCA_PORT), "TINYPKI_BACKUP_DIR": backups}
+    env = {"TINYPKI_HOSTNAME": "", "TINYPKI_PORTAL_PORT": str(HTTPS_PORT), "TINYPKI_HTTP_PORT": str(HTTP_PORT), "TINYPKI_ADMIN_PORT": str(ADMIN_PORT),
+           "TINYPKI_SERVICES_PORT": str(SERVICES_PORT), "STEPCA_PORT": str(STEPCA_PORT), "TINYPKI_BACKUP_DIR": backups}
     files = ["compose.yml"] + (["compose.build.yml"] if args.build else [])
     dc = Compose(BUNDLE_PROJECT, files, env)
     https = TinyPKI(f"https://{HOST}:{HTTPS_PORT}", f"https://{ADMIN_HOST}:{ADMIN_PORT}")
@@ -299,7 +330,8 @@ def test_bundle(args, workdir: str) -> None:
             dc("up", "-d", *(["--build"] if args.build else []), "--wait", timeout=1800)
             ps = dc("ps", "-a", "--format", "json").stdout
             states = {json.loads(line)["Service"]: json.loads(line)["State"] for line in ps.splitlines() if line}
-            check(states.get("bootstrap") == "exited" and states.get("caddy-admin") == states.get("gateway") == "running",
+            check(states.get("bootstrap") == "exited" and
+                  {states.get(s) for s in ("caddy-admin", "caddy-portal", "caddy-http", "gateway", "dmz")} == {"running"} and "wildcard" not in states,
                   f"services: {states}")
 
         with step("bundle: bootstrap output, Caddy certificate"):
@@ -326,7 +358,7 @@ def test_bundle(args, workdir: str) -> None:
         with step("bundle: Caddy reloads a renewed certificate"):
             sites = ((HTTPS_PORT, HOST), (ADMIN_PORT, ADMIN_HOST))
             old = [server_serial(*site) for site in sites]
-            dc("exec", "-T", "webapp", "rm", "/run/tinypki/admin/server.pem", "/run/tinypki/gateway/server.pem")
+            dc("exec", "-T", "webapp", "rm", "/run/tinypki/admin/server.pem", "/run/tinypki/portal/server.pem")
             dc("restart", "webapp")
             for site, serial in zip(sites, old):
                 wait_until(lambda: server_serial(*site) != serial, f"the new certificate at {site}", timeout=120)
@@ -335,7 +367,7 @@ def test_bundle(args, workdir: str) -> None:
         with step("bundle: first administrator signs in"):
             adm = redeem_client_side(https, workdir, code, "adm", "/CN=tinyadmin", "DNS:tinyadmin")
             crl_dp = openssl("x509", "-in", adm[0], "-noout", "-ext", "crlDistributionPoints")
-            check(f"http://{HOST}:{HTTP_PORT}/public/api/crl" in crl_dp, f"unexpected CRL DP: {crl_dp}")
+            check(f"https://{HOST}:{HTTPS_PORT}/public/api/crl" in crl_dp, f"unexpected CRL DP: {crl_dp}")
             admins = https.json("GET", "/api/admins", cert=adm)["admins"]
             check([a["identity"] for a in admins] == ["tinyadmin"], f"admins: {admins}")
             check(https.request("GET", "/api/admins")[0] == 401, "no certificate must be rejected")
@@ -378,18 +410,76 @@ def test_bundle(args, workdir: str) -> None:
                 status, content, _ = panel.request("GET", path)
                 check(status == 401 and f"{https.base}/access".encode() in content and b"<script" not in content,
                       f"panel without a certificate, {path}: {status} {content[:200]!r}")
-            # what the reverse proxy that faces the Internet can reach
-            for host, port, expected in (("webapp", 8080, True), ("ca", 9000, False), ("db", 5432, False), ("caddy-admin", 443, False)):
-                reached = dc("exec", "-T", "gateway", "nc", "-z", "-w", "3", host, str(port), check_rc=False).returncode == 0
-                check(reached == expected, f"connection from the gateway to {host}: {reached}")
-            files = dc("exec", "-T", "gateway", "find", "/run/tinypki", "/run/secrets").stdout
-            check("admin" not in files and files.count("proxy_auth_token") == 1, f"files of the gateway: {files}")
+
+        with step("bundle: the DMZ is the only way from the extranet to the webapp"):
+            def reaches(service: str, host: str, port: int) -> bool:
+                return dc("exec", "-T", service, "nc", "-z", "-w", "3", host, str(port), check_rc=False).returncode == 0
+
+            proxies = ("caddy-portal", "gateway", "caddy-http")
+            networks = json.loads(run(["docker", "inspect", dc("ps", "-q", "webapp").stdout.strip()]).stdout)[0]["NetworkSettings"]["Networks"]
+            # the webapp also by its addresses
+            targets = [("dmz", 8080), ("webapp", 8080), ("frontend", 8080), ("ca", 9000), ("db", 5432), ("caddy-admin", 443),
+                       *((n["IPAddress"], 8080) for n in networks.values())]
+            attempts = [(proxy, *target) for proxy in proxies for target in targets]
+            # at the same time: each one that fails takes seconds
+            with ThreadPoolExecutor(len(attempts)) as pool:
+                reached = [a for a, ok in zip(attempts, pool.map(lambda a: reaches(*a), attempts)) if ok]
+            check(reached == [(proxy, "dmz", 8080) for proxy in proxies[:2]], f"connections from the extranet: {reached}")
+
+            for proxy, other in zip(proxies, ("gateway", "portal")):
+                files = dc("exec", "-T", proxy, "find", "/run/tinypki", "/run/secrets").stdout
+                check("admin" not in files and f"tinypki/{other}" not in files and files.count("token") == 1, f"files of {proxy}: {files}")
+                check(("server.pem" in files) == (proxy == "caddy-portal"), f"the portal's key: {files}")
+            check("No such file" in dc("exec", "-T", "caddy-http", "ls", "/run/tinypki", "/run/secrets", check_rc=False).stderr, "no secrets")
+
+            # the same endpoints, parameters and fields in both, apart from what the DMZ leaves out on purpose
+            described = json.loads(dc("exec", "-T", "dmz", "/dmz", "endpoints").stdout)
+            spec = panel.json("GET", "/openapi.json", cert=adm)
+
+            def fields(operation: dict) -> list[str]:
+                if "requestBody" not in operation:
+                    return []
+                schema = operation["requestBody"]["content"]["application/json"]["schema"]
+                return sorted(spec["components"]["schemas"][schema["$ref"].rsplit("/", 1)[1]]["properties"])
+
+            expected = [{"method": method.upper(), "path": path, "query": sorted(p["name"] for p in o.get("parameters", []) if p["in"] == "query"),
+                         "body": fields(o)}
+                        for path, operations in spec["paths"].items() if path.startswith("/public/") or path == "/api/me"
+                        for method, o in operations.items()]
+            by_path = lambda e: (e["path"], e["method"])  # noqa: E731
+            check(sorted(described, key=by_path) == sorted(expected, key=by_path), f"the DMZ: {described}\nthe webapp: {expected}")
+
+            # what isn't as it should be never gets to the webapp
+            for method, path, status, kw in (("PUT", "/public/healthz", 405, {}), ("POST", "/public/api/redeem/init", 415, {}),
+                                             ("POST", "/public/api/redeem/init", 422, {"body": {"redeem_code": ["x"]}}),
+                                             ("POST", "/public/api/redeem/init", 403, {"body": {}, "headers": {"Sec-Fetch-Site": "cross-site"}}),
+                                             ("GET", "/public/api/redeem/sign-in?provider=a&provider=b", 422, {})):
+                got = portal.request(method, path, **kw)[0]
+                check(got == status, f"{method} {path}: {got}")
+            # the header that the reverse proxies authenticate themselves with can't come from outside
+            for value in ("x", "wrong MIIB"):
+                check(portal.request("GET", "/api/me", headers={"X-TinyPKI-Proxy": value})[0] == 401, "a header from outside")
+
+            # without any services published, there is nothing to see at their port
+            services = Http(f"https://{HOST}:{SERVICES_PORT}", None)
+            for name in (HOST, ADMIN_HOST, "anything.test"):
+                check(no_answer(services, hostname=name), f"{name} at the services' port")
+            check_gateway(dc)
+            # plain HTTP answers the same for every hostname and path; nobody waits for a public CA here
+            for name in (HOST, ADMIN_HOST, "anything.test"):
+                for path in ("/", "/a%2F..//b?c=%20d", "/public/api/crl", "/.well-known/acme-challenge/x"):
+                    check(redirected(http, path, SERVICES_PORT, name), f"plain HTTP: {name}, {path}")
+            for proxy in ("caddy-portal", "gateway"):
+                check("acme" not in dc("exec", "-T", proxy, "cat", "/config/caddy/autosave.json").stdout, f"{proxy} knows a public CA")
 
         with step("bundle: the webapp only believes the reverse proxy"):
-            token, extranet_token = (dc("exec", "-T", "webapp", "python", "-m", "app.cli", "proxy-token", *option).stdout.strip()
-                                     for option in ((), ("--extranet",)))
-            check(extranet_token == dc("exec", "-T", "gateway", "cat", "/run/secrets/proxy/proxy_auth_token").stdout.strip()
-                  != token, "the gateway's token")
+            token, portal_token = (dc("exec", "-T", "webapp", "python", "-m", "app.cli", "proxy-token", *option).stdout.strip()
+                                   for option in ((), ("--extranet",)))
+            stored = {name: dc("exec", "-T", name, "cat", "/run/secrets/proxy/proxy_auth_token").stdout.strip()
+                      for name in ("caddy-admin", "caddy-portal", "gateway")}
+            extranet_token = dc("exec", "-T", "webapp", "python", "-c", "from app.config import DMZ_AUTH_TOKEN as t; print(t)").stdout.strip()
+            check((stored["caddy-admin"], stored["caddy-portal"]) == (token, portal_token)
+                  and len({*stored.values(), extranet_token}) == 4, "a token for each")
             pem = "".join(open(adm[0]).read().partition("-----END CERTIFICATE-----")[:2])
             der = base64.b64encode(ssl.PEM_cert_to_DER_cert(pem)).decode()
             probe = ("import http.client, json, sys\n"
@@ -410,8 +500,11 @@ def test_bundle(args, workdir: str) -> None:
                 (HOST, {"X-Proxy-Auth": token, "X-Client-Cert": der}, "401 PROXY_AUTH_INVALID"),
                 (HOST, {"X-TinyPKI-Proxy": token, "X-Client-Cert": der}, "401 AUTH_NO_CLIENT_CERT"),
                 (HOST, {"X-TinyPKI-Proxy": f"{token} {der}"}, "200 OK"),
-                # somebody who took over the extranet's reverse proxy, and sends an administrator's certificate, which is public
+                # somebody who took over the DMZ, and sends an administrator's certificate, which is public
                 (HOST, {"X-TinyPKI-Proxy": f"{extranet_token} {der}"}, "403 NOT_ON_EXTRANET"),
+                # the tokens of the reverse proxies in front of it are good for nothing here
+                (HOST, {"X-TinyPKI-Proxy": f"{portal_token} {der}"}, "401 PROXY_AUTH_INVALID"),
+                (HOST, {"X-TinyPKI-Proxy": f"{stored['gateway']} {der}"}, "401 PROXY_AUTH_INVALID"),
             ]
             stolen = {"X-TinyPKI-Proxy": f"{extranet_token} {der}"}
             cases = [(host, headers, "/api/admins", expected) for host, headers, expected in cases] + [
@@ -623,7 +716,7 @@ def test_bundle(args, workdir: str) -> None:
             ca("PUT", "/provisioners/admin", 409, name="admin", key={"mode": "generate", "password": password})
 
         with step("bundle: simple certificate settings and templates written by hand"):
-            crl_url = f"http://{HOST}:{HTTP_PORT}/public/api/crl"
+            crl_url = f"https://{HOST}:{HTTPS_PORT}/public/api/crl"
             crl = ca("GET", "/crl")
             check(crl == {"available": True, "url": crl_url, "idp_urls": [crl_url]}, f"CRL: {crl}")
             default = {"usages": ["server", "client"], "organization": None, "organizational_unit": None, "country": None,
@@ -796,9 +889,10 @@ def test_bundle(args, workdir: str) -> None:
             https.json("DELETE", "/api/provisioners/p384", cert=adm, expect=400)  # used by a blueprint
 
         with step("bundle: tokens that can't be read are refused"):
+            csr = open(new_csr(workdir, "unused", "/CN=unused", "DNS:unused.e2e.lan")[1]).read()
             for body in ({"token": ""}, {"token": "not a token"}, {"token": "a.b.c.d.e"}):
                 https.json("POST", "/public/api/redeem/server-side", body=body, expect=401)
-                https.json("POST", "/public/api/redeem/client-side", body={**body, "csr": "x"}, expect=401)
+                https.json("POST", "/public/api/redeem/client-side", body={**body, "csr": csr}, expect=401)
 
         with step("bundle: provisioners with other kinds of keys"):
             blueprint = {"key_algorithm": "ECDSA/P-256/SHA-256", "keygen_flow": "SERVER_SIDE", "subject_mode": "SIMPLE_DNS",
@@ -1010,8 +1104,8 @@ def test_bundle(args, workdir: str) -> None:
             https.json("DELETE", "/api/provisioners/admin", cert=adm, expect=204)
             https.json("POST", "/api/x509/revoke", cert=adm, body={"serial_no": serial_of(second[0]), "reason": "superseded"})
 
-        with step("bundle: CRL over plain HTTP, verified with openssl"):
-            status, crl_der, headers = http.request("GET", "/public/api/crl")
+        with step("bundle: CRL, verified with openssl"):
+            status, crl_der, headers = https.request("GET", "/public/api/crl")
             check(status == 200, f"CRL: HTTP {status}")
             crl = os.path.join(workdir, "crl.pem")
             der = os.path.join(workdir, "crl.der")
@@ -1033,7 +1127,7 @@ def test_bundle(args, workdir: str) -> None:
                        body={"serial_no": serial_of(alice[0]), "reason": "aACompromise"})
 
             def crl_text() -> str:
-                open(der, "wb").write(http.request("GET", "/public/api/crl")[1])
+                open(der, "wb").write(https.request("GET", "/public/api/crl")[1])
                 openssl("crl", "-inform", "der", "-in", der, "-out", crl)
                 return openssl("crl", "-in", crl, "-noout", "-text")
 
@@ -1045,9 +1139,6 @@ def test_bundle(args, workdir: str) -> None:
                       f"{name}: {refused.stdout}")
             revoked = verify(adm2[0])
             check(revoked.returncode != 0 and "revoked" in (revoked.stdout + revoked.stderr), revoked.stdout)
-            status, _, headers = http.request("GET", "/admins")
-            check(status in (301, 302, 308) and headers.get("Location", "").startswith(f"https://{HOST}"),
-                  f"HTTP must redirect to HTTPS, got {status} {headers.get('Location')}")
 
         with step("bundle: the cache of Step CA's public endpoints can be turned off"):
             probe = ("import asyncio\n"
@@ -1139,10 +1230,10 @@ networks:
     external: true
 """)
     env = {
-        "TINYPKI_HOSTNAME": ATTACH_HOST, "TINYPKI_HTTPS_PORT": str(ATTACH_HTTPS_PORT),
+        "TINYPKI_HOSTNAME": ATTACH_HOST, "TINYPKI_PORTAL_PORT": str(ATTACH_HTTPS_PORT),
         "TINYPKI_HTTP_PORT": str(ATTACH_HTTP_PORT), "TINYPKI_WEBAPP_PORT": "19081",
         "TINYPKI_ADMIN_HOSTNAME": ATTACH_HOST, "TINYPKI_ADMIN_PORT": str(ATTACH_ADMIN_PORT),
-        "TINYPKI_FRONTEND_PORT": "19083", "TINYPKI_PORTAL_PORT": "19085",
+        "TINYPKI_FRONTEND_PORT": "19083", "TINYPKI_DMZ_PORT": "19085", "TINYPKI_SERVICES_PORT": str(ATTACH_SERVICES_PORT),
         "STEPCA_URL": "https://ca.ext:9000",
         "STEPCA_DATABASE_URL": f"postgresql://tinypki:tinypki-db-e2e@{EXT_DB}:5432/stepca",
         "TINYPKI_DATABASE_URL": f"postgresql://tinypki:tinypki-db-e2e@{EXT_DB}:5432/tinypki",
@@ -1169,7 +1260,7 @@ networks:
                  "-v", f"{ca_pw}:/run/ca_pw:ro", "-v", f"{db_pw}:/run/db_pw:ro",
                  "-e", "STEPCA_PASSWORD_FILE=/run/ca_pw", "-e", f"STEPCA_DB_HOST={EXT_DB}",
                  "-e", "STEPCA_DB_PASSWORD_FILE=/run/db_pw", "-e", "STEPCA_INIT_DNS_NAMES=localhost,ca.ext",
-                 "-e", f"STEPCA_CRL_IDP_URL=http://{ATTACH_HOST}:{ATTACH_HTTP_PORT}/public/api/crl",
+                 "-e", f"STEPCA_CRL_IDP_URL=https://{ATTACH_HOST}:{ATTACH_HTTPS_PORT}/public/api/crl",
                  f"ghcr.io/icedevml/tinypki-ca:{tag}"])
             wait_until(lambda: "Serving HTTPS" in run(["docker", "logs", EXT_CA], check_rc=False).stderr
                        + run(["docker", "logs", EXT_CA], check_rc=False).stdout, "external Step CA")
@@ -1210,6 +1301,16 @@ networks:
             check([c["subject_name"] for c in certs] == ["CN=existing.example"], f"existing certs: {certs}")
             key = https.json("GET", "/api/step-ca/provisioners/admin", cert=adm)["jwk"]
             check(key["algorithm"] == "EC P-256", f"the existing provisioner's key: {key}")
+
+        with step("attach: an external reverse proxy instead of Caddy"):
+            token = dc("exec", "-T", "webapp", "python", "-m", "app.cli", "proxy-token", "--extranet").stdout.strip()
+            dmz = Http("http://127.0.0.1:19085", None)
+            check(dmz.request("GET", "/access")[0] == 401, "without the token")
+            check(b'<div id="root">' in dmz.request("GET", "/access", headers={"X-TinyPKI-Proxy": token})[1], "the portal")
+            pem = "".join(open(adm[0]).read().partition("-----END CERTIFICATE-----")[:2]) + "\n"
+            # as nginx sends it
+            me = dmz.json("GET", "/api/me", headers={"X-TinyPKI-Proxy": f"{token} {urllib.parse.quote(pem, safe='')}"})
+            check(me["identity"] == "tinyadmin", f"{me}")
 
         with step("attach: an administrator's name with letters outside of ASCII"):
             invitation = {"subject_mode": "DEFAULT",
@@ -1354,19 +1455,26 @@ services:
     networks:
       default:
         aliases: [{ACCESS_ADMIN_HOST}]
-  gateway:
+  caddy-portal:
     environment:
       # Step CA's ACME server plays a public one, which the system would trust
-      SSL_CERT_FILE: /run/tinypki/gateway/root.pem
-    # they reach each other as over the Internet
+      SSL_CERT_FILE: /run/tinypki/portal/root.pem
+    networks: [edge, extranet, default]
+  # the "public" CA checks the hostnames here, as over the Internet
+  caddy-http:
     networks:
-      extranet: {{}}
+      edge: {{}}
       default:
         aliases: [{ACCESS_HOST}, {SERVICE_HOST}]
+  gateway:
+    environment:
+      SSL_CERT_FILE: /run/tinypki/gateway/root.pem
+    networks: [edge, extranet, default]
 """)
-    env = {"TINYPKI_HOSTNAME": ACCESS_HOST, "TINYPKI_HTTPS_PORT": str(ACCESS_HTTPS_PORT),
+    env = {"TINYPKI_HOSTNAME": ACCESS_HOST, "TINYPKI_PORTAL_PORT": str(ACCESS_HTTPS_PORT),
            "TINYPKI_HTTP_PORT": str(ACCESS_HTTP_PORT), "STEPCA_PORT": "19001", "TINYPKI_CA_NAME": "E2E Works",
            "TINYPKI_ADMIN_HOSTNAME": ACCESS_ADMIN_HOST, "TINYPKI_ADMIN_PORT": str(ACCESS_ADMIN_PORT),
+           "TINYPKI_SERVICES_PORT": str(ACCESS_SERVICES_PORT),
            "TINYPKI_PUBLIC_ACME": "https://ca:9000/acme/public/directory", "TINYPKI_PUBLIC_ACME_EMAIL": "pki@e2e.test",
            "TINYPKI_LANDING_URL": "https://intranet.e2e.test",
            "TINYPKI_SMTP_HOST": MOCK_HOST, "TINYPKI_SMTP_USERNAME": "mailer", "TINYPKI_SMTP_PASSWORD": "e2e-smtp",
@@ -1619,7 +1727,7 @@ services:
             plain = {"hostname": SERVICE_HOST, "upstream": "http://echo_service:8000"}
             for wrong in ({"hostname": ACCESS_HOST}, {"hostname": ACCESS_ADMIN_HOST}, {"upstream": f"https://{ACCESS_ADMIN_HOST}"},
                           {"upstream": "http://caddy-admin:443"}, {"hostname": "*.e2e.test"}, {"hostname": "grafana"}, {"hostname": "10.0.0.1"},
-                          {"hostname": "a.test {\n}"}, {"hostname": "a.test/x"}, {"upstream": "http://webapp:8080"},
+                          {"hostname": "a.test {\n}"}, {"hostname": "a.test/x"}, {"upstream": "http://webapp:8080"}, {"upstream": "http://dmz:8080"}, {"upstream": "https://caddy-portal"},
                           {"upstream": "https://ca:9000"}, {"upstream": "http://localhost:2019"}, {"upstream": "http://127.0.0.1:80"},
                           {"upstream": "http://127.1"}, {"upstream": "http://0x7f000001"}, {"upstream": "http://[::1]:80"},
                           {"upstream": "http://[::ffff:127.0.0.1]"}, {"upstream": "http://0.0.0.0"}, {"upstream": "http://169.254.169.254"},
@@ -1661,7 +1769,7 @@ services:
             admin("POST", "access-groups", 201, name="not-both", rules=[{"organizations": ["Partner"], "blueprints": ["staff"]}])
             created = admin("POST", "services", 201, name="Grafana / main", **plain, people=["Janusz", "janusz"])
             check((created["url"], created["people"], created["problem"]) ==
-                  (f"https://{SERVICE_HOST}:{ACCESS_HTTPS_PORT}", ["janusz"], None), f"{created}")
+                  (f"https://{SERVICE_HOST}:{ACCESS_SERVICES_PORT}", ["janusz"], None), f"{created}")
             admin("POST", "services", 409, name="Other", **plain)
             admin("POST", "services", 409, name="Grafana / main", **{**plain, "hostname": "other.e2e.test"})
             service = Http(created["url"], https.cafile)
@@ -1684,6 +1792,17 @@ services:
             page = {"Accept": "text/html"}
             check(no_answer(service), "nothing is said without a certificate")
             check(no_answer(service, "/any/path"), "nothing is said without a certificate, wherever")
+            check(no_answer(service, hostname="other.e2e.test"), "other hostnames are no different")
+            # with a certificate, but for another hostname in TLS or in HTTP
+            for base, host in ((f"https://{ACCESS_HOST}:{ACCESS_SERVICES_PORT}", None), (service.base, ACCESS_HOST)):
+                try:
+                    status = Http(base, None).request("GET", "/public/healthz", cert=janusz, headers={"Host": host} if host else {})[0]
+                except OSError:
+                    status = None
+                check(status in (None, 421), f"{base}, Host: {host}: {status}")
+            # the portal's address doesn't know the services
+            status, content, _ = Http(https.base, https.cafile).request("GET", "/", cert=janusz, headers={"Host": SERVICE_HOST})
+            check(status == 421, f"a service at the portal: {status} {content[:200]!r}")
             status, content, _ = service.request("GET", "/", cert=grazyna, headers=page)
             check(status == 403 and "Hello <strong>grażyna</strong>".encode() in content and b"Grafana / main" in content, f"{content}")
             check([status_of(c) for c in (janusz, adm, ann_cert, zoe_cert, partner)] == [200, 403, 403, 403, 403], "by name")
@@ -1706,7 +1825,7 @@ services:
             seen = {k: v for k, v in got["headers"].items() if k.startswith("remote") or "tinypki" in k}
             check(seen == {"remote-user": "janusz", "remote-name": "janusz", "remote-email": "janusz@staff.test",
                            "remote-groups": "staff"}, f"{seen}")
-            check(got["headers"]["host"] == f"{SERVICE_HOST}:{ACCESS_HTTPS_PORT}", f"{got}")
+            check(got["headers"]["host"] == f"{SERVICE_HOST}:{ACCESS_SERVICES_PORT}", f"{got}")
             got = service.json("GET", "/", cert=grazyna)["headers"]
             check((got["remote-user"], got["remote-name"]) == ("grażyna", "Grażyna"), f"{got}")
             allow(groups=["staff"], send_identity=False, upstream_host="echo.lan")
@@ -1717,9 +1836,9 @@ services:
             def web_socket(cert) -> tuple[int, bytes]:
                 ctx = ssl.create_default_context(cafile=https.cafile)
                 ctx.load_cert_chain(*cert)
-                with socket.create_connection((SERVICE_HOST, ACCESS_HTTPS_PORT), timeout=20) as sock:
+                with socket.create_connection((SERVICE_HOST, ACCESS_SERVICES_PORT), timeout=20) as sock:
                     with ctx.wrap_socket(sock, server_hostname=SERVICE_HOST) as conn:
-                        conn.sendall(f"GET /ws HTTP/1.1\r\nHost: {SERVICE_HOST}:{ACCESS_HTTPS_PORT}\r\nConnection: Upgrade\r\n"
+                        conn.sendall(f"GET /ws HTTP/1.1\r\nHost: {SERVICE_HOST}:{ACCESS_SERVICES_PORT}\r\nConnection: Upgrade\r\n"
                                      "Upgrade: websocket\r\n\r\n".encode())
                         stream = conn.makefile("rb")
                         code = int(stream.readline().split()[1])
@@ -1743,12 +1862,20 @@ services:
 
             # one service's connection isn't good for another one's hostname, whoever it belongs to
             check(tls_service.request("GET", "/", cert=janusz, headers={"Host": SERVICE_HOST})[0] == 421, "Host of another service")
-            redirect = Http(f"http://{SERVICE_HOST}:{ACCESS_HTTP_PORT}", None).request("GET", "/a?b=1")
-            check(redirect[0] in (301, 302) and redirect[2]["Location"] == f"{service.base}/a?b=1", f"{redirect}")
+            check_gateway(dc)
+            # other spellings are removed by the reverse proxy; the DMZ would refuse them (its own tests)
+            for name in ("Remote.User", "remote.groups", "REMOTE_USER", "X_TinyPKI_Proxy"):
+                status, content, _ = service.request("GET", "/", cert=janusz, headers={name: "spoofed"})
+                check(status == 400 or b"spoofed" not in content, f"{name} from outside: {status} {content[:500]!r}")
+            # over plain HTTP, only the public CA's question is passed on, and only while a reverse proxy waits for it
+            for name in (SERVICE_HOST, ACCESS_HOST, "other.e2e.test"):
+                for path in ("/", "/a?b=1", "/.well-known/acme-challenge/x", "/.well-known/acme-challenge/../../"):
+                    check(redirected(Http(f"http://{ACCESS_HOST}:{ACCESS_HTTP_PORT}", None), path, ACCESS_SERVICES_PORT, name),
+                          f"plain HTTP: {name}, {path}")
             # asking is only for the reverse proxy
             path = f"/internal/gateway/authorize?hostname={SERVICE_HOST}"
             status, content, _ = https.request("GET", path, cert=janusz)
-            check(b'<div id="root">' in content, f"it's the portal's page: {status} {content[:200]!r}")
+            check(status == 404, f"at the portal: {status} {content[:200]!r}")
             probe = dc("exec", "-T", "webapp", "python3", "-c", "import http.client\nc = http.client.HTTPConnection('127.0.0.1', 8080)\n"
                        f"c.request('GET', '{path}')\nprint(c.getresponse().status)").stdout.strip()
             check(probe == "401", f"without the token: {probe}")
@@ -1782,8 +1909,8 @@ services:
             wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "the webapp", interval=0.5)
             dc("exec", "-T", "webapp", "sh", "-c", "echo 'broken {' > /run/tinypki/gateway/gateway.caddy")
             dc("restart", "gateway")
-            wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "the panel without services", timeout=60)
-            check("starting without them" in dc.logs("gateway"), "Caddy's log")
+            wait_until(lambda: "starting without them" in dc.logs("gateway"), "Caddy's log", timeout=60)
+            check(https.request("GET", "/public/healthz")[0] == 200, "the portal doesn't depend on it")
             for name in ("Grafana%20%2F%20main", "Wiki"):
                 admin("DELETE", f"services/{name}", 204)
             files = dc("exec", "-T", "webapp", "sh", "-c", "ls /run/tinypki/gateway; cat /run/tinypki/gateway/gateway.caddy").stdout
@@ -2062,7 +2189,7 @@ services:
             guest = Browser(https)
             token = guest.redeem("POST", "init", redeem_code=opened["redeem_code"])
             switches("DISABLE_INVITATIONS")
-            for code in (unused["redeem_code"], "AAAAA-AAAAA-AAAAA-AAAAA"):
+            for code in (unused["redeem_code"], "AAAA-AAAA-AAAA-AAAA-AAAA"):
                 refused(Browser(https).redeem("POST", "init", 403, redeem_code=code))
             refused(issue(guest, token, "opened", "/", "email:opened@e2e.test", 403))
             check("turned off" in json.dumps(invite("guests", expect=403, **to_email("no@e2e.test"))), "creating")
@@ -2075,9 +2202,14 @@ services:
             other.collect(workdir, "sw4", "/", "email:sw4@e2e.test", blueprint="sso")
 
             switches("DISABLE_INVITATIONS", "DISABLE_OIDC", "DISABLE_OAUTH")
-            for method, path in (("POST", "init"), ("POST", "start"), ("POST", "client-side"), ("POST", "server-side"),
-                                 ("POST", "send-code"), ("POST", "verify-code"), ("GET", "sign-in"), ("GET", "callback")):
-                refused(Browser(https).redeem(method, path, 403))
+            # correct requests, or the DMZ would refuse them first
+            sent = {"token": "a.b.c.d.e"}
+            step_ = {"step": "0" * 16}
+            for method, path, body in (("POST", "init", {"redeem_code": "AAAA-AAAA-AAAA-AAAA-AAAA"}), ("POST", "start", {}),
+                                       ("POST", "client-side", {**sent, "csr": open(new_csr(workdir, "off", "/", "DNS:off.test")[1]).read()}),
+                                       ("POST", "server-side", sent), ("POST", "send-code", step_),
+                                       ("POST", "verify-code", {**step_, "code": "000000"}), ("GET", "sign-in", {}), ("GET", "callback", {})):
+                refused(Browser(https).redeem(method, path, 403, **body))
             check(Browser(https).redeem("GET", "providers") == {"providers": [], "invitations": False}, "nothing is left")
 
         with step("access: switches: services behind the reverse proxy"):
@@ -2155,7 +2287,8 @@ services:
     except Exception:
         if not args.keep:
             log(run(["docker", "logs", MOCK], check_rc=False).stderr[-2000:])
-            log(dc.logs("gateway")[-1500:])
+            for name in ("gateway", "caddy-portal", "caddy-http", "dmz"):
+                log(dc.logs(name)[-1500:])
             log(dc.logs("webapp")[-5000:])
         raise
     finally:
@@ -2164,11 +2297,112 @@ services:
             dc("--profile", "tools", "down", "-v", check_rc=False)
 
 
+def test_wildcard(args, workdir: str) -> None:
+    os.chmod(workdir, 0o755)
+    override = os.path.join(workdir, "wildcard.override.yml")
+    credentials = os.path.join(workdir, "dns.env")
+    open(credentials, "w").write("HTTPREQ_ENDPOINT=http://dns-mock:8000\nHTTPREQ_USERNAME=dns\nHTTPREQ_PASSWORD=e2e-dns-secret\n")
+    os.chmod(credentials, 0o600)
+    open(override, "w").write(f"""
+services:
+  dns-mock:
+    image: ghcr.io/icedevml/tinypki:${{TINYPKI_VERSION:-latest}}
+    command: ["python3", "/mock_dns.py"]
+    volumes: ["{os.path.join(ROOT, 'tests', 'e2e', 'mock_dns.py')}:/mock_dns.py:ro"]
+  ca:
+    dns: ["${{MOCK_DNS:-127.0.0.1}}"]
+  wildcard:
+    dns: ["${{MOCK_DNS:-127.0.0.1}}"]
+    networks: [wildcard, default]
+    environment:
+      LEGO_CA_CERTIFICATES: /ca/root.pem
+      LEGO_DNS_PROPAGATION_WAIT: 1s
+    volumes: ["portal-files:/ca:ro"]
+""")
+    env = {"TINYPKI_HOSTNAME": WILDCARD_HOST, "TINYPKI_PORTAL_PORT": str(WILDCARD_HTTPS_PORT), "STEPCA_PORT": "19002",
+           "TINYPKI_HTTP_PORT": str(WILDCARD_HTTP_PORT), "TINYPKI_ADMIN_PORT": str(WILDCARD_ADMIN_PORT),
+           "TINYPKI_SERVICES_PORT": str(WILDCARD_SERVICES_PORT), "COMPOSE_PROFILES": "dns-01",
+           "TINYPKI_PUBLIC_ACME": "https://ca:9000/acme/public/directory", "TINYPKI_PUBLIC_ACME_CHALLENGE": "dns-01",
+           "TINYPKI_WILDCARD_DOMAIN": WILDCARD_DOMAIN, "TINYPKI_DNS_PROVIDER": "httpreq",
+           "TINYPKI_DNS_CREDENTIALS_FILE": credentials}
+    dc = Compose(WILDCARD_PROJECT, ["compose.yml"] + (["compose.build.yml"] if args.build else []) + [override], env)
+    https = TinyPKI(f"https://{WILDCARD_HOST}:{WILDCARD_HTTPS_PORT}", f"https://{ADMIN_HOST}:{WILDCARD_ADMIN_PORT}")
+
+    def names_and_key(port: int, host: str) -> tuple[str, str]:
+        pem = server_cert(port, host)
+        return (openssl("x509", "-noout", "-ext", "subjectAltName", input=pem).split("\n")[1].strip(),
+                openssl("x509", "-noout", "-pubkey", input=pem))
+
+    try:
+        with step("wildcard: the portal's certificate with dns-01"):
+            dc("up", "-d", *(["--build"] if args.build else []), "dns-mock", timeout=1800)
+            address = run(["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                           dc("ps", "-q", "dns-mock").stdout.strip()]).stdout.strip()
+            env["MOCK_DNS"] = address
+            dc("up", "-d", *(["--build"] if args.build else []), "--wait", "caddy-admin", timeout=1800)
+            dc("exec", "-T", "ca", "step", "ca", "provisioner", "add", "public", "--type", "ACME", "--admin-subject", "step",
+               "--admin-provisioner", "admin", "--admin-password-file", "/run/secrets/ca/password",
+               "--ca-url", "https://localhost:9000", "--root", "/home/step/certs/root_ca.crt")
+            dc("up", "-d", timeout=300)
+            root = os.path.join(workdir, "wildcard-root.pem")
+            open(root, "w").write(dc("exec", "-T", "ca", "cat", "/home/step/certs/root_ca.crt").stdout)
+            https.cafile = root
+            wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "the portal")
+            names, portal_key = names_and_key(WILDCARD_HTTPS_PORT, WILDCARD_HOST)
+            check(names == f"DNS:*.{WILDCARD_DOMAIN}", f"the portal's certificate: {names}")
+            adm = redeem_client_side(https, workdir, invitation_code(dc.logs("bootstrap")), "wildcard-adm", "/CN=tinyadmin",
+                                     "DNS:tinyadmin")
+
+        with step("wildcard: services"):
+            def publish(name: str, hostname: str, expect: int = 201) -> dict:
+                return https.json("POST", "/api/services", cert=adm, expect=expect, body={
+                    "name": name, "hostname": hostname, "upstream": "http://10.255.255.1:1", "people": ["tinyadmin"]})
+
+            service = Http(publish("App", WILDCARD_SERVICE_HOST)["url"], https.cafile)
+            check(service.base == f"https://{WILDCARD_SERVICE_HOST}:{WILDCARD_SERVICES_PORT}", service.base)
+            wait_until(lambda: service.request("GET", "/", cert=adm)[0] == 502, "Caddy (nothing answers behind it)", timeout=60)
+            names, key = names_and_key(WILDCARD_SERVICES_PORT, WILDCARD_SERVICE_HOST)
+            check(names == f"DNS:*.{WILDCARD_DOMAIN}" and key != portal_key, f"the service's certificate, with a key of its own: {names}")
+            # what the certificate isn't for
+            for hostname in (WILDCARD_DOMAIN, f"a.b.{WILDCARD_DOMAIN}", "app.other.test", f"x{WILDCARD_DOMAIN}", WILDCARD_HOST):
+                publish("Other", hostname, 422)
+            # nobody learns which services there are: not without a certificate, not from what was issued
+            check(no_answer(service) and no_answer(service, hostname=f"no-such.{WILDCARD_DOMAIN}"), "without a certificate")
+            issued = https.json("GET", f"/api/x509/certs?search={WILDCARD_SERVICE_HOST}", cert=adm)["result"]["count"]
+            check(issued == 0, f"certificates with the service's name: {issued}")
+            check_gateway(dc)
+            check(redirected(Http(f"http://{WILDCARD_HOST}:{WILDCARD_HTTP_PORT}", None), "/.well-known/acme-challenge/x",
+                             WILDCARD_SERVICES_PORT, WILDCARD_HOST), "plain HTTP")
+
+        with step("wildcard: who can read the DNS provider's credentials and the keys"):
+            for name in ("caddy-portal", "gateway", "caddy-http", "webapp", "dmz"):
+                inspected = run(["docker", "inspect", dc("ps", "-q", name).stdout.strip()]).stdout
+                check("dns.env" not in inspected and "e2e-dns-secret" not in inspected, f"{name} has the credentials")
+                check(f"{WILDCARD_PROJECT}_wildcard:" not in inspected and (f"{WILDCARD_PROJECT}_wildcard-" in inspected)
+                      == (name in ("caddy-portal", "gateway")), f"{name} has the wrong keys")
+
+        with step("wildcard: a renewed certificate is picked up"):
+            sites = ((WILDCARD_HTTPS_PORT, WILDCARD_HOST), (WILDCARD_SERVICES_PORT, WILDCARD_SERVICE_HOST))
+            old = [server_serial(*site) for site in sites]
+            dc("exec", "-T", "wildcard", "sh", "-c", "rm -r /data/*/certificates")
+            dc("restart", "-t", "5", "wildcard")
+            for site, serial in zip(sites, old):
+                wait_until(lambda: server_serial(*site) != serial, f"the new certificate at {site}", timeout=90)
+    except Exception:
+        if not args.keep:
+            for name in ("wildcard", "gateway", "caddy-portal", "ca", "webapp"):
+                log(f"--- log of {name}\n" + dc.logs(name)[-2000:])
+        raise
+    finally:
+        if not args.keep:
+            dc("--profile", "tools", "--profile", "dns-01", "down", "-v", "--remove-orphans", check_rc=False)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-build", dest="build", action="store_false", help="Use existing images")
     parser.add_argument("--keep", action="store_true", help="Keep the containers on failure")
-    parser.add_argument("--only", choices=["bundle", "attach", "access"], help="Run one scenario")
+    parser.add_argument("--only", choices=["bundle", "attach", "access", "wildcard"], help="Run one scenario")
     args = parser.parse_args()
 
     for tool in ("docker", "openssl"):
@@ -2189,6 +2423,9 @@ def main() -> int:
         if args.only in (None, "access"):
             args.build = args.build and args.only == "access"
             test_access(args, workdir)
+        if args.only in (None, "wildcard"):
+            args.build = args.build and args.only == "wildcard"
+            test_wildcard(args, workdir)
     except Exception:  # noqa
         failed = True
         traceback.print_exc()
