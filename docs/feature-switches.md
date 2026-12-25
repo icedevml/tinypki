@@ -12,6 +12,7 @@ Everything is on by default.
 | `TINYPKI_DISABLE_OAUTH` | OAuth 2.0 providers without OpenID Connect (GitHub, ...) can't be used |
 | `TINYPKI_DISABLE_SELF_SERVICE` | Signing in alone never gives a certificate; an invitation is always needed |
 | `TINYPKI_DISABLE_INVITATIONS` | Invitations can't be created or redeemed |
+| `TINYPKI_DISABLE_GATEWAY` | The reverse proxy publishes no services |
 | `TINYPKI_REQUIRE_CODE` | No certificate without a one-time code sent by e-mail or SMS |
 
 Set them in `.env`, in both the bundle and the attach mode, and run `docker compose up -d`:
@@ -71,6 +72,12 @@ administrator in, or when nobody can sign in any more:
 1. remove the variable from `.env` and run `docker compose up -d`,
 2. run `docker compose exec webapp python -m app.cli admin-link <name>`,
 3. redeem the invitation, then turn the switch on again.
+
+## `TINYPKI_DISABLE_GATEWAY`
+
+[Services behind the reverse proxy](services.md) can't be used by anybody. Caddy stops answering under their hostnames, and
+TinyPKI refuses every request that still arrives. Services and access groups stay in the panel, where they can only be deleted,
+and work again when the switch is turned off.
 
 ## `TINYPKI_REQUIRE_CODE`
 

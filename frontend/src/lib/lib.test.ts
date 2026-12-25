@@ -5,6 +5,7 @@ import type {Certificate, Invitation} from "../api/types";
 import {certificateStatus, certificateTitle, flatten, invitationStatus} from "./certificates";
 import {formatDuration, parseDuration, splitDuration} from "./duration";
 import {EMAIL_DOMAIN, fromSelfServiceForm, PRESETS, toSelfServiceForm} from "./identityProviders";
+import {describeRule, fromRuleForm, toRuleForm, toServiceSettings} from "./gateway";
 import {generatePKCS12Password, normalizeRedeemCode, parseKeyAlgorithm} from "./redeem";
 import {sanProblem} from "./san";
 import {
@@ -217,5 +218,29 @@ describe("identity providers", () => {
         expect(Object.keys(PRESETS.github.settings.data_urls)).toEqual(["user", "emails", "orgs"]);
         expect(PRESETS.github_app.settings.scopes).toBe("");
         expect(Object.keys(PRESETS.github_app.settings.data_urls)).toEqual(["user", "emails", "membership"]);
+    });
+});
+
+describe("services behind the reverse proxy", () => {
+    const rule = {
+        identities: ["*@example.com"], blueprints: ["employees", "guests"], identity_providers: [], provisioners: [],
+        organizations: [], organizational_units: [],
+    };
+
+    it("turns rules into forms and back", () => {
+        expect(toRuleForm(rule).conditions.map(({field}) => field)).toEqual(["blueprints", "identities"]);
+        expect(fromRuleForm(toRuleForm(rule))).toEqual(rule);
+        expect(describeRule(rule)).toBe("blueprint employees or guests, and name *@example.com");
+    });
+
+    it("cleans the settings of a service", () => {
+        const settings = {
+            hostname: " a.example.com ", upstream: "http://10.0.0.5", upstream_host: " ", upstream_ca: "PEM", enabled: true,
+            send_identity: true, people: [], groups: ["staff"], provisioners: [],
+        };
+        expect(toServiceSettings(settings)).toMatchObject({
+            hostname: "a.example.com", upstream_host: null, upstream_ca: null, provisioners: null,
+        });
+        expect(toServiceSettings({...settings, upstream: "HTTPS://wiki.lan"}).upstream_ca).toBe("PEM");
     });
 });

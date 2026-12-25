@@ -182,6 +182,10 @@ if TINYPKI_ACME_URL:
 # hostname is localhost or *.localhost, also server.pem: the proxy's own certificate and key (internal/server_cert.py)
 TINYPKI_CA_BUNDLE_DIR = get_env_var("TINYPKI_CA_BUNDLE_DIR")
 
+# Whether the bundled reverse proxy obtains its certificates from a public CA. Otherwise TinyPKI issues the ones for
+# services behind it (internal/gateway_config.py)
+PUBLIC_ACME = bool(get_env_var("TINYPKI_PUBLIC_ACME"))
+
 # How many certificates per page the API returns
 CERTS_PER_PAGE = int(get_env_var("CERTS_PER_PAGE", "100"))
 
@@ -204,6 +208,8 @@ DISABLE_OAUTH = get_env_bool("TINYPKI_DISABLE_OAUTH")
 DISABLE_INVITATIONS = get_env_bool("TINYPKI_DISABLE_INVITATIONS")
 # certificates for signing in alone, without an invitation; invitations can still require signing in
 DISABLE_SELF_SERVICE = get_env_bool("TINYPKI_DISABLE_SELF_SERVICE")
+# services behind the bundled reverse proxy (internal/gateway.py)
+DISABLE_GATEWAY = get_env_bool("TINYPKI_DISABLE_GATEWAY")
 # No certificate without a one-time code sent by e-mail or SMS, whatever the invitation or the blueprint says. An
 # identity provider vouching for the address doesn't replace the code
 REQUIRE_CODE = get_env_bool("TINYPKI_REQUIRE_CODE")

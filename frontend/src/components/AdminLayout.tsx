@@ -1,6 +1,6 @@
 import {
-    ApiOutlined, FileTextOutlined, FilterOutlined, IdcardOutlined, KeyOutlined, LoginOutlined, MenuOutlined,
-    SafetyCertificateOutlined, SafetyOutlined, TeamOutlined, UserAddOutlined, UserOutlined,
+    ApiOutlined, AppstoreOutlined, FileTextOutlined, FilterOutlined, IdcardOutlined, KeyOutlined, LoginOutlined, MenuOutlined,
+    SafetyCertificateOutlined, SafetyOutlined, TeamOutlined, UserAddOutlined, UsergroupAddOutlined, UserOutlined,
 } from "@ant-design/icons";
 import {Alert, Button, Flex, Layout, Menu, Result, Spin, theme, Typography} from "antd";
 import {Suspense, useState} from "react";
@@ -28,6 +28,12 @@ const MENU = [
                 label: <Link to="/identity-providers">Identity providers</Link>,
             },
             {key: "/admins", icon: <SafetyOutlined/>, label: <Link to="/admins">Panel users</Link>},
+        ],
+    },
+    {
+        key: "gateway", adminOnly: true, type: "group" as const, label: "Services", children: [
+            {key: "/services", icon: <AppstoreOutlined/>, label: <Link to="/services">Services</Link>},
+            {key: "/access-groups", icon: <UsergroupAddOutlined/>, label: <Link to="/access-groups">Access groups</Link>},
         ],
     },
     {
@@ -79,10 +85,22 @@ function SignedIn({me}: { me: Me }) {
             <Result
                 status="success"
                 title="Your certificate works"
-                subTitle={<>You're signed in as <strong>{me.identity}</strong> and can use the services that accept your
-                    certificate.</>}
-                extra={me.landing_url && <Button type="primary" size="large" href={me.landing_url}>Continue</Button>}
-            />
+                subTitle={<>You're signed in as <strong>{me.identity}</strong> and can use {me.services.length
+                    ? "these services." : "the services that accept your certificate."}</>}
+                extra={me.landing_url && (
+                    <Button type={me.services.length ? "default" : "primary"} size="large" href={me.landing_url}>Continue</Button>
+                )}
+            >
+                {me.services.length > 0 && (
+                    <Flex component="ul" gap={12} wrap justify="center" style={{listStyle: "none", margin: 0, padding: 0}}>
+                        {me.services.map(({name, url}) => (
+                            <li key={url}>
+                                <Button size="large" icon={<AppstoreOutlined/>} href={url} style={{minWidth: 180}}>{name}</Button>
+                            </li>
+                        ))}
+                    </Flex>
+                )}
+            </Result>
         </Layout>
     );
 }

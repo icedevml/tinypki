@@ -8,6 +8,7 @@ const FEATURES: Record<Feature, { title: string; variable: string }> = {
     OAUTH2: {title: "OAuth 2.0 providers are turned off", variable: "TINYPKI_DISABLE_OAUTH"},
     INVITATIONS: {title: "Invitations are turned off", variable: "TINYPKI_DISABLE_INVITATIONS"},
     SELF_SERVICE: {title: "Certificates without an invitation are turned off", variable: "TINYPKI_DISABLE_SELF_SERVICE"},
+    GATEWAY: {title: "Services behind the reverse proxy are turned off", variable: "TINYPKI_DISABLE_GATEWAY"},
 };
 
 /** Features that this installation has turned off with environment variables; the API refuses everything that uses them. */

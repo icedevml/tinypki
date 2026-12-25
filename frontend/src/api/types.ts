@@ -9,7 +9,7 @@ export type Timestamp = string;
 export type PanelRole = "ADMIN" | "OPERATOR";
 
 /** What an installation can turn off with TINYPKI_DISABLE_...; the first two are kinds of identity providers. */
-export type Feature = "OIDC" | "OAUTH2" | "INVITATIONS" | "SELF_SERVICE";
+export type Feature = "OIDC" | "OAUTH2" | "INVITATIONS" | "SELF_SERVICE" | "GATEWAY";
 
 export interface Me {
     identity: string;
@@ -18,6 +18,8 @@ export interface Me {
     /** null: the certificate is valid, but doesn't give access to the panel. */
     role: PanelRole | null;
     landing_url: string | null;
+    /** Services behind the reverse proxy that the certificate gives access to. */
+    services: { name: string; url: string }[];
     disabled_features: Feature[];
     /** No certificate is issued without a one-time code sent by e-mail or SMS. */
     code_required: boolean;
@@ -460,4 +462,50 @@ export interface SuperAdminLogin {
     subject: string;
     provisioner: string;
     password: string;
+}
+
+/** Services behind the reverse proxy; see webapp/app/internal/gateway.py. */
+export interface AccessRule {
+    identities: string[];
+    blueprints: string[];
+    identity_providers: string[];
+    provisioners: string[];
+    organizations: string[];
+    organizational_units: string[];
+}
+
+export interface AccessGroup {
+    name: string;
+    rules: AccessRule[];
+    services: string[];
+}
+
+export interface ServiceSettings {
+    hostname: string;
+    upstream: string;
+    upstream_host: string | null;
+    upstream_ca: string | null;
+    enabled: boolean;
+    send_identity: boolean;
+    people: string[];
+    groups: string[];
+    /** null: the ones allowed for signing in to the panel. */
+    provisioners: string[] | null;
+}
+
+export interface Service extends ServiceSettings {
+    name: string;
+    url: string;
+    /** Why it isn't published, although it's enabled. */
+    problem: string | null;
+}
+
+export interface ServiceAccess {
+    service: string;
+    url: string;
+    enabled: boolean;
+    allowed: boolean;
+    trusted_provisioner: boolean;
+    people: string[];
+    groups: string[];
 }

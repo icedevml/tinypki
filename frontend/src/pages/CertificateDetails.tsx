@@ -3,10 +3,11 @@ import {Alert, App, Button, Card, Descriptions, Flex, Form, Select, Skeleton, Ta
 import {type ReactNode, useState} from "react";
 import {Link, useParams} from "react-router";
 
-import {useCertificate, useRevokeCertificate} from "../api/queries";
+import {useCertificate, useMe, useRevokeCertificate} from "../api/queries";
 import type {Certificate, CertificateContents, CertificateDetails as Details} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
 import {Page, QueryError} from "../components/Page";
+import {ServiceAccessCard} from "../components/ServiceAccess";
 import {Empty, StatusTag, Tags} from "../components/Tags";
 import {TimeText} from "../components/TimeText";
 import {certificateStatus, certificateTitle, flatten} from "../lib/certificates";
@@ -116,6 +117,7 @@ function Contents({contents}: { contents: CertificateContents }) {
 
 function Sections({cert}: { cert: Details }) {
     const {message} = App.useApp();
+    const {data: me} = useMe();
     const {revocation} = cert;
 
     const copyPem = async () => {
@@ -154,6 +156,10 @@ function Sections({cert}: { cert: Details }) {
                         : <Alert type="warning" showIcon title="TinyPKI can't read the rest of this certificate"/>}
                 </Flex>
             </Card>
+            {me?.role === "ADMIN" && (
+                <ServiceAccessCard serialNo={cert.serial_no}
+                                   valid={certificateStatus(cert).text === "Valid"}/>
+            )}
             {revocation && (
                 <Card title="Revocation">
                     <Descriptions {...DESCRIPTIONS_PROPS} items={[

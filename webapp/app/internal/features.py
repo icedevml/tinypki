@@ -16,7 +16,7 @@ from typing import Callable, Optional
 from sqlmodel import Session, select
 
 from .exc import TinyPKIError, TinyPKIErrorReason
-from ..config import DISABLE_INVITATIONS, DISABLE_OAUTH, DISABLE_OIDC, DISABLE_SELF_SERVICE, REQUIRE_CODE
+from ..config import DISABLE_GATEWAY, DISABLE_INVITATIONS, DISABLE_OAUTH, DISABLE_OIDC, DISABLE_SELF_SERVICE, REQUIRE_CODE
 from ..dbmodels.tinypki import Account, Enrollment, EnrollmentKind, IdentityProvider, ProviderKind, TinyInvitation
 
 
@@ -28,6 +28,8 @@ class Feature(str, Enum):
     INVITATIONS = "INVITATIONS"
     # certificates for signing in alone
     SELF_SERVICE = "SELF_SERVICE"
+    # services behind the reverse proxy
+    GATEWAY = "GATEWAY"
 
 
 _NAMES = {
@@ -35,10 +37,11 @@ _NAMES = {
     Feature.OAUTH2: "Signing in with OAuth 2.0 providers is",
     Feature.INVITATIONS: "Invitations are",
     Feature.SELF_SERVICE: "Getting certificates without an invitation is",
+    Feature.GATEWAY: "Access to services through the reverse proxy is",
 }
 DISABLED = frozenset(feature for feature, disabled in (
     (Feature.OIDC, DISABLE_OIDC), (Feature.OAUTH2, DISABLE_OAUTH), (Feature.INVITATIONS, DISABLE_INVITATIONS),
-    (Feature.SELF_SERVICE, DISABLE_SELF_SERVICE)) if disabled)
+    (Feature.SELF_SERVICE, DISABLE_SELF_SERVICE), (Feature.GATEWAY, DISABLE_GATEWAY)) if disabled)
 SIGN_IN = (Feature.OIDC, Feature.OAUTH2)
 
 

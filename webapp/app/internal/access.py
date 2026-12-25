@@ -11,6 +11,10 @@ from ..dbmodels.tinypki import AdminRole
 ME_PATH = "/api/me"
 
 
+# asked by the reverse proxy about requests to services behind it; checks the client certificate itself
+GATEWAY_PATH = "/internal/gateway/authorize"
+
+
 def is_public_path(request: Request) -> bool:
     # the path as the router sees it; request.url is built from the Host header, which the client controls
     return request.scope["path"].startswith("/public/")
@@ -28,7 +32,7 @@ def is_operator(request: Request) -> bool:
 
 def check_role(request: Request) -> None:
     """Dependency of all endpoints. app.py has refused everybody without a role already, except for ME_PATH."""
-    if is_public_path(request) or request.scope["path"] == ME_PATH:
+    if is_public_path(request) or request.scope["path"] in (ME_PATH, GATEWAY_PATH):
         return
 
     role = request.state.auth_client_cert["role"]

@@ -18,7 +18,7 @@ While the index isn't up to date, revocations may be missing from it, so nobody 
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Callable, Optional
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -47,26 +47,32 @@ class ClientIdentity:
                 "role": self.role}
 
 
-def _check(cert: x509.Certificate) -> ClientIdentity:
+def valid_certificate(session: Session, cert: x509.Certificate) -> Certificate:
+    """The certificate's entry in the index; an error unless it's valid, whatever it gives access to."""
     serial = str(cert.serial_number)
+    indexed = session.get(Certificate, serial)
 
+    if not indexed or indexed.fingerprint_sha256 != cert.fingerprint(hashes.SHA256()).hex():
+        raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_UNKNOWN)
+
+    if session.get(Revocation, serial):
+        raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_REVOKED)
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    if not (indexed.time_not_before <= now <= indexed.time_not_after):
+        raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_EXPIRED)
+
+    if not allows_client_auth(cert):
+        raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_INVALID)
+
+    return indexed
+
+
+def _check(cert: x509.Certificate) -> ClientIdentity:
     with Session(engine) as session:
-        indexed = session.get(Certificate, serial)
-
-        if not indexed or indexed.fingerprint_sha256 != cert.fingerprint(hashes.SHA256()).hex():
-            raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_UNKNOWN)
-
-        if session.get(Revocation, serial):
-            raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_REVOKED)
-
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
-
-        if not (indexed.time_not_before <= now <= indexed.time_not_after):
-            raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_EXPIRED)
-
-        if not allows_client_auth(cert):
-            raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_INVALID)
-
+        indexed = valid_certificate(session, cert)
+        serial = indexed.serial_no
         cn = next((a.value for a in cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)), None)
         admin = refusal = None
 
@@ -82,7 +88,8 @@ def _check(cert: x509.Certificate) -> ClientIdentity:
         return ClientIdentity(identity=name, common_name=cn, serial_no=serial, refusal=refusal)
 
 
-async def authenticate_client_cert(cert_der: bytes) -> ClientIdentity:
+async def with_current_index[T](cert_der: bytes, check: Callable[[x509.Certificate], T]) -> T:
+    """check() in another thread, once more if the certificate is so new that it has to be indexed first."""
     if indexer.is_stale():
         raise TinyPKIError(503, TinyPKIErrorReason.INDEX_STALE, headers={"Retry-After": "5"})
 
@@ -92,11 +99,15 @@ async def authenticate_client_cert(cert_der: bytes) -> ClientIdentity:
         raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_INVALID)
 
     try:
-        return await asyncio.to_thread(_check, cert)
+        return await asyncio.to_thread(check, cert)
     except TinyPKIError as e:
         if e.reason != TinyPKIErrorReason.CLIENT_CERT_UNKNOWN:
             raise
 
     # may have been issued a moment ago and not indexed yet
     await indexer.index_serials_async([str(cert.serial_number)])
-    return await asyncio.to_thread(_check, cert)
+    return await asyncio.to_thread(check, cert)
+
+
+async def authenticate_client_cert(cert_der: bytes) -> ClientIdentity:
+    return await with_current_index(cert_der, _check)

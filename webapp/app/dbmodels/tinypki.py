@@ -262,3 +262,36 @@ class VerificationCode(SQLModel, table=True):
     attempts: int = Field(default=0)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     expires_at: datetime = Field()
+
+
+class AccessGroup(SQLModel, table=True):
+    """People who can use the services that name the group: whoever's certificate meets one of the rules."""
+    __tablename__ = "accessgroup"
+
+    name: str = Field(primary_key=True)
+    # internal/gateway.py's Rule
+    rules: List[dict] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+
+
+class Service(SQLModel, table=True):
+    """Something that the reverse proxy publishes for holders of certificates; see internal/gateway.py."""
+    __tablename__ = "service"
+    __table_args__ = (UniqueConstraint("hostname", name="uq_service_hostname"),)
+
+    name: str = Field(primary_key=True)
+    hostname: str = Field()
+    # http://host:port or https://host:port
+    upstream: str = Field()
+    # the Host header that the upstream gets; None: the service's hostname
+    upstream_host: Optional[str] = Field(default=None, nullable=True)
+    # PEM; for https, instead of the CAs that the reverse proxy's system trusts
+    upstream_ca: Optional[str] = Field(default=None, nullable=True)
+    enabled: bool = Field(default=True)
+    # tell the upstream who it is, in Remote-... headers
+    send_identity: bool = Field(default=True)
+
+    # who can use it: normalized identities, and names of access groups. Nobody else
+    people: List[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    groups: List[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    # whose certificates count at all; None: provisioners allowed for signing in to the panel
+    provisioners: Optional[List[str]] = Field(default=None, sa_column=Column(JSON(none_as_null=True), nullable=True))

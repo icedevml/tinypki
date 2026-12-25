@@ -12,16 +12,17 @@ from .config import LOG_JSON_FORMAT, LOG_LEVEL
 from .config import UNSAFE_OVERRIDE_CLIENT_CN, TINYPKI_CA_BUNDLE_DIR
 from .dbmodels.tinypki import AdminRole
 from .indexer import indexer
-from .internal.access import ME_PATH, check_role, is_public_path
+from .internal.access import GATEWAY_PATH, ME_PATH, check_role, is_public_path
 from .internal.api_examples import AUTH_ERRORS, VALIDATION_ERROR
 from .internal.client_auth import authenticate_client_cert
 from .internal.cross_site import is_cross_site
+from .internal.gateway_config import keep_services_published
 from .internal.proxy import client_address, forwarded_client_cert
 from .internal.server_cert import keep_server_cert, local_hostname, try_ensure_server_cert
 from .stepapi.ca_fingerprint import write_ca_bundle
 from .internal.exc import TinyPKIError, TinyPKIErrorReason
 from .routers import public_api_proxy, public_api_redeem, api_x509, api_blueprints, api_invitations, api_admins, \
-    api_accounts, api_identity_providers, api_provisioners, api_session, api_step_ca, public_docs
+    api_accounts, api_identity_providers, api_provisioners, api_services, api_session, api_step_ca, gateway, public_docs
 
 
 # browsers must not use plain HTTP for this host again, even if a certificate warning could be clicked through
@@ -48,6 +49,9 @@ async def app_lifespan(_app: FastAPI):
         # before the application is ready, so that the reverse proxy starts with a certificate for this hostname
         await try_ensure_server_cert(TINYPKI_CA_BUNDLE_DIR, hostname)
         tasks.append(asyncio.create_task(keep_server_cert(TINYPKI_CA_BUNDLE_DIR, hostname)))
+
+    if TINYPKI_CA_BUNDLE_DIR:
+        tasks.append(asyncio.create_task(keep_services_published()))
 
     yield
 
@@ -87,7 +91,8 @@ async def check_client_cert(request: Request, call_next):
     request.state.is_debug = False
     request.state.auth_client_cert = None
 
-    if is_public_path(request):
+    # the reverse proxy asks about people who mostly have no access to the panel
+    if is_public_path(request) or request.scope["path"] == GATEWAY_PATH:
         return await call_next(request)
 
     try:
@@ -177,9 +182,11 @@ app.include_router(public_api_proxy.router)
 app.include_router(public_api_redeem.unlimited_router)
 app.include_router(public_api_redeem.router)
 
+app.include_router(gateway.router)
+
 # API for authenticated users
 for module in (api_x509, api_blueprints, api_invitations, api_admins, api_accounts, api_identity_providers,
-               api_provisioners, api_session, api_step_ca):
+               api_provisioners, api_services, api_session, api_step_ca):
     app.include_router(module.router, responses=AUTH_ERRORS)
 
 

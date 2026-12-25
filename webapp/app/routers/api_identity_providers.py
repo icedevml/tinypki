@@ -13,6 +13,7 @@ from ..internal.enrollment import begin_sign_in, get_enrollment, self_service_bl
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
 from ..internal.features import SIGN_IN, check_kind_enabled, needs_any
 from ..internal.identity import ATTRIBUTE_NAME, Profile, encrypt_client_secret, redirect_uri
+from ..internal.gateway import check_not_in_groups, forget_decisions
 from ..internal.invitation_logic import delete_invitation
 from ..internal.self_service import cancel_pending
 from ..internal.validators import NonEmptyStr
@@ -179,7 +180,10 @@ def route_api_update_identity_provider(
     provider = _get_provider(session, name)
     check_kind_enabled(provider.kind)
     check_kind_enabled(body.kind)
-    return _save(session, provider, body, request)
+    out = _save(session, provider, body, request)
+    # accounts belong to its issuer
+    forget_decisions()
+    return out
 
 
 class ProviderUsage(BaseModel):
@@ -212,7 +216,8 @@ def route_api_identity_provider_usage(name: ProviderName, session: Session = Dep
 
 
 @router.delete("/api/identity-providers/{name:path}", status_code=204, summary="Delete an identity provider",
-               responses=errors((404, TinyPKIErrorReason.OBJECT_NOT_FOUND), *REVOCATION_ERRORS))
+               responses=errors((400, TinyPKIErrorReason.UNABLE_TO_DELETE_RESOURCE_HAS_DEPENDENCIES),
+                                (404, TinyPKIErrorReason.OBJECT_NOT_FOUND), *REVOCATION_ERRORS))
 async def route_api_delete_identity_provider(
         name: ProviderName, request: Request,
         revoke_certificates: Annotated[bool, Query(
@@ -223,9 +228,11 @@ async def route_api_delete_identity_provider(
     Nobody can get a certificate with it any more: blueprints that were available to its users without an invitation can
     only be used for invitations from now on, and pending invitations that require signing in with it are deleted.
     Certificates that were issued stay valid, unless revoke_certificates is set. If revoking fails, the provider remains,
-    without the blueprints and invitations, and the request can be repeated.
+    without the blueprints and invitations, and the request can be repeated. Not possible while an access group has a rule
+    with it.
     """
     provider = _get_provider(session, name)
+    check_not_in_groups(session, "identity_providers", name)
     account_ids = _account_ids(session, name)
 
     # first, so that no certificate is issued after the existing ones have been looked up
