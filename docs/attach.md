@@ -89,30 +89,31 @@ docker compose -f compose.attach.yml run --rm bootstrap \
 
 ## CRL distribution point
 
-Certificates issued through TinyPKI carry `http://TINYPKI_HOSTNAME:TINYPKI_HTTP_PORT/public/api/crl` as the CRL
+Certificates issued through TinyPKI carry `https://TINYPKI_HOSTNAME:TINYPKI_PORTAL_PORT/public/api/crl` as the CRL
 distribution point only if Step CA's CRL names exactly the same URL as its Issuing Distribution Point. The port is
-always a part of it, also when it is 80. Set it in `ca.json`, restart Step CA, and run the bootstrap again:
+always a part of it, also when it is 443. Set it in `ca.json`, restart Step CA, and run the bootstrap again:
 
 ```json
-"crl": {"enabled": true, "generateOnRevoke": true, "idpURL": "http://pki.example.lan:80/public/api/crl"}
+"crl": {"enabled": true, "generateOnRevoke": true, "idpURL": "https://pki.example.lan:8443/public/api/crl"}
 ```
 
 `doctor` (below) shows both URLs when they differ.
 
 ## Reverse proxies
 
-As in the bundle, the panel and the extranet are apart, each behind a Caddy of its own: `caddy-admin`, by default at
-`https://admin.tinypki.localhost:8443` on this machine only, and `gateway`, at `https://TINYPKI_HOSTNAME`. See
+As in the bundle, the panel, the portal and the services are apart, each behind a Caddy of its own: `caddy-admin`, by default at
+`https://admin.tinypki.localhost:14443` on this machine only, `caddy-portal`, at `https://TINYPKI_HOSTNAME:8443`, and `gateway`, on
+port `443`. `caddy-http` answers plain HTTP. See
 [Panel and extranet](setup-guide.md#panel-and-extranet) to change that. TinyPKI issues their certificates through its
 provisioner, so Step CA doesn't have to reach them.
 
 `caddy-admin` doesn't publish Step CA's ACME provisioners here: clients connect to `STEPCA_URL`, as before.
 
-To use your own reverse proxy instead, start only the webapp and the frontend
-(`docker compose -f compose.attach.yml up -d webapp frontend`) and follow
+To use your own reverse proxy instead, start only what is behind it
+(`docker compose -f compose.attach.yml up -d webapp frontend dmz`) and follow
 [Using TinyPKI with an external reverse proxy](setup-guide.md#using-tinypki-with-an-external-reverse-proxy). They are
-published on `127.0.0.1`: the webapp on port `8080`, the panel's files on `8081` and the extranet's on `8082`
-(`TINYPKI_WEBAPP_PORT`, `TINYPKI_FRONTEND_PORT`, `TINYPKI_PORTAL_PORT`). [Services](services.md) can be published with the
+published on `127.0.0.1`: the webapp on port `8080`, the panel's files on `8081` and the DMZ, which
+serves the portal, on `8082` (`TINYPKI_WEBAPP_PORT`, `TINYPKI_FRONTEND_PORT`, `TINYPKI_DMZ_PORT`). [Services](services.md) can be published with the
 bundled `gateway` only. Don't publish the `webapp`'s port any further: everything but its public endpoints requires a proxy's
 token.
 

@@ -78,7 +78,7 @@ async def route_gateway_authorize(request: Request, hostname: Optional[str] = Qu
         cert_der = forwarded_client_cert(request)
 
         if not cert_der:
-            # Caddy closes such connections without asking (gateway_config.py)
+            # Caddy refuses such connections during the TLS handshake (gateway_config.py)
             raise TinyPKIError(401, TinyPKIErrorReason.AUTH_NO_CLIENT_CERT)
 
         grant, is_new = await authorize(hostname or "", cert_der)

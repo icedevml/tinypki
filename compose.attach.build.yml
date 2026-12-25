@@ -9,3 +9,9 @@ services:
     build: webapp
   frontend:
     build: frontend
+  dmz:
+    build:
+      context: frontend
+      target: dmz
+      additional_contexts:
+        dmz-source: dmz

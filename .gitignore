@@ -4,3 +4,4 @@
 
 /.env
 /backups/
+/dns-credentials.env

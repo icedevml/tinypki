@@ -123,18 +123,17 @@ def derive_token(purpose: str) -> str:
     return secrets_util.derive_token(TINYPKI_SECRET, purpose)
 
 
-# Shared secrets the reverse proxies send in X-TinyPKI-Proxy, followed by the client certificate (internal/proxy.py): one
-# for the panel, and one for the extranet, which can't use the panel's API with it. Derived from the master secret unless
-# set explicitly (print them with `python -m app.cli proxy-token`)
+# Shared secrets in X-TinyPKI-Proxy, followed by the client certificate (internal/proxy.py): the one of the panel's reverse
+# proxy, and the one of the DMZ, which can't use the panel's API with it. Derived from the master secret unless set explicitly
 PROXY_AUTH_TOKEN = get_env_var("PROXY_AUTH_TOKEN") or derive_token(secrets_util.PROXY_AUTH_PURPOSE)
-GATEWAY_AUTH_TOKEN = get_env_var("GATEWAY_AUTH_TOKEN") or derive_token(secrets_util.GATEWAY_AUTH_PURPOSE)
+DMZ_AUTH_TOKEN = get_env_var("DMZ_AUTH_TOKEN") or derive_token(secrets_util.DMZ_AUTH_PURPOSE)
 
-for _name, _token in (("PROXY_AUTH_TOKEN", PROXY_AUTH_TOKEN), ("GATEWAY_AUTH_TOKEN", GATEWAY_AUTH_TOKEN)):
+for _name, _token in (("PROXY_AUTH_TOKEN", PROXY_AUTH_TOKEN), ("DMZ_AUTH_TOKEN", DMZ_AUTH_TOKEN)):
     if len(_token) < 16 or any(c.isspace() for c in _token):
         raise ConfigError(f"{_name} must be at least 16 characters long and can't contain whitespace.")
 
-if PROXY_AUTH_TOKEN == GATEWAY_AUTH_TOKEN:
-    raise ConfigError("PROXY_AUTH_TOKEN and GATEWAY_AUTH_TOKEN must be different: the extranet must not get the panel's.")
+if PROXY_AUTH_TOKEN == DMZ_AUTH_TOKEN:
+    raise ConfigError("PROXY_AUTH_TOKEN and DMZ_AUTH_TOKEN must be different: the extranet must not get the panel's.")
 
 # --- databases ---
 
@@ -188,16 +187,34 @@ if TINYPKI_ACME_URL:
 
     TINYPKI_ACME_URL = re.sub(r"^(https://[^/]+):443(?=/|$)", r"\1", TINYPKI_ACME_URL)
 
-# Directories shared with the two bundled reverse proxies, separate so that neither can read the other's keys. TinyPKI
+# Directories shared with the three bundled reverse proxies, separate so that none can read another's keys. TinyPKI
 # writes there Step CA's root.pem, roots.pem and intermediates.pem on start (verified against the pinned root), for the
 # verification of client certificates, and server.pem: the proxy's own certificate and key (internal/server_cert.py)
 # the panel's
 TINYPKI_ADMIN_DIR = get_env_var("TINYPKI_ADMIN_DIR")
-# the extranet's; also the configuration of published services (internal/gateway_config.py)
+# the portal's
+TINYPKI_PORTAL_DIR = get_env_var("TINYPKI_PORTAL_DIR")
+# the services'; it has no certificate of its own, but the configuration of published services (internal/gateway_config.py)
 TINYPKI_GATEWAY_DIR = get_env_var("TINYPKI_GATEWAY_DIR")
+# the port that services are published on, which is a part of their addresses
+TINYPKI_SERVICES_PORT = int(get_env_var("TINYPKI_SERVICES_PORT", "443"))
 
-# Whether the extranet's reverse proxy obtains its certificates from a public CA, instead of from TinyPKI
+# Whether certificates of the extranet's hostnames are from a public CA, instead of from TinyPKI
 PUBLIC_ACME = bool(get_env_var("TINYPKI_PUBLIC_ACME"))
+# How the public CA checks hostnames: http-01, for each of them on its own, or dns-01, for a wildcard
+PUBLIC_ACME_CHALLENGE = get_env_var("TINYPKI_PUBLIC_ACME_CHALLENGE", "http-01")
+
+if PUBLIC_ACME_CHALLENGE not in ("http-01", "dns-01"):
+    raise ConfigError("TINYPKI_PUBLIC_ACME_CHALLENGE must be http-01 or dns-01")
+
+if get_env_var("TINYPKI_PUBLIC_ACME_CHALLENGE") and not PUBLIC_ACME:
+    raise ConfigError("TINYPKI_PUBLIC_ACME_CHALLENGE needs TINYPKI_PUBLIC_ACME")
+
+# example.com for the certificate *.example.com, which every service's hostname then has to fit; only with dns-01
+WILDCARD_DOMAIN = get_env_var("TINYPKI_WILDCARD_DOMAIN") if PUBLIC_ACME and PUBLIC_ACME_CHALLENGE == "dns-01" else None
+
+if PUBLIC_ACME and PUBLIC_ACME_CHALLENGE == "dns-01" and not WILDCARD_DOMAIN:
+    raise ConfigError("dns-01 needs TINYPKI_WILDCARD_DOMAIN, e.g. example.com for *.example.com")
 
 # How many certificates per page the API returns
 CERTS_PER_PAGE = int(get_env_var("CERTS_PER_PAGE", "100"))
