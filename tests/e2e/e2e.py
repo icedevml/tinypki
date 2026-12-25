@@ -38,6 +38,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import urllib.error
@@ -1497,6 +1498,49 @@ class Browser:
         return cert, key
 
 
+def at_once(*requests) -> list[int]:
+    """Statuses of requests, each a function, that are sent at the same moment."""
+    barrier = threading.Barrier(len(requests))
+
+    def send(request) -> int:
+        barrier.wait()
+        return request()[0]
+
+    with ThreadPoolExecutor(len(requests)) as pool:
+        return list(pool.map(send, requests))
+
+
+# As many requests at once as the DMZ sends for the portal, from many addresses: 28 look for a session that doesn't exist, and 4
+# try codes. Runs in the webapp's container; prints how many got which status.
+FLOOD = """
+import collections, http.client, json, multiprocessing, random, sys, time
+from app.config import DMZ_AUTH_TOKEN
+
+def flood(redeems, until, results):
+    counts = collections.Counter()
+    while time.time() < until:
+        connection = http.client.HTTPConnection("127.0.0.1", 8080, timeout=40)
+        headers = {"X-TinyPKI-Proxy": DMZ_AUTH_TOKEN, "X-Forwarded-For": "10." + ".".join(str(random.randrange(256)) for _ in range(3)),
+                   "Cookie": "__Host-tinypki-enrollment=" + "x" * 43, "Content-Type": "application/json"}
+        try:
+            if redeems:
+                connection.request("POST", "/public/api/redeem/init", json.dumps({"redeem_code": "AAAA-AAAA-AAAA-AAAA-AAAA"}), headers)
+            else:
+                connection.request("GET", "/public/api/redeem/session", headers=headers)
+            counts[str(connection.getresponse().status)] += 1
+        except OSError as e:
+            counts[type(e).__name__] += 1
+        connection.close()
+    results.put(counts)
+
+processes = multiprocessing.get_context("fork")
+results, until = processes.Queue(), time.time() + float(sys.argv[1])
+senders = [processes.Process(target=flood, args=(i < 4, until, results)) for i in range(32)]
+for sender in senders: sender.start()
+print(json.dumps(sum((results.get() for _ in senders), collections.Counter())))
+"""
+
+
 def test_access(args, workdir: str) -> None:
     files_dir = os.path.join(workdir, "mock")
     os.makedirs(files_dir)
@@ -1753,6 +1797,39 @@ services:
             browser.redeem("DELETE", "session", 204)
             check(not browser.redeem("GET", "session")["active"], "started over")
 
+        with step("access: requests at the same moment"):
+            def start(b: Browser):
+                return lambda: b.request("POST", "/public/api/redeem/start", body={"blueprint": "members"})
+
+            # different accounts that would get the same name
+            twins = [Browser(https) for _ in range(6)]
+            for number, twin in enumerate(twins):
+                check(not twin.sign_in(gh_user(20 + number, "twin", "staff"), "GitHub")["offers"][0]["problem"], "a free name")
+            statuses = at_once(*map(start, twins))
+            check(sorted(statuses) == [200] + [409] * 5, f"one name for six accounts: {statuses}")
+
+            # one account, which could have two certificates: only the last request counts, so it can't collect more than it may
+            winner = twins[statuses.index(200)]
+            with ThreadPoolExecutor(5) as pool:
+                started = list(pool.map(lambda _: winner.redeem("POST", "start", blueprint="members"), range(5)))
+            csr = open(new_csr(workdir, "twin", "/CN=somebody-else", "email:twin@e2e.test")[1]).read()
+            # 400: a certificate request that doesn't fit, but the token does
+            statuses = [winner.request("POST", "/public/api/redeem/client-side", body={"token": i["token"], "csr": csr})[0] for i in started]
+            check(sorted(statuses) == [400] + [403] * 4, f"one certificate under way: {statuses}")
+
+            # an answer of the provider is used once, and one code is sent
+            hasty = Browser(https)
+            hasty_user = {"sub": "h-1", "claims": {"preferred_username": "hasty", "org": {"department": "IT"}},
+                          "userinfo": {"email": "hasty@e2e.test", "email_verified": False}}
+            location = hasty.request("GET", "/public/api/redeem/sign-in?" + urllib.parse.urlencode({"provider": "Work / SSO"}))[2]["Location"]
+            callback, answers = hasty.to_provider(hasty_user, location), []
+            at_once(*[lambda: answers.append(hasty.request("GET", callback)) or answers[-1]] * 5)
+            locations = sorted(headers["Location"] for _, _, headers in answers)
+            check(locations == ["/access"] + ["/access?sign-in=expired"] * 4, f"one answer five times: {locations}")
+            step_id = hasty.redeem("GET", "session")["offers"][0]["steps"][0]["id"]
+            statuses = at_once(*[lambda: hasty.request("POST", "/public/api/redeem/send-code", body={"step": step_id})] * 5)
+            check(sorted(statuses) == [204] + [429] * 4, f"one code: {statuses}")
+
         with step("access: an unverified e-mail address needs a code (OpenID Connect)"):
             browser = Browser(https)
             offer = browser.sign_in(zoe, "Work / SSO")["offers"][0]
@@ -1920,6 +1997,23 @@ services:
             check([status_of(c) for c in (janusz, partner)] == [403, 200], "O and OU, from a trusted provisioner")
             allow()
             check(status_of(janusz) == 403, "nobody")
+
+        with step("access: a flood of requests to the portal doesn't stop the services"):
+            allow(groups=["staff"])
+            with ThreadPoolExecutor(1) as pool:
+                flood = pool.submit(dc, "exec", "-T", "-w", "/webapp", "webapp", "python3", "-c", FLOOD, "6", timeout=120)
+                times = []
+                while not flood.done():
+                    started_at = time.monotonic()
+                    # janusz's access is remembered for a few seconds, a refusal never is
+                    for cert, expected in ((janusz, 200), (ann_cert, 403)):
+                        check(status_of(cert) == expected, "a service during the flood")
+                    times.append(time.monotonic() - started_at)
+                answers = json.loads(flood.result().stdout)
+            check(max(times) < 5, f"the slowest of {len(times)} pairs of requests to a service took {max(times):.1f} s: {answers}")
+            # what's too much is refused, everything else is answered
+            check(set(answers) == {"200", "403", "503"}, f"answers of the portal: {answers}")
+            check(https.request("GET", "/public/api/redeem/providers")[0] == 200, "the portal afterwards")
 
         with step("access: services behind the reverse proxy: what the service gets"):
             allow(groups=["staff"], people=["janusz"])

@@ -26,7 +26,7 @@ from .validators import NonEmptyStr
 from ..config import TINYPKI_SERVICES_PORT
 from ..dbmodels.index import Certificate
 from ..dbmodels.tinypki import AccessGroup, Account, IdentityProvider, Service, TinyInvitation
-from ..dependencies import engine
+from ..dependencies import auth_engine
 from ..indexer import indexer
 
 # Decisions to let somebody in are remembered this long, unless the index or the configuration changes before
@@ -245,7 +245,7 @@ def forget_decisions() -> None:
 
 
 def _authorize(hostname: str, cert: x509.Certificate) -> Grant:
-    with Session(engine) as session:
+    with Session(auth_engine) as session:
         indexed = valid_certificate(session, cert)
         service = session.exec(select(Service).where(Service.hostname == hostname, Service.enabled)).first()
 

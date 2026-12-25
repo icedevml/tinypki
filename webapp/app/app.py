@@ -17,6 +17,7 @@ from .internal.api_examples import AUTH_ERRORS, VALIDATION_ERROR
 from .internal.client_auth import authenticate_client_cert
 from .internal.cross_site import is_cross_site
 from .internal.gateway_config import keep_services_published
+from .internal.portal import admission, needs_admission
 from .internal.proxy import client_address, forwarded_client_cert
 from .internal.server_cert import keep_server_certs, own_certificates, try_ensure_server_cert
 from .stepapi.ca_fingerprint import write_ca_bundle
@@ -90,6 +91,18 @@ async def check_client_cert(request: Request, call_next):
         app_logger.warning("Request refused", reason=e.reason.name, path=request.scope["path"], client=client_address(request))
         return e.to_response()
 
+    if not needs_admission(request):
+        return await authenticate(request, call_next)
+
+    try:
+        with admission.place():
+            return await authenticate(request, call_next)
+    except TinyPKIError as e:
+        app_logger.warning("Request refused", reason=e.reason.name, path=request.scope["path"], client=client_address(request))
+        return e.to_response()
+
+
+async def authenticate(request: Request, call_next):
     # the gateway asks about people who mostly have no access to the panel
     if is_public_path(request) or request.scope["path"] == GATEWAY_PATH:
         return await call_next(request)
@@ -177,7 +190,7 @@ def route_healthz():
 # endpoints starting with /public/ are available without authentication
 public_docs.install(app)
 app.include_router(public_api_proxy.router)
-app.include_router(public_api_redeem.unlimited_router)
+app.include_router(public_api_redeem.progress_router)
 app.include_router(public_api_redeem.router)
 
 app.include_router(gateway.router)

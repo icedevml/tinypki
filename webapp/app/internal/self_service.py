@@ -5,6 +5,7 @@ or to those of them who meet its conditions. The names in the certificate come f
 An issued certificate is recorded as an invitation that was created and redeemed by the account itself.
 """
 import re
+import time
 from datetime import datetime
 from enum import Enum
 from typing import Optional
@@ -12,7 +13,7 @@ from typing import Optional
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlmodel import Session, or_, select
+from sqlmodel import Session, func, or_, select
 
 from .admins import certificates_by_identity, invitation_identities
 from .exc import TinyPKIError, TinyPKIErrorReason
@@ -20,9 +21,13 @@ from .identity import Profile
 from .validators import NonEmptyStr, validate_subject_alt_name
 from ..dbmodels.index import Certificate, Revocation
 from ..dbmodels.tinypki import Account, InvitationStatus, TinyInvitation
+from ..indexer import indexer
 
 TEMPLATE_ATTRIBUTES = ("id", "username", "name", "email")
 _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
+# how long availability() remembers its answers, unless the index changes before
+AVAILABILITY_SECONDS = 5
+AVAILABILITY_SIZE = 1000
 _NOT_REDEEMED = (InvitationStatus.CREATED, InvitationStatus.OPENED)
 
 
@@ -147,6 +152,14 @@ class SelfService(BaseModel):
         return cn, sans
 
 
+def lock(session: Session, what: str) -> None:
+    """
+    Other requests that lock the same wait until this one's transaction ends. Needed where something is looked up first and
+    then stored depending on what was found: requests are handled in several threads, also between the two.
+    """
+    session.exec(select(func.pg_advisory_xact_lock(func.hashtextextended(what, 0))))
+
+
 def find_account(session: Session, profile: Profile) -> Optional[Account]:
     return session.exec(select(Account).where(Account.issuer == profile.issuer, Account.subject == profile.id)).first()
 
@@ -157,8 +170,8 @@ def check_not_blocked(account: Optional[Account]) -> None:
 
 
 def save_account(session: Session, profile: Profile, provider_name: str, now: datetime) -> Account:
-    account = find_account(session, profile) or Account(issuer=profile.issuer, subject=profile.id, provider_name=provider_name)
-    check_not_blocked(account)
+    # locked, because the same person can be new in two requests at once
+    account = lock_account(session, profile, provider_name, now)
     account.provider_name, account.last_sign_in_at = provider_name, now
     account.username, account.name, account.email = profile.username, profile.name, profile.email
     session.add(account)
@@ -197,7 +210,7 @@ def account_certificates(session: Session, account_ids: list[int], now: datetime
     return out
 
 
-def cancel_pending(session: Session, account_id: int, *, blueprint_name: Optional[str] = None) -> None:
+def cancel_pending(session: Session, account_id: int, *, blueprint_name: Optional[str] = None, commit: bool = True) -> None:
     """Certificates that the account was about to get on its own."""
     query = update(TinyInvitation).where(TinyInvitation.account_id == account_id, TinyInvitation.self_service,
                                          TinyInvitation.status.in_(_NOT_REDEEMED))
@@ -206,7 +219,9 @@ def cancel_pending(session: Session, account_id: int, *, blueprint_name: Optiona
         query = query.where(TinyInvitation.blueprint_name == blueprint_name)
 
     session.exec(query.values(status=InvitationStatus.DELETED))
-    session.commit()
+
+    if commit:
+        session.commit()
 
 
 def check_available(session: Session, account: Optional[Account], blueprint_name: str, settings: SelfService,
@@ -242,10 +257,45 @@ def check_available(session: Session, account: Optional[Account], blueprint_name
         raise TinyPKIError(409, TinyPKIErrorReason.NAME_TAKEN)
 
     pending = session.exec(select(TinyInvitation).where(
-        TinyInvitation.status.in_([*_NOT_REDEEMED, InvitationStatus.LOCKED]), TinyInvitation.expires_at > now)).all()
+        or_(TinyInvitation.status.in_([*_NOT_REDEEMED, InvitationStatus.LOCKED]),
+            # issued a moment ago and not in the index yet, so it wasn't among the certificates above
+            (TinyInvitation.status == InvitationStatus.ISSUED)
+            & TinyInvitation.serial_no.not_in(select(Certificate.serial_no))),
+        TinyInvitation.expires_at > now)).all()
 
     for invitation in pending:
         if account and invitation.account_id == account_id:
             continue
         if set(names) & set(invitation_identities(invitation.subject_common_name, invitation.subject_alt_names)):
             raise TinyPKIError(409, TinyPKIErrorReason.NAME_TAKEN)
+
+
+_availability: dict[tuple, tuple[float, int, Optional[str]]] = {}
+
+
+def availability(session: Session, account: Optional[Account], blueprint_name: str, settings: SelfService,
+                 cn: Optional[str], sans: list[str], now: datetime) -> Optional[str]:
+    """
+    What check_available() has against it, for showing it. The page asks again and again, and every answer takes going
+    through all valid certificates, so it's remembered for a few seconds. Nothing is ever issued because of this answer.
+    """
+    key = (account.id if account else None, blueprint_name, settings.max_certificates, cn, *sans)
+    until, generation, problem = _availability.get(key, (0, 0, None))
+
+    if time.monotonic() < until and generation == indexer.generation:
+        return problem
+
+    # read before looking: if the index changes in the meantime, the answer isn't used again
+    generation = indexer.generation
+
+    try:
+        check_available(session, account, blueprint_name, settings, cn, sans, now)
+        problem = None
+    except TinyPKIError as e:
+        problem = e.message
+
+    if len(_availability) >= AVAILABILITY_SIZE:
+        _availability.clear()
+
+    _availability[key] = (time.monotonic() + AVAILABILITY_SECONDS, generation, problem)
+    return problem

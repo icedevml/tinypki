@@ -46,8 +46,9 @@ def lock_invitation(session: Session, *, redeem_code_hash: str, account_id: Opti
         raise TinyPKIError(403, TinyPKIErrorReason.STEPS_MISSING)
 
     if account_id is not None:
-        # Again, right before locking: from here on, blocking the account waits for the certificate and revokes it.
-        check_not_blocked(session.get(Account, account_id, populate_existing=True))
+        # Again, and the account stays locked until the invitation is: from then on, blocking the account waits for the
+        # certificate and revokes it.
+        check_not_blocked(session.get(Account, account_id, populate_existing=True, with_for_update=True))
 
     # perform optimistic update and check if we've succeeded
     # if not, then it will mean a race condition

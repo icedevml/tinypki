@@ -24,8 +24,8 @@ from .features import check_enrollment_enabled, check_kind_enabled
 from .identity import IdentityError, Profile, authorization_request, fetch_user_data, map_profile
 from .invitation_logic import create_invitation
 from .messages import send_code
-from .self_service import (SelfService, cancel_pending, check_available, check_not_blocked, find_account, lock_account,
-                           save_account)
+from .self_service import (SelfService, availability, cancel_pending, check_available, check_not_blocked, find_account, lock,
+                           lock_account, save_account)
 from ..config import LOG_NAME, REQUIRE_CODE, derive_key
 from ..dbmodels.tinypki import (Account, Enrollment, EnrollmentKind, IdentityProvider, InvitationStatus, TinyBlueprint,
                                 TinyInvitation, VerificationCode)
@@ -67,8 +67,11 @@ def _hash(token: str) -> str:
 
 def start_enrollment(session: Session, response: Response, kind: EnrollmentKind, **fields) -> Enrollment:
     now = utc_now()
-    session.exec(delete(Enrollment).where(Enrollment.expires_at < now))
-    session.exec(delete(VerificationCode).where(VerificationCode.created_at < now - timedelta(days=1)))
+    # other requests may be deleting the same ones; two that wait for each other would both fail
+    session.exec(delete(Enrollment).where(Enrollment.id.in_(
+        select(Enrollment.id).where(Enrollment.expires_at < now).with_for_update(skip_locked=True))))
+    session.exec(delete(VerificationCode).where(VerificationCode.id.in_(
+        select(VerificationCode.id).where(VerificationCode.created_at < now - timedelta(days=1)).with_for_update(skip_locked=True))))
 
     token = secrets.token_urlsafe(32)
     enrollment = Enrollment(id=_hash(token), kind=kind, expires_at=now + LIFETIME, **fields)
@@ -236,8 +239,8 @@ def self_service_offers(session: Session, enrollment: Enrollment) -> list[Offer]
 
             # whether a name is taken is told only to somebody whose name it is
             if not offer.steps:
-                check_available(session, account, blueprint.name, settings, offer.common_name, offer.subject_alt_names,
-                                utc_now())
+                offer.problem = availability(session, account, blueprint.name, settings, offer.common_name,
+                                             offer.subject_alt_names, utc_now())
         except TinyPKIError as e:
             offer.problem = e.message
 
@@ -283,10 +286,14 @@ def _check_invited_account(invitation: TinyInvitation, profile: Profile) -> None
 async def finish_sign_in(session: Session, enrollment: Enrollment, *, state: Optional[str], code: Optional[str],
                          error: Optional[str], issuer: Optional[str]) -> None:
     """Handles the browser's return from the identity provider. What went wrong is left in enrollment.error."""
+    # requests with the same answer at the same time wait here until the first one has used it
+    session.refresh(enrollment, with_for_update=True)
     expected = enrollment.sign_in_state
 
     if not expected or not hmac.compare_digest(expected["state"].encode("utf-8"), (state or "").encode("utf-8")):
-        # not an answer to what this browser asked for; the sign-in under way, if any, goes on
+        # Not an answer to what this browser asked for; the sign-in under way, if any, goes on. Unlocked at once: the panel's
+        # requests keep their sessions until the event loop closes them, and the next one could be waiting in it for the lock.
+        session.rollback()
         raise TinyPKIError(400, TinyPKIErrorReason.ENROLLMENT_EXPIRED)
 
     # every answer is used once
@@ -358,7 +365,9 @@ def _find_step(session: Session, enrollment: Enrollment, step_id: str) -> str:
 async def send_verification_code(session: Session, enrollment: Enrollment, step_id: str) -> None:
     destination, now = _find_step(session, enrollment, step_id), utc_now()
 
-    # counted for the destination, whoever asks: nobody should be flooded with messages, and every code is a chance to guess
+    # Counted for the destination, whoever asks: nobody should be flooded with messages, and every code is a chance to guess.
+    # Requests at the same time wait here until the first one has stored its code.
+    lock(session, f"code:{destination}")
     count, last = session.exec(select(func.count(), func.max(VerificationCode.created_at)).where(
         VerificationCode.destination == destination, VerificationCode.created_at > now - timedelta(days=1))).one()
 
@@ -511,20 +520,18 @@ async def complete_self_service(session: Session, enrollment: Enrollment, bluepr
     account_id = save_account(session, profile, enrollment.provider_name, utc_now()).id
 
     def before_adding() -> None:
-        # Again, because time has passed since the check above. TinyPKI is a single process and nothing here waits, so
-        # two requests can't both find the last certificate or the name available.
-        account = find_account(session, profile)
-        check_not_blocked(account)
-        cancel_pending(session, account_id, blueprint_name=blueprint_name)
+        # Again, because time has passed since the check above. This time nobody else can do the same before the invitation has
+        # been added, so two requests can't both find the last certificate or the name available. Whichever is second finds
+        # the first one's invitation.
+        lock(session, "names")
+        # nor can the account be blocked in the meantime
+        account = lock_account(session, profile, enrollment.provider_name, utc_now())
+        cancel_pending(session, account_id, blueprint_name=blueprint_name, commit=False)
         check_available(session, account, blueprint_name, settings, cn, sans, utc_now())
 
     invitation, _ = await create_invitation(
         session, blueprint, blueprint.not_after, cn, sans, invitation_validity=SELF_SERVICE_VALIDITY,
-        before_adding=before_adding, account_id=account_id, self_service=True)
-    invitation.status = InvitationStatus.OPENED
-    session.add(invitation)
-    session.commit()
-    session.refresh(invitation)
+        before_adding=before_adding, status=InvitationStatus.OPENED, account_id=account_id, self_service=True)
     logger.info("Certificate requested without an invitation", blueprint=blueprint_name, account_id=account_id,
                 names=invitation_identities(cn, sans))
     return invitation

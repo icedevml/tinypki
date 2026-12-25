@@ -25,6 +25,7 @@ class TinyPKIErrorReason(Enum):
     CLIENT_CERT_FOREIGN_PROVISIONER = "The presented client certificate was not issued through a provisioner that is allowed for signing in to TinyPKI."
     PROXY_AUTH_INVALID = "The request didn't come through TinyPKI's reverse proxy: the X-TinyPKI-Proxy header is missing or its token is wrong."
     RATE_LIMITED = "Too many requests. Try again in a minute."
+    PORTAL_BUSY = "Too many people are using this page at the moment. Try again in a few seconds."
     FEATURE_DISABLED = "This feature is turned off in this installation of TinyPKI."
     CODE_REQUIRED = "This installation of TinyPKI issues certificates only after a one-time code sent by e-mail or SMS has been entered, and this invitation has no address or phone number to send one to."
     INVALID_REQUEST = "The request is invalid."

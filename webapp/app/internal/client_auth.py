@@ -29,7 +29,7 @@ from .admins import allows_client_auth, cert_identities, find_admin, sign_in_pro
 from .exc import TinyPKIError, TinyPKIErrorReason
 from ..dbmodels.index import Certificate, Revocation
 from ..dbmodels.tinypki import AdminRole
-from ..dependencies import engine
+from ..dependencies import auth_engine, auth_threads
 from ..indexer import indexer
 
 
@@ -70,7 +70,7 @@ def valid_certificate(session: Session, cert: x509.Certificate) -> Certificate:
 
 
 def _check(cert: x509.Certificate) -> ClientIdentity:
-    with Session(engine) as session:
+    with Session(auth_engine) as session:
         indexed = valid_certificate(session, cert)
         serial = indexed.serial_no
         cn = next((a.value for a in cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)), None)
@@ -89,7 +89,11 @@ def _check(cert: x509.Certificate) -> ClientIdentity:
 
 
 async def with_current_index[T](cert_der: bytes, check: Callable[[x509.Certificate], T]) -> T:
-    """check() in another thread, once more if the certificate is so new that it has to be indexed first."""
+    """
+    check() in one of the threads that only do this, once more if the certificate is so new that it has to be indexed first.
+    """
+    loop = asyncio.get_running_loop()
+
     if indexer.is_stale():
         raise TinyPKIError(503, TinyPKIErrorReason.INDEX_STALE, headers={"Retry-After": "5"})
 
@@ -99,14 +103,14 @@ async def with_current_index[T](cert_der: bytes, check: Callable[[x509.Certifica
         raise TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_INVALID)
 
     try:
-        return await asyncio.to_thread(check, cert)
+        return await loop.run_in_executor(auth_threads, check, cert)
     except TinyPKIError as e:
         if e.reason != TinyPKIErrorReason.CLIENT_CERT_UNKNOWN:
             raise
 
     # may have been issued a moment ago and not indexed yet
     await indexer.index_serials_async([str(cert.serial_number)])
-    return await asyncio.to_thread(check, cert)
+    return await loop.run_in_executor(auth_threads, check, cert)
 
 
 async def authenticate_client_cert(cert_der: bytes) -> ClientIdentity:

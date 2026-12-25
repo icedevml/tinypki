@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime
 from typing import Annotated, Optional
 
@@ -94,11 +95,15 @@ async def route_api_block_account(account_id: AccountId, request: Request, sessi
     if is_operator(request) and any(is_panel_certificate(session, c) for c in certificates):
         raise TinyPKIError(403, TinyPKIErrorReason.PANEL_USER_PROTECTED)
 
-    # first, so that no certificate is issued after the existing ones have been looked up
-    account.blocked = True
-    session.add(account)
-    session.commit()
-    cancel_pending(session, account_id)
+    def block() -> None:
+        account.blocked = True
+        session.add(account)
+        session.commit()
+        cancel_pending(session, account_id)
+
+    # First, so that no certificate is issued after the existing ones have been looked up. In a thread, because it waits while
+    # a request to the portal has the account locked.
+    await asyncio.to_thread(block)
 
     serials = await revoke_account_certificates(session, [account_id])
     app_logger.info("Account blocked", account_id=account_id, revoked_certificates=serials,

@@ -53,13 +53,15 @@ async def create_invitation(
         created_by: Optional[str] = None,
         invitation_validity: Optional[str] = None,
         before_adding: Optional[Callable[[], None]] = None,
+        status: InvitationStatus = InvitationStatus.CREATED,
         **details,
 ) -> tuple[TinyInvitation, str]:
     """
     Returns (invitation_obj, plaintext_redeem_code). If the blueprint grants access to the panel, the invitation's
     identity (its CN, or else the first DNS/e-mail SAN) is registered as a panel user.
     The blueprint's invitation validity is used unless invitation_validity is given. `details` are other fields of
-    TinyInvitation. before_adding() can refuse the invitation; no other request is handled between it and adding.
+    TinyInvitation. before_adding() can refuse the invitation; it's called in the transaction that adds it, so what it locks
+    stays locked until then.
     """
     grants_role = blueprint.grants_role
 
@@ -122,7 +124,7 @@ async def create_invitation(
         subject_alt_names=sans,
         not_after=not_after,
         expires_at=expires_at,
-        status=InvitationStatus.CREATED,
+        status=status,
         serial_no=None,
         grants_role=grants_role,
         created_by=created_by,

@@ -40,8 +40,11 @@ def is_operator(request: Request) -> bool:
     return request.state.auth_client_cert["role"] is AdminRole.OPERATOR
 
 
-def check_role(request: Request) -> None:
-    """Dependency of all endpoints. app.py has refused everybody without a role already, except for ME_PATH."""
+async def check_role(request: Request) -> None:
+    """
+    Dependency of all endpoints. app.py has refused everybody without a role already, except for ME_PATH. It's async, because
+    otherwise every request, the gateway's too, would wait for one of the threads that the endpoints run in.
+    """
     if is_public_path(request) or request.scope["path"] in (ME_PATH, GATEWAY_PATH):
         return
 

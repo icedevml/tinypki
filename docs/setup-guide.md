@@ -248,7 +248,14 @@ Turning it off doesn't reach browsers that have remembered it already. To make o
 ### Limit for redeeming
 
 Redeeming invitations (`/public/api/redeem/*`) is limited to 30 requests per minute and client address; change it
-with `TINYPKI_REDEEM_RATE_LIMIT` in the `webapp` service's environment (`0` turns it off).
+with `TINYPKI_REDEEM_RATE_LIMIT` in the `webapp` service's environment (`0` turns it off). For what the page only reads to show
+the progress (`/session` and `/providers`) it's four times as many.
+
+Independently of that, at most 10 of these requests are handled at the same time, whoever sends them. The others get the
+status 503 at once, and can be repeated after a few seconds. The portal also has its own connections to the database. That way
+a flood of requests to it can slow down the panel and the services behind the gateway, but not stop them.
+
+TinyPKI opens up to 56 connections to PostgreSQL altogether, which matters if it shares the server with something else.
 
 To build the images from this repository instead of pulling them:
 ```
