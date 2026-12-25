@@ -18,7 +18,7 @@ from fastapi import Request, Response
 from sqlalchemy import delete, func, update
 from sqlmodel import Session, select
 
-from .admins import invitation_identities
+from .admins import forget_unused_admin, invitation_identities
 from .exc import TinyPKIError, TinyPKIErrorReason
 from .identity import IdentityError, Profile, authorization_request, fetch_user_data, map_profile
 from .invitation_logic import create_invitation
@@ -40,6 +40,9 @@ CODE_LIFETIME = timedelta(minutes=10)
 CODE_INTERVAL = timedelta(minutes=1)
 CODES_PER_DAY = 10
 CODE_ATTEMPTS = 5
+# Wrong codes after which an invitation can't be used any more. The codes are its second factor, so the attempts are
+# counted for the invitation: asking for another code, or starting over in another browser, gives no new ones.
+WRONG_CODES_LIMIT = 5
 
 _CODE_KEY = derive_key("verification-code/v1")
 
@@ -347,8 +350,37 @@ async def send_verification_code(session: Session, enrollment: Enrollment, step_
         raise
 
 
+def _burn_invitation(session: Session, invitation: TinyInvitation, now: datetime) -> None:
+    """Too many wrong codes: nobody gets a certificate with this invitation any more."""
+    invitation.status = InvitationStatus.EXCEPTION
+    invitation.error_message = (f"{WRONG_CODES_LIMIT} wrong one-time codes were entered. If it wasn't the recipient, "
+                                f"somebody else has the invitation code.")
+    session.add(invitation)
+    session.commit()
+    logger.warning("Invitation failed after too many wrong one-time codes", invitation_id=invitation.id)
+
+    if invitation.grants_role:
+        # as when an invitation to the panel is deleted: the name doesn't stay registered without anybody to use it
+        identities = invitation_identities(invitation.subject_common_name, invitation.subject_alt_names)
+
+        if identities:
+            forget_unused_admin(session, identities[0], now)
+
+
 def check_verification_code(session: Session, enrollment: Enrollment, step_id: str, code: str) -> None:
     destination, now = _find_step(session, enrollment, step_id), utc_now()
+    invitation = None
+
+    if enrollment.kind is EnrollmentKind.INVITATION:
+        # Locked until this attempt is counted: requests at the same time, from any number of browsers, wait for each
+        # other here, so they can't get more attempts than the limit together.
+        invitation = session.exec(select(TinyInvitation).where(TinyInvitation.id == enrollment.invitation_id)
+                                  .with_for_update().execution_options(populate_existing=True)).one()
+
+        if invitation.status is not InvitationStatus.OPENED:
+            # redeemed or failed while this request was waiting
+            raise TinyPKIError(403, TinyPKIErrorReason.REDEEM_CODE_EXPIRED)
+
     # counting the attempt and reading the code is one operation, so that parallel requests don't get more attempts
     stored = session.exec(
         update(VerificationCode)
@@ -356,11 +388,23 @@ def check_verification_code(session: Session, enrollment: Enrollment, step_id: s
                VerificationCode.expires_at > now, VerificationCode.attempts < CODE_ATTEMPTS)
         .values(attempts=VerificationCode.attempts + 1)
         .returning(VerificationCode.id, VerificationCode.code_hash)).first()
-    session.commit()
 
     if not stored:
+        # nothing was compared, so it's no attempt at guessing
+        session.commit()
         raise TinyPKIError(400, TinyPKIErrorReason.CODE_EXPIRED)
+
     if not hmac.compare_digest(stored.code_hash, _code_hash(enrollment, destination, code)):
+        if invitation:
+            invitation.wrong_codes += 1
+            session.add(invitation)
+
+        session.commit()
+
+        if invitation and invitation.wrong_codes >= WRONG_CODES_LIMIT:
+            _burn_invitation(session, invitation, now)
+            raise TinyPKIError(403, TinyPKIErrorReason.TOO_MANY_WRONG_CODES)
+
         raise TinyPKIError(400, TinyPKIErrorReason.CODE_WRONG)
 
     session.exec(update(VerificationCode).where(VerificationCode.id == stored.id).values(expires_at=now))

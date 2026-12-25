@@ -241,7 +241,8 @@ By default, whoever has the invitation code gets the certificate. An invitation 
   username or e-mail address.
 
 The recipient sees only a part of the address or number. Codes have 6 digits, work for 10 minutes and allow 5 attempts; one
-can be sent per minute, and 10 per day, to one address. What has been confirmed counts only in the browser that did it, for 30
+can be sent per minute, and 10 per day, to one address. An invitation can't be used any more after 5 wrong codes altogether,
+whichever codes they were entered for and from whichever browser: it's shown as failed, and you create a new one. What has been confirmed counts only in the browser that did it, for 30
 minutes. If the identity provider vouches for the same e-mail address, no code is sent to it.
 
 E-mail needs an SMTP server, in `.env`:
@@ -580,6 +581,9 @@ This is an example how external nginx configuration would look like:
 
         location / {
             proxy_pass http://tinypki-frontend-container:8080;
+
+            # wherever the header isn't set, remove what the client sent in it
+            proxy_set_header X-TinyPKI-Proxy       "";
         }
     }
 ```
@@ -595,6 +599,7 @@ answers only the public endpoints (`/public/...`).
 Your proxy must also:
 
 * send `Strict-Transport-Security` (as above),
+* remove the client's `X-TinyPKI-Proxy` header wherever it doesn't set its own (`frontend`, plain HTTP for the CRL),
 * pass the client's address in `X-Forwarded-For` (the last entry is used), for the rate limit of
   `/public/api/redeem/*` (`TINYPKI_REDEEM_RATE_LIMIT`, 30 requests per minute and address by default); without it
   all clients share one limit.

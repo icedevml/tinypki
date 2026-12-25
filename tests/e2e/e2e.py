@@ -1495,6 +1495,23 @@ services:
             admin("DELETE", f"invitations/{inv['id']}", 204)
             browser.redeem("POST", "start", 403)
 
+            # wrong codes count for the invitation, whichever code and browser they are entered for
+            inv = invite("guests", **to_email("guess@e2e.test"), verify_email="guess@e2e.test", verify_phone="+48 500 600 700")
+            browsers = [Browser(https), Browser(https)]
+            for browser, (number, to) in zip(browsers, enumerate(("guess@e2e.test", "+48500600700"))):
+                id_ = browser.redeem("POST", "init", redeem_code=inv["redeem_code"])["steps"][number]["id"]
+                browser.redeem("POST", "send-code", 204, step=id_)
+                right = browser.sent_code(to)
+                wrong = "000000" if right != "000000" else "000001"
+                for _ in range(2):
+                    check(code_of(browser.redeem("POST", "verify-code", 400, step=id_, code=wrong)) == "CODE_WRONG", "wrong code")
+            check(code_of(browser.redeem("POST", "verify-code", 403, step=id_, code=wrong)) == "TOO_MANY_WRONG_CODES", "the fifth")
+            check(code_of(browser.redeem("POST", "verify-code", 403, step=id_, code=right)) == "REDEEM_CODE_EXPIRED", "right code")
+            check(code_of(Browser(https).redeem("POST", "init", 403, redeem_code=inv["redeem_code"])) == "REDEEM_CODE_EXPIRED",
+                  "the invitation code")
+            listed = {i["id"]: i for i in admin("GET", "invitations")["invitations"]}[inv["id"]]
+            check(listed["status"] == "EXCEPTION" and "wrong one-time codes" in listed["error_message"], f"{listed}")
+
             # a message that can't be sent doesn't use up the next attempt
             inv = invite("guests", **to_email("sms@e2e.test"), verify_phone="+15005550001")
             browser = Browser(https)

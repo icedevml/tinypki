@@ -55,6 +55,7 @@ class TinyPKIErrorReason(Enum):
     MESSAGE_NOT_SENT = "The message with the code couldn't be sent. Try again later or contact the administrator."
     CODE_WRONG = "This code is wrong."
     CODE_EXPIRED = "This code isn't valid any more. Request a new one."
+    TOO_MANY_WRONG_CODES = "Too many wrong codes were entered. This invitation can't be used any more: ask for a new one."
     CODE_TOO_SOON = "A code was sent a moment ago. Wait a minute before requesting another one."
     CODE_LIMIT = "Too many codes were sent today. Try again tomorrow or contact the administrator."
     ADMIN_INVITATION_WITHOUT_IDENTITY = "An invitation to the panel needs a Common Name, DNS or e-mail SAN to use as the user's identity."

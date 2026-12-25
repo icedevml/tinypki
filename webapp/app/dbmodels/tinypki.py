@@ -141,6 +141,10 @@ class TinyInvitation(SQLModel, table=True):
     verify_phone: Optional[str] = Field(default=None, nullable=True)
     sign_in: Optional[dict] = Field(default=None, sa_column=Column(JSON(none_as_null=True), nullable=True))
 
+    # one-time codes (e-mail, SMS) that were entered wrong, in all browsers and for all codes that were sent; the
+    # invitation fails at internal/enrollment.py's WRONG_CODES_LIMIT
+    wrong_codes: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+
     # who redeemed it, if they signed in with an identity provider
     account_id: Optional[int] = Field(default=None, nullable=True, index=True, foreign_key="account.id")
     # there was no invitation: the account got the certificate on its own, and this is only the record of it
