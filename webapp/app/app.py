@@ -61,14 +61,6 @@ async def app_lifespan(_app: FastAPI):
         with suppress(asyncio.CancelledError):
             await task
 
-    # after app
-    def close_psycopg():
-        import gc
-        import psycopg_pool
-        [obj.close() for obj in gc.get_objects() if isinstance(obj, psycopg_pool.ConnectionPool)]
-
-    close_psycopg()
-
 
 app = FastAPI(
     title="TinyPKI",
