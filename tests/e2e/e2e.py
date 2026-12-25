@@ -88,6 +88,12 @@ MOCK = "tinypki-e2e-mock"
 MOCK_HOST = "mock.e2e.test"
 MOCK_PORT = 19446
 ECHO = "tinypki-e2e-echo"
+def pinned_image(name: str) -> str:
+    """The same image, with its digest, that compose.yml uses."""
+    return re.search(rf"image: ({name}:\S+@sha256:\w+)", open(os.path.join(ROOT, "compose.yml")).read()).group(1)
+
+
+POSTGRES_IMAGE, CADDY_IMAGE = pinned_image("postgres"), pinned_image("caddy")
 # services behind Caddy: with a certificate from the "public" CA, and with ones that TinyPKI issues
 SERVICE_HOST = "grafana.e2e.test"
 SERVICE_TLS_HOST = "wiki.access.localhost"
@@ -1297,7 +1303,7 @@ networks:
             run(["docker", "run", "-d", "--name", EXT_DB, "--network", ATTACH_NETWORK, "-e", "POSTGRES_PASSWORD=pg",
                  # a locale in which the database only knows the case of A-Z
                  "-e", "POSTGRES_INITDB_ARGS=--locale=C --encoding=UTF8",
-                 "--tmpfs", "/var/lib/postgresql", "postgres:19.0-alpine"])
+                 "--tmpfs", "/var/lib/postgresql", POSTGRES_IMAGE])
             wait_until(lambda: run(["docker", "exec", EXT_DB, "pg_isready", "-q", "-U", "postgres"],
                                    check_rc=False).returncode == 0, "external PostgreSQL")
             wait_until(lambda: run(["docker", "exec", EXT_DB, "psql", "-q", "-U", "postgres", "-c",
@@ -1589,7 +1595,7 @@ services:
             os.chmod(root, 0o644)
             run(["docker", "run", "-d", "--name", ACME_CLIENT, "--network", f"{ACCESS_PROJECT}_default",
                  "--network-alias", ACME_CLIENT_HOST, "-p", f"127.0.0.1:{ACME_CLIENT_PORT}:443", "-v", f"{root}:/root.pem:ro",
-                 "-v", f"{client}:/etc/caddy/Caddyfile:ro", "caddy:2.11.9-alpine"])
+                 "-v", f"{client}:/etc/caddy/Caddyfile:ro", CADDY_IMAGE])
             server = Http(f"https://{ACME_CLIENT_HOST}:{ACME_CLIENT_PORT}", root)
             wait_until(lambda: server.request("GET", "/")[1] == b"hello", "the server's certificate", timeout=60)
             certs = wait_until(lambda: admin("GET", f"x509/certs?search={ACME_CLIENT_HOST}")["result"]["data"],

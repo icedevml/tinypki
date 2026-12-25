@@ -69,5 +69,7 @@
 
     If that happens, create the containers anew (`docker compose up -d --force-recreate caddy-portal gateway dmz`) and revoke
     certificates issued at that time.
+14. Before an update, [verify the images](setup-guide.md#verifying-the-images): the workflow that builds them signs where they come
+    from.
 
 Also see [Production considerations when running a certificate authority server](https://smallstep.com/docs/step-ca/certificate-authority-server-production/) article.

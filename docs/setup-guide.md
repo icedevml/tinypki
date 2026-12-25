@@ -271,6 +271,26 @@ To run TinyPKI outside of the bundle, see the variables documented in `webapp/ap
 (`TINYPKI_SECRET`, `TINYPKI_DATABASE_URL`, `STEPCA_URL`, `STEPCA_DATABASE_URL`, ...); every variable may also be
 read from a file with the `_FILE` suffix.
 
+### Verifying the images
+
+The images are built by [the project's GitHub workflow](../.github/workflows/ci.yml), which signs a statement about where each
+of them comes from: the repository, the commit and the workflow. To check it with the [GitHub CLI](https://cli.github.com):
+
+```
+gh attestation verify oci://ghcr.io/icedevml/tinypki:latest --repo icedevml/tinypki
+```
+
+The same goes for `tinypki-frontend`, `tinypki-dmz` and `tinypki-ca`. Images from before this was introduced have no attestation.
+What an image consists of (SBOM), and how it was built, is stored with it:
+
+```
+docker buildx imagetools inspect ghcr.io/icedevml/tinypki:latest --format '{{json .SBOM}}'
+docker buildx imagetools inspect ghcr.io/icedevml/tinypki:latest --format '{{json .Provenance}}'
+```
+
+`latest` changes with every release. Set `TINYPKI_VERSION` in `.env` to a version (e.g. `2.3.1`), and change it when you have
+checked the new one. The images of PostgreSQL, Caddy and lego are pinned by their digests in the compose file.
+
 ## Bootstrap
 
 TinyPKI prepares Step CA and itself on the first start, in the one-off `bootstrap` service. Apart from Step CA

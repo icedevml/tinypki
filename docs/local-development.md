@@ -74,6 +74,25 @@ Go on your machine:
 docker run --rm -v "$PWD/dmz:/src" -w /src golang:1.27.5-alpine3.25 sh -c "gofmt -l . && go vet ./... && go test ./..."
 ```
 
+## Dependencies
+
+Everything that gets into the images or runs in CI is pinned by its hash, so that a build uses exactly what the commit says.
+Nothing is updated by itself, security fixes included:
+
+* **Python:** the direct dependencies are in `webapp/pyproject.toml`, and everything with hashes in `webapp/requirements.txt`. After
+  changing the first one, write the second one with the command at its top. The image can't be built if they don't match.
+* **npm:** `package-lock.json` in `frontend/` and `webapp/swagger-ui/`.
+* **Go:** `dmz/` has no dependencies; `images/tinypki-ca/Dockerfile` names a commit of Step CA's repository, whose `go.sum` pins the rest.
+* **Images:** the digests in the Dockerfiles and compose files, next to the tags. Change both; the digest of a tag is shown by
+  `docker buildx imagetools inspect <image>:<tag>`. It must be the one of the whole list of platforms, which is the first in the output.
+* **Actions:** the commits in `.github/workflows/ci.yml`, with the versions in comments.
+
+Alpine's packages that a Dockerfile adds (`libpq`, and compilers that don't get into the image) aren't pinned, because Alpine
+removes old versions. `apk` checks their signatures, and the image's SBOM lists the versions.
+
+For every image that it publishes, CI stores an SBOM and the provenance, signs an attestation
+([how to verify it](setup-guide.md#verifying-the-images)), and lists known vulnerabilities in the summary of the run.
+
 ## End-to-end tests
 
 `tests/e2e/e2e.py` starts the bundle (twice) and the attach mode in their own compose projects (ports 19000-19457) and

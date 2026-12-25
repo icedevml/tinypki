@@ -165,7 +165,7 @@ services:
   # intranet: the panel and the API for administrators and operators. Reachable from this machine only, unless
   # TINYPKI_ADMIN_BIND is set, e.g. to the machine's address in a VPN. Its configuration is all in this file
   caddy-admin:
-    image: caddy:2.11.9-alpine
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     restart: unless-stopped
     networks: [panel, intranet]
     entrypoint: ["sh", "/usr/local/bin/tinypki-caddy-start"]
@@ -233,7 +233,7 @@ services:
   # extranet, for the Internet: the portal, where people get certificates, and the CRL. It knows no other hostname, and has a
   # single backend, the dmz
   caddy-portal:
-    image: caddy:2.11.9-alpine
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     restart: unless-stopped
     entrypoint: ["sh", "/usr/local/bin/tinypki-portal-start"]
     # root without its usual powers, except for reading TinyPKI's files, which belong to another user
@@ -278,7 +278,7 @@ services:
   # extranet, for the Internet: the services published in the panel. Whatever hostname is asked for, the TLS handshake fails
   # without a certificate of the CA. Nothing that people need before they have one belongs here
   gateway:
-    image: caddy:2.11.9-alpine
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     restart: unless-stopped
     entrypoint: ["sh", "/usr/local/bin/tinypki-gateway-start"]
     # root without its usual powers, except for reading TinyPKI's files, which belong to another user
@@ -318,7 +318,7 @@ services:
   # extranet, for the Internet: plain HTTP. It passes a public CA's checks (http-01) to the two reverse proxies above, and
   # redirects everything else. It has no secrets, no volumes, and no connection to anything else
   caddy-http:
-    image: caddy:2.11.9-alpine
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     restart: unless-stopped
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
@@ -338,7 +338,7 @@ services:
   # only with COMPOSE_PROFILES=dns-01: obtains wildcard certificates from a public CA. The DNS provider's credentials are
   # here, where nobody can connect to, and not in a reverse proxy that faces the Internet
   wildcard:
-    image: goacme/lego:v5.10.3
+    image: goacme/lego:v5.10.3@sha256:0fa29493509862be957ae838f71b1694dc62f57bd39deedad339b9d62d43bbf3
     profiles: ["dns-01"]
     restart: unless-stopped
     entrypoint: ["sh", "/usr/local/bin/tinypki-wildcard-start"]
