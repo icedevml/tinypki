@@ -1,8 +1,18 @@
 # Tutorial: TinyPKI on the Internet, with a wildcard certificate
 
 This is the recommended way to install TinyPKI: from scratch, with a certificate authority of its own for client certificates, and a
-public wildcard certificate from Let's Encrypt for its addresses. Collaborators see no certificate warnings, and the names of
-your services don't end up in public logs.
+public wildcard certificate from Let's Encrypt for its addresses. Why this one:
+
+* **Collaborators only install their client certificate**, which an ordinary user of a computer can usually do without an administrator.
+  They don't have to trust your private CA: the portal and the services identify themselves with a publicly trusted certificate, so
+  browsers show no warnings. A private CA in the list of trusted ones is a lot to ask, especially on somebody's own device.
+* **New services need no further setup of DNS or certificates.** One DNS record and one wildcard name cover them all: publish a service in
+  the panel, and it's available in a few seconds.
+* **The names of your services stay private.** Every public certificate ends up in the public logs of Certificate Transparency, where
+  anybody can look for `grafana.example.com`. With a wildcard certificate, they only see `*.gw.example.com`.
+
+The price is an API key for your DNS, which TinyPKI keeps away from everything that faces the Internet.
+[Certificates of TinyPKI's addresses](setup-guide.md#certificates-of-tinypkis-addresses) compares it with the other ways.
 
 The example uses the domain `example.com` at OVH; for others, see [Other DNS providers](#other-dns-providers). At the end you'll have:
 
