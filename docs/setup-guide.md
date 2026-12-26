@@ -333,14 +333,14 @@ The images are built by [the project's GitHub workflow](../.github/workflows/ci.
 of them comes from: the repository, the commit and the workflow. To check it with the [GitHub CLI](https://cli.github.com):
 
 ```
-gh attestation verify oci://ghcr.io/icedevml/tinypki:4.0.0 --repo icedevml/tinypki
+gh attestation verify oci://ghcr.io/tinypki/tinypki:4.0.0 --repo tinypki/tinypki
 ```
 
 The same goes for `tinypki-frontend`, `tinypki-dmz` and `tinypki-ca`. What an image consists of (SBOM), and how it was built, is stored with it:
 
 ```
-docker buildx imagetools inspect ghcr.io/icedevml/tinypki:4.0.0 --format '{{json .SBOM}}'
-docker buildx imagetools inspect ghcr.io/icedevml/tinypki:4.0.0 --format '{{json .Provenance}}'
+docker buildx imagetools inspect ghcr.io/tinypki/tinypki:4.0.0 --format '{{json .SBOM}}'
+docker buildx imagetools inspect ghcr.io/tinypki/tinypki:4.0.0 --format '{{json .Provenance}}'
 ```
 
 Without `TINYPKI_VERSION` in `.env`, the images are the newest ones of version 4 (`4`). Set it to a version (e.g. `4.0.0`), and
@@ -718,7 +718,7 @@ With `--deep` it also authenticates to Step CA's admin API as TinyPKI (issuing a
 Versions 4.x can be updated to newer versions 4.x. There is no way to update from versions 1 to 3: install version 4 anew.
 
 1. [Make a backup](#backup-and-restore). There is no way back to an older version other than restoring one.
-2. Read what the [new version](https://github.com/icedevml/tinypki/releases) changes.
+2. Read what the [new version](https://github.com/tinypki/tinypki/releases) changes.
 3. Replace `compose.yml` with the one of the new version, and set `TINYPKI_VERSION` in `.env` to the same version. `.env` and
    `compose.override.yml` stay otherwise as they are.
 4. Run

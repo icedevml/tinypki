@@ -11,7 +11,7 @@ nor getting a broader understanding of the TinyPKI ecosystem.
 
 1. Clone this repository:
    ```
-   git clone https://github.com/icedevml/tinypki.git
+   git clone https://github.com/tinypki/tinypki.git
    cd tinypki
    ```
 

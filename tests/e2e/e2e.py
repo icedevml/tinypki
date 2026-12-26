@@ -1433,7 +1433,7 @@ networks:
                  "-e", "STEPCA_PASSWORD_FILE=/run/ca_pw", "-e", f"STEPCA_DB_HOST={EXT_DB}",
                  "-e", "STEPCA_DB_PASSWORD_FILE=/run/db_pw", "-e", "STEPCA_INIT_DNS_NAMES=localhost,ca.ext",
                  "-e", f"STEPCA_CRL_IDP_URL=http://{ATTACH_HOST}/public/api/crl",
-                 f"ghcr.io/icedevml/tinypki-ca:{tag}"])
+                 f"ghcr.io/tinypki/tinypki-ca:{tag}"])
             wait_until(lambda: "Serving HTTPS" in run(["docker", "logs", EXT_CA], check_rc=False).stderr
                        + run(["docker", "logs", EXT_CA], check_rc=False).stdout, "external Step CA")
             run(["docker", "exec", EXT_CA, "step", "ca", "certificate", "existing.example", "/tmp/e.crt", "/tmp/e.key",
@@ -1771,7 +1771,7 @@ services:
                 os.chmod(path, 0o644)
             run(["docker", "run", "-d", "--name", MOCK, "--network", f"{ACCESS_PROJECT}_default", "--network-alias", MOCK_HOST,
                  "-p", f"127.0.0.1:{MOCK_PORT}:{MOCK_PORT}", "-v", f"{files_dir}:/mock:ro",
-                 f"ghcr.io/icedevml/tinypki:{tag}", "python3", "/mock/mock_services.py", MOCK_HOST, str(MOCK_PORT), "/mock"])
+                 f"ghcr.io/tinypki/tinypki:{tag}", "python3", "/mock/mock_services.py", MOCK_HOST, str(MOCK_PORT), "/mock"])
             mock = f"https://{MOCK_HOST}:{MOCK_PORT}"
             wait_until(lambda: Http(mock, https.cafile).request("GET", "/oidc/jwks")[0] == 200, "the mock services", timeout=30)
 
@@ -2075,7 +2075,7 @@ asyncio.run(main())
             janusz, grazyna, partner = person("janusz"), person("grazyna", cn="Grażyna"), person("partner", "partners")
             ann_cert, zoe_cert = ((os.path.join(workdir, f"{n}.pem"), os.path.join(workdir, f"{n}.key")) for n in ("ann1", "zoe"))
             run(["docker", "run", "-d", "--name", ECHO, "--network", f"{ACCESS_PROJECT}_default", "--network-alias", "echo_service",
-                 "-v", f"{os.path.join(ROOT, 'tests', 'e2e', 'echo_service.py')}:/echo.py:ro", f"ghcr.io/icedevml/tinypki:{tag}",
+                 "-v", f"{os.path.join(ROOT, 'tests', 'e2e', 'echo_service.py')}:/echo.py:ro", f"ghcr.io/tinypki/tinypki:{tag}",
                  "python3", "/echo.py"])
 
             admin("POST", "access-groups", 201, name="staff", rules=[{"blueprints": ["staff"], "identities": ["*@staff.test"]}])
@@ -2716,7 +2716,7 @@ def test_wildcard(args, workdir: str) -> None:
     open(override, "w").write(f"""
 services:
   dns-mock:
-    image: ghcr.io/icedevml/tinypki:${{TINYPKI_VERSION:-4}}
+    image: ghcr.io/tinypki/tinypki:${{TINYPKI_VERSION:-4}}
     command: ["python3", "/mock_dns.py"]
     volumes: ["{os.path.join(ROOT, 'tests', 'e2e', 'mock_dns.py')}:/mock_dns.py:ro"]
   ca:

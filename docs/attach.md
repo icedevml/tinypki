@@ -19,7 +19,7 @@ TinyPKI indexes Step CA's database directly. A CA on Badger (the default) has to
 docker run --rm -v /path/to/steppath:/home/step \
   -e STEPCA_DB_HOST=db.example.lan -e STEPCA_DB_USER=stepca -e STEPCA_DB_NAME=stepca \
   -e STEPCA_DB_PASSWORD_FILE=/run/pw -v /path/to/stepca-db-password:/run/pw:ro \
-  ghcr.io/icedevml/tinypki-ca:4 migrate-badger
+  ghcr.io/tinypki/tinypki-ca:4 migrate-badger
 ```
 
 The `stepca` role needs `CREATEDB`, because Step CA issues `CREATE DATABASE` on every start.

@@ -10,7 +10,7 @@
 
 name: tinypki
 
-x-tinypki-image: &tinypki-image ghcr.io/icedevml/tinypki:${TINYPKI_VERSION:-4}
+x-tinypki-image: &tinypki-image ghcr.io/tinypki/tinypki:${TINYPKI_VERSION:-4}
 
 x-tinypki-env: &tinypki-env
   TINYPKI_SECRET_FILE: /run/secrets/webapp/tinypki_secret
@@ -136,7 +136,7 @@ services:
         condition: service_completed_successfully
 
   ca:
-    image: ghcr.io/icedevml/tinypki-ca:${TINYPKI_VERSION:-4}
+    image: ghcr.io/tinypki/tinypki-ca:${TINYPKI_VERSION:-4}
     logging: *logging
     restart: unless-stopped
     networks: [default, database, acme]
@@ -234,7 +234,7 @@ services:
 
   # static files of the panel, which talks to the webapp's API from the browser
   frontend:
-    image: ghcr.io/icedevml/tinypki-frontend:${TINYPKI_VERSION:-4}
+    image: ghcr.io/tinypki/tinypki-frontend:${TINYPKI_VERSION:-4}
     logging: *logging
     restart: unless-stopped
     networks: [panel]
@@ -286,7 +286,7 @@ services:
   # all that caddy-admin can connect to of Step CA: checks requests and passes on the ones that belong to ACME (dmz/acme.go). The
   # same program as the dmz, but another service: that one faces the Internet, and has no connection to Step CA
   acme:
-    image: ghcr.io/icedevml/tinypki-dmz:${TINYPKI_VERSION:-4}
+    image: ghcr.io/tinypki/tinypki-dmz:${TINYPKI_VERSION:-4}
     logging: *logging
     restart: unless-stopped
     command: ["acme"]
@@ -308,7 +308,7 @@ services:
   # few endpoints of the webapp that the extranet needs (dmz/). It has no connection to Step CA and the database
   dmz:
     <<: *internet-facing
-    image: ghcr.io/icedevml/tinypki-dmz:${TINYPKI_VERSION:-4}
+    image: ghcr.io/tinypki/tinypki-dmz:${TINYPKI_VERSION:-4}
     logging: *logging
     restart: unless-stopped
     networks: [dmz, extranet]

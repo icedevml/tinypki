@@ -36,7 +36,7 @@ a separate application that uses only the public JSON API served by the backend 
 ## Quick start
 
 ```
-curl -O https://raw.githubusercontent.com/icedevml/tinypki/v4.0.0/compose.yml
+curl -O https://raw.githubusercontent.com/tinypki/tinypki/v4.0.0/compose.yml
 echo "TINYPKI_VERSION=4.0.0" > .env
 echo "TINYPKI_HOSTNAME=pki.example.lan" >> .env
 echo "TINYPKI_CA_NAME=Example Ltd" >> .env
@@ -52,8 +52,8 @@ People get their certificates at `https://pki.example.lan:8443`; published servi
 [Panel and extranet](docs/setup-guide.md#panel-and-extranet) to open it from elsewhere.
 
 The last command prints the setup link and code for the first administrator. See the [Demo Guide](docs/demo-guide.md)
-for the details. Images are published to `ghcr.io/icedevml/tinypki`, `ghcr.io/icedevml/tinypki-frontend`,
-`ghcr.io/icedevml/tinypki-dmz` and `ghcr.io/icedevml/tinypki-ca`. `TINYPKI_VERSION` in `.env` chooses the
+for the details. Images are published to `ghcr.io/tinypki/tinypki`, `ghcr.io/tinypki/tinypki-frontend`,
+`ghcr.io/tinypki/tinypki-dmz` and `ghcr.io/tinypki/tinypki-ca`. `TINYPKI_VERSION` in `.env` chooses the
 release, which has to be the one that `compose.yml` is from; `edge` follows `master`. See [Updating](docs/setup-guide.md#updating);
 there is no way to update from versions 1 to 3.
 

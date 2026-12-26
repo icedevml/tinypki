@@ -1,3 +1,3 @@
-module github.com/icedevml/tinypki/dmz
+module github.com/tinypki/tinypki/dmz
 
 go 1.27

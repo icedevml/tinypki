@@ -29,8 +29,8 @@ GATEWAY_AUTH_PURPOSE = "gateway-auth/v1"
 
 # uid/gid of the users the official images run as
 UID_ROOT = 0
-UID_TINYPKI = 10001 # ghcr.io/icedevml/tinypki (webapp/Dockerfile)
-UID_DMZ = 10002     # ghcr.io/icedevml/tinypki-dmz (frontend/Dockerfile)
+UID_TINYPKI = 10001 # ghcr.io/tinypki/tinypki (webapp/Dockerfile)
+UID_DMZ = 10002     # ghcr.io/tinypki/tinypki-dmz (frontend/Dockerfile)
 UID_STEP = 1000     # smallstep/step-ca
 UID_POSTGRES = 70   # postgres:*-alpine
 
