@@ -174,8 +174,11 @@ class ServiceSettings(BaseModel):
                                                    "public CAs. The certificate has to be for the host in upstream")
     enabled: bool = Field(default=True, description="Whether the reverse proxy publishes it")
     send_identity: bool = Field(
-        default=True, description="Send Remote-User, Remote-Name, Remote-Email and Remote-Groups to the upstream. They are "
-                                  "always removed from what the client sends")
+        default=False, description="Send Remote-User, Remote-Name, Remote-Email and Remote-Groups to the upstream. They are "
+                                   "always removed from what the client sends. Only for a service that signs people in with them")
+    foreign_requests: bool = Field(
+        default=False, description="Accept requests that another website makes in somebody's browser and that could change "
+                                   "something: other methods than GET, HEAD and OPTIONS, and WebSocket. Otherwise they get 403")
     people: list[Person] = Field(
         default=[], examples=[["janusz"]], description="Who can use it: CN, DNS SAN or e-mail SAN of their certificates")
     groups: list[NonEmptyStr] = Field(default=[], examples=[["staff"]], description="Access groups that can use it")
@@ -207,6 +210,7 @@ class ServiceOut(BaseModel):
     upstream_ca: Optional[str] = Field(examples=[None])
     enabled: bool = Field(examples=[True])
     send_identity: bool = Field(examples=[True])
+    foreign_requests: bool = Field(examples=[False])
     people: list[str] = Field(examples=[["janusz"]])
     groups: list[str] = Field(examples=[["staff"]])
     provisioners: Optional[list[str]] = Field(examples=[None])
@@ -219,10 +223,11 @@ class ListServicesResponse(BaseModel):
 
 _SERVICE_EXAMPLES = {
     "http": ("For one group and one person", {
-        "hostname": "grafana.example.com", "upstream": "http://10.0.0.5:3000", "groups": ["staff"], "people": ["janusz"]}),
+        "hostname": "grafana.example.com", "upstream": "http://10.0.0.5:3000", "groups": ["staff"], "people": ["janusz"],
+        "send_identity": True}),
     "https": ("Its own certificate is from a private CA", {
         "hostname": "wiki.example.com", "upstream": "https://wiki.lan", "upstream_host": "wiki.lan", "upstream_ca": ROOT_PEM,
-        "groups": ["staff"], "send_identity": False}),
+        "groups": ["staff"]}),
 }
 ServiceName = Annotated[str, Path(examples=["Grafana"])]
 

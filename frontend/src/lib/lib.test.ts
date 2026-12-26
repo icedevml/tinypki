@@ -271,10 +271,11 @@ describe("services behind the reverse proxy", () => {
     it("cleans the settings of a service", () => {
         const settings = {
             hostname: " a.example.com ", upstream: "http://10.0.0.5", upstream_host: " ", upstream_ca: "PEM", enabled: true,
-            send_identity: true, people: [], groups: ["staff"], provisioners: [],
+            send_identity: true, foreign_requests: true, people: [], groups: ["staff"], provisioners: [],
         };
         expect(toServiceSettings(settings)).toMatchObject({
-            hostname: "a.example.com", upstream_host: null, upstream_ca: null, provisioners: null,
+            hostname: "a.example.com", upstream_host: null, upstream_ca: null, provisioners: null, send_identity: true,
+            foreign_requests: true,
         });
         expect(toServiceSettings({...settings, upstream: "HTTPS://wiki.lan"}).upstream_ca).toBe("PEM");
     });

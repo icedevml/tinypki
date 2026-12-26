@@ -2042,7 +2042,7 @@ asyncio.run(main())
 
         with step("access: services behind the reverse proxy: settings"):
             tls = {"hostname": SERVICE_TLS_HOST, "upstream": mock, "upstream_ca": open(root).read()}
-            plain = {"hostname": SERVICE_HOST, "upstream": "http://echo_service:8000"}
+            plain = {"hostname": SERVICE_HOST, "upstream": "http://echo_service:8000", "send_identity": True}
             for wrong in ({"hostname": ACCESS_HOST}, {"hostname": ACCESS_ADMIN_HOST}, {"upstream": f"https://{ACCESS_ADMIN_HOST}"},
                           {"upstream": "http://caddy-admin:443"}, {"hostname": "*.e2e.test"}, {"hostname": "grafana"}, {"hostname": "10.0.0.1"},
                           {"hostname": "a.test {\n}"}, {"hostname": "a.test/x"}, {"upstream": "http://webapp:8080"}, {"upstream": "http://dmz:8080"}, {"upstream": "https://caddy-portal"},
@@ -2086,8 +2086,8 @@ asyncio.run(main())
             admin("POST", "access-groups", 201, name="sales", rules=[{"organizations": ["Partner"], "organizational_units": ["Sales"]}])
             admin("POST", "access-groups", 201, name="not-both", rules=[{"organizations": ["Partner"], "blueprints": ["staff"]}])
             created = admin("POST", "services", 201, name="Grafana / main", **plain, people=["Janusz", "janusz"])
-            check((created["url"], created["people"], created["problem"]) ==
-                  (f"https://{SERVICE_HOST}:{ACCESS_SERVICES_PORT}", ["janusz"], None), f"{created}")
+            check((created["url"], created["people"], created["problem"], created["foreign_requests"]) ==
+                  (f"https://{SERVICE_HOST}:{ACCESS_SERVICES_PORT}", ["janusz"], None, False), f"{created}")
             admin("POST", "services", 409, name="Other", **plain)
             admin("POST", "services", 409, name="Grafana / main", **{**plain, "hostname": "other.e2e.test"})
             service = Http(created["url"], https.cafile)
@@ -2106,7 +2106,7 @@ asyncio.run(main())
                 check(headers.get("Strict-Transport-Security") == expected, f"HSTS of {site.base}: {headers}")
 
             def allow(**settings) -> None:
-                admin("PUT", "services/Grafana%20%2F%20main", **plain, **settings)
+                admin("PUT", "services/Grafana%20%2F%20main", **{**plain, **settings})
 
             def status_of(cert, http: Http = service) -> int:
                 return http.request("GET", "/", cert=cert)[0]
@@ -2165,7 +2165,9 @@ asyncio.run(main())
             # what a service could believe because it's behind a reverse proxy
             untrusted = ["Forwarded", "X-Forwarded-Uri", "X-Forwarded-Prefix", "X-Forwarded-User", "X-Forwarded-Client-Cert", "X-Real-IP",
                          "X_Real_IP", "X-Client-IP", "True-Client-IP", "X-Original-URL", "X-Rewrite-URL", "X-Remote-User", "X-WebAuth-User",
-                         "X-Auth-Request-Email", "X-SSL-Client-Verify", "SSL-Client-Cert", "Client-Cert", "X-Scheme", "Proxy"]
+                         "X-Auth-Request-Email", "X-User", "X-User-Email", "X-Username", "X-Email", "X-Auth-User", "Http-Remote-User",
+                         "Tailscale-User-Login", "Cf-Access-Authenticated-User-Email", "X-Goog-Authenticated-User-Email",
+                         "X-SSL-Client-Verify", "SSL-Client-Cert", "Client-Cert", "X-Scheme", "Proxy"]
             got = service.json("POST", "/api/x?a=%2F&b=1", cert=janusz, body={"a": 1}, headers=spoofed)
             check((got["method"], got["path"], got["body"]) == ("POST", "/api/x?a=%2F&b=1", '{"a": 1}'), f"{got}")
             seen = {k: v for k, v in got["headers"].items() if k.startswith("remote") or "tinypki" in k}
@@ -2219,6 +2221,22 @@ asyncio.run(main())
             for lines in ("Upgrade: h2c", "Upgrade: h2c\r\nUpgrade: websocket", "Upgrade: websocket, h2c"):
                 code = web_socket(janusz, f"Connection: Upgrade\r\n{lines}", upgraded_to="websocket")[0]
                 check(code == (101 if lines.count("Upgrade:") == 2 else 200), f"{lines!r}: {code}")
+
+            # other websites can make requests with somebody's certificate, but not change anything
+            own = f"https://{SERVICE_HOST}:{ACCESS_SERVICES_PORT}"
+            for headers, foreign in (({"Origin": own}, False), ({"Sec-Fetch-Site": "same-origin", "Origin": "null"}, False),
+                                     ({"Sec-Fetch-Site": "none"}, False), ({"Origin": "https://evil.test"}, True),
+                                     ({"Origin": "null"}, True), ({"Origin": f"https://{SERVICE_HOST}"}, True), ({"Origin": f"{own}.evil.test"}, True),
+                                     ({"Origin": own.replace("https", "http")}, True), ({"Sec-Fetch-Site": "same-site", "Origin": own}, True),
+                                     ({"Sec-Fetch-Site": "cross-site"}, True)):
+                codes = [service.request(method, "/", cert=janusz, headers=headers)[0] for method in ("GET", "POST", "PUT")]
+                codes.append(web_socket(janusz, "\r\n".join(["Connection: Upgrade", "Upgrade: WebSocket",
+                                                             *(f"{k}: {v}" for k, v in headers.items())]))[0])
+                check(codes == ([200, 403, 403, 403] if foreign else [200, 200, 200, 101]), f"{headers}: {codes}")
+            allow(groups=["staff"], foreign_requests=True)
+            wait_until(lambda: service.request("POST", "/", cert=janusz, headers={"Origin": "https://evil.test"})[0] == 200,
+                       "requests from other websites to be accepted", timeout=60)
+            check(web_socket(janusz, "Connection: Upgrade\r\nUpgrade: websocket\r\nOrigin: https://evil.test")[0] == 101, "WebSocket")
 
             # a certificate issued by TinyPKI, and an upstream with TLS
             tls_service = Http(admin("POST", "services", 201, name="Wiki", **tls, groups=["staff"])["url"], https.cafile)

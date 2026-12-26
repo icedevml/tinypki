@@ -290,7 +290,9 @@ class Service(SQLModel, table=True):
     upstream_ca: Optional[str] = Field(default=None, nullable=True)
     enabled: bool = Field(default=True)
     # tell the upstream who it is, in Remote-... headers
-    send_identity: bool = Field(default=True)
+    send_identity: bool = Field(default=False)
+    # let other websites change something in it through the browser of somebody with access
+    foreign_requests: bool = Field(default=False)
 
     # who can use it: normalized identities, and names of access groups. Nobody else
     people: List[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))

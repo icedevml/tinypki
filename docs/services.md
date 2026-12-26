@@ -50,6 +50,21 @@ networks:
   monitoring:
     external: true
 ```
+Many services have to know the address of `gateway` (see [Before you publish a service](#before-you-publish-a-service)), and Docker may
+give the container another one when it's created anew. Give it a fixed one in the network that it shares with the service, whose
+subnet you choose when you create it, for example with `docker network create --subnet 172.30.0.0/24 monitoring`:
+```yaml
+services:
+  gateway:
+    networks:
+      monitoring:
+        ipv4_address: 172.30.0.250
+networks:
+  monitoring:
+    external: true
+```
+A service on another machine sees the address of the machine that TinyPKI runs on instead.
+
 A service on the host itself is reached under the host's address, not `localhost`, which would be Caddy's own container.
 TinyPKI refuses that and the names of its own containers and addresses, so that the panel can't publish Step CA, the database or
 itself; `gateway` has no connection to them anyway. An administrator can publish everything else that it can connect to.
@@ -65,6 +80,49 @@ Services get the public hostname in the `Host` header. If one only answers under
 
 They come from the same place as [the portal's](setup-guide.md#certificates-of-tinypkis-addresses): with `TINYPKI_PUBLIC_ACME`, from the public CA, one for each
 service, whose name becomes public that way, or a wildcard one for all of them. Without it, or for names ending with `.localhost`, TinyPKI issues them for 90 days with your CA and renews them.
+
+## Before you publish a service
+
+The reverse proxy keeps everybody without a certificate away. It doesn't make up for what a service itself does without:
+
+* **Keep the service's own login**, unless it signs people in with the headers [below](#who-somebody-is). Without either, everybody
+  who can use the service is its administrator, and nobody knows who did what. It also protects from
+  [other websites](#requests-from-other-websites) in cases that the reverse proxy can't recognize.
+* **Finish its setup first**, and change its default password. Otherwise the first visitor can become its administrator.
+* **Tell it the address of the reverse proxy**, usually as a "trusted proxy", so that it takes people's addresses from
+  `X-Forwarded-For`. Otherwise it sees everybody under one address, and a private one: it may take them all for people in your
+  own network and let them do more, or lock everybody out after the wrong passwords of one person. Enter exactly this address,
+  never a whole network. If you use fail2ban, exclude it there.
+* **Don't open a second way in** for webhooks, public links or mobile applications that can't use a client certificate. If you
+  need one, let only these paths through.
+
+What this means for some popular applications; `GATEWAY` stands for the address of the reverse proxy:
+
+| Application | Settings |
+|---|---|
+| AdGuard Home | at least one user; `dns.trusted_proxies` with `GATEWAY` |
+| Dozzle | with `forward-proxy`, `DOZZLE_AUTH_HEADER_ROLES=Remote-Groups`; give access only through groups named after its roles, such as `dozzle_none`: whoever has no group gets all roles |
+| ESPHome | `ESPHOME_USERNAME` and `ESPHOME_PASSWORD`: whoever can use it can run programs |
+| Forgejo, Gitea | `REVERSE_PROXY_TRUSTED_PROXIES=GATEWAY`; leave `ENABLE_REVERSE_PROXY_AUTHENTICATION_API` off |
+| Frigate | publish port `8971`, never `5000`, which has no login; `auth.trusted_proxies` with `GATEWAY` |
+| Grafana | see [below](#who-somebody-is) |
+| Guacamole | `REMOTE_IP_VALVE_ENABLED=true` and `REMOTE_IP_VALVE_INTERNAL_PROXIES` with `GATEWAY`; replace `guacadmin` |
+| Home Assistant | `use_x_forwarded_for: true` and `trusted_proxies` with `GATEWAY` |
+| Jellyfin | `GATEWAY` under "Known proxies", then restart it |
+| Miniflux | to sign in with the headers: `AUTH_PROXY_HEADER=Remote-User` and `TRUSTED_REVERSE_PROXY_NETWORKS=GATEWAY/32` |
+| n8n | `N8N_PROXY_HOPS=1`; choose an authentication for every webhook |
+| Navidrome | to sign in with the headers: `ND_EXTAUTH_TRUSTEDSOURCES=GATEWAY/32`; create the administrator first |
+| Nextcloud | `trusted_proxies` with `GATEWAY`, `overwriteprotocol` `https` |
+| Node-RED | `adminAuth`: whoever can use the editor can run programs |
+| Odoo | `proxy_mode = True`, `list_db = False` and a strong `admin_passwd` |
+| Open WebUI | to sign in with the headers: `WEBUI_AUTH_TRUSTED_EMAIL_HEADER=Remote-Email` |
+| Paperless-ngx | `PAPERLESS_TRUSTED_PROXIES=GATEWAY`; to sign in with the headers, `PAPERLESS_ENABLE_HTTP_REMOTE_USER`, but not `..._API` |
+| Prometheus | leave `--web.enable-admin-api` and `--web.enable-lifecycle` off |
+| Proxmox VE | `https://` with `/etc/pve/pve-root-ca.pem` as the CA; in `/etc/default/pveproxy`, `PROXY_REAL_IP_HEADER="X-Forwarded-For"` and `PROXY_REAL_IP_ALLOW_FROM="GATEWAY"` |
+| Uptime Kuma | leave "Disable Auth" off; "Trust Proxy" on |
+| Vaultwarden | `IP_HEADER=X-Forwarded-For` and `IP_HEADER_TRUSTED_PROXIES=GATEWAY`; never `DISABLE_ADMIN_TOKEN` |
+
+They are from the applications' documentation and source code in December 2026. Check them with your version.
 
 ## Access groups
 
@@ -100,7 +158,8 @@ can invite somebody under such a name. If that isn't acceptable, use groups with
 
 ## Who somebody is
 
-Services get these headers, unless "Tell the service who it is" is off:
+A service gets these headers if you turn on "Tell the service who it is". Do so only for a service that signs people in with them; the
+others don't need to know.
 
 | Header | |
 |---|---|
@@ -112,12 +171,43 @@ Services get these headers, unless "Tell the service who it is" is off:
 Headers without a value are left out. Values are UTF-8. Caddy removes these headers from what people send themselves, so the
 service can use them to sign people in without a password. That includes other spellings of
 the names, such as `Remote_User`. It also removes what other reverse proxies would tell a service, such as `Forwarded`, `X-Real-IP`,
-`X-Original-URL` or `X-SSL-Client-Cert`. The client's address, as Caddy sees it, is in `X-Forwarded-For`. For Grafana:
+`X-Original-URL` or `X-SSL-Client-Cert`, and headers with which some of them say who the user is, such as `X-User-Email` or
+`Tailscale-User-Login`. The client's address, as Caddy sees it, is in `X-Forwarded-For`. For Grafana:
 ```
 GF_AUTH_PROXY_ENABLED=true
 GF_AUTH_PROXY_HEADER_NAME=Remote-User
 GF_AUTH_PROXY_HEADERS=Name:Remote-Name Email:Remote-Email
+# the address of the reverse proxy: nobody else can say who they are
+GF_AUTH_PROXY_WHITELIST=172.30.0.250
+# otherwise Grafana doesn't check where a request comes from if people sign in this way
+GF_SECURITY_CSRF_ALWAYS_CHECK=true
+# signing in with a password would still work, also as admin with the default one
+GF_SECURITY_ADMIN_PASSWORD=<something long and random>
+GF_AUTH_BASIC_ENABLED=false
+GF_AUTH_DISABLE_LOGIN_FORM=true
 ```
+
+If a service signs people in with these headers:
+
+* Use exactly these names. A header that isn't in the table comes from the client, if at all, who can put anybody's name in it.
+* **The name is the account.** Whoever has a certificate for `admin` is `admin` there. Don't let people choose their names
+  themselves: in blueprints for self-service, `{email}` is better than `{name}` or `{username}`.
+* Somebody who is named directly, and isn't in any of the service's groups, has no `Remote-Groups`. If the service decides
+  about permissions by group, give access to groups only: some take a missing header for "everything is allowed".
+
+## Requests from other websites
+
+A browser sends the client certificate with every request to a service, also when another website makes it. So a page that somebody
+with access opens could otherwise use the service as them. Cookies have the setting `SameSite` against this; certificates have
+nothing like it.
+
+That's why the reverse proxy refuses, with status `403`, what another website sends and what could change something: requests with
+other methods than `GET`, `HEAD` and `OPTIONS`, and WebSocket. Your other services count as other websites, too. Programs such as `curl` aren't
+affected.
+
+* If something needs such requests, such as signing in with SAML, returning from a payment, or an office suite that is embedded in
+  another service, turn on "Accept requests from other websites" for this service. It then has to protect itself.
+* Links from other websites work, so a service that changes something with a plain link (`GET`) isn't protected from it.
 
 ## What people see
 
@@ -140,6 +230,9 @@ there was no certificate aren't in it.
   [wildcard certificate](setup-guide.md#public-ca-with-dns-01), at least names that don't exist look the same. The service itself gets no request from them.
 * A client can send headers after the body of a request ("trailers"), and Caddy passes them on, whatever their names are. Nearly all
   programs keep them apart from the headers. Don't let a service merge them, e.g. with `MergeTrailers` in Apache.
+* If Docker has no IPv6 in the network `edge`, which is the default, people who connect over IPv6 appear in `X-Forwarded-For`
+  with a private address of Docker's. A service that allows more in the local network, such as Home Assistant with `trusted_networks`,
+  would count them in. Don't use such exceptions, or publish the hostname in DNS only with an IPv4 address.
 * Connections can only be upgraded to WebSocket, not to other protocols, such as `h2c`.
 * An open WebSocket isn't checked again until it's closed, which Caddy does after an hour. After revoking a certificate, existing
   connections can last that long; restart `gateway` to close them at once.

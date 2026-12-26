@@ -46,6 +46,7 @@ export const toServiceSettings = (values: ServiceSettings): ServiceSettings => {
         upstream_ca: https ? optional(values.upstream_ca) : null,
         enabled: values.enabled,
         send_identity: values.send_identity,
+        foreign_requests: values.foreign_requests,
         people: values.people,
         groups: values.groups,
         provisioners: values.provisioners?.length ? values.provisioners : null,

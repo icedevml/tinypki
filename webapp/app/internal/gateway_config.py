@@ -54,7 +54,8 @@ IDENTITY_HEADERS = ("Remote-User", "Remote-Name", "Remote-Email", "Remote-Groups
 # can't tell from "-". "*" stands for any ending, so "Remote*" also covers "Remote.User".
 CLIENT_HEADERS = (
     # who the user is: ours, and those of other proxies
-    "Remote*", "X-Remote*", "X-TinyPKI*", "X-WebAuth*", "X-Auth-Request*", "X-Authentik*",
+    "Remote*", "X-Remote*", "Http-Remote*", "X-TinyPKI*", "X-WebAuth*", "X-Auth-Request*", "X-Auth-User*", "X-Authentik*", "X-User*",
+    "X-Email*", "X-Goog-Authenticated-User*", "Cf-Access-*", "Tailscale-*",
     # the client's certificate
     "Client-Cert*", "X-Client-Cert*", "X-SSL*", "SSL-Client*", "X-ARR-ClientCert",
     # the address the request came from
@@ -64,6 +65,16 @@ CLIENT_HEADERS = (
     # CGI programs would take it for the setting HTTP_PROXY ("httpoxy")
     "Proxy",
 )
+
+# A browser sends the client certificate with requests that other websites make, too, and SameSite cookies don't matter to a
+# service that relies on the certificate. Any page that somebody with access opens could act as them. The browser says where a
+# request comes from in Sec-Fetch-Site, and older ones only in Origin, which is "null" for some forms of the service itself.
+# Programs send neither. WebSocket over HTTP/2 has the method CONNECT
+FOREIGN_REQUESTS = """
+		@foreign expression `(!({method} in ["GET", "HEAD", "OPTIONS"]) || {header.Upgrade} == "websocket") &&
+			({header.Sec-Fetch-Site} != "" ? !({header.Sec-Fetch-Site} in ["same-origin", "none"]) :
+			{header.Origin} != "" && {header.Origin} != "https://" + {hostport})`
+		respond @foreign "This request comes from another website, so it was refused." 403"""
 
 _LABEL = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
 _HOSTNAME = re.compile(rf"{_LABEL}(\.{_LABEL})+")
@@ -186,6 +197,7 @@ def render_service(service: Service, directory: str) -> str:
     files = f" {pem} {pem}" if pem else ""
     # otherwise the service's own header, if it sends one, stays as it is
     hsts = '\n\theader >Strict-Transport-Security "max-age=31536000"' if SERVICES_HSTS else ""
+    foreign = "" if service.foreign_requests else FOREIGN_REQUESTS
     removed = "\n".join(f"\t\trequest_header -{name}" for name in CLIENT_HEADERS)
 
     return f"""\
@@ -201,7 +213,7 @@ def render_service(service: Service, directory: str) -> str:
 		request_header @other -Upgrade
 		request_header @other -Connection
 		request_header @websocket Upgrade websocket
-		request_header @websocket Connection Upgrade
+		request_header @websocket Connection Upgrade{foreign}
 {removed}
 		forward_auth dmz:8080 {{
 			uri {GATEWAY_PATH}?hostname={host}

@@ -55,7 +55,8 @@
     use, such as invitations or services behind the reverse proxy. A one-time code can be made obligatory for every certificate.
     See [Feature switches](feature-switches.md).
 12. [Services behind the reverse proxy](services.md) trust it to tell them who somebody is. Make sure that nobody can connect to
-    them past it. Publishing a service gives people on the Internet a way into your network, and every TinyPKI administrator can
+    them past it, and keep their own login unless they use what it tells them: see
+    [Before you publish a service](services.md#before-you-publish-a-service). Publishing a service gives people on the Internet a way into your network, and every TinyPKI administrator can
     publish anything that `gateway` can reach: if that's too much, limit what this container can connect to with a firewall, or
     set `TINYPKI_DISABLE_GATEWAY`.
 13. Only the extranet needs to be reachable from the Internet. Keep the panel on a VPN or an SSH tunnel, as it is by default: see

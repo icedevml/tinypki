@@ -498,6 +498,8 @@ export interface ServiceSettings {
     upstream_ca: string | null;
     enabled: boolean;
     send_identity: boolean;
+    /** Whether other websites can change something in it through the browser of somebody with access. */
+    foreign_requests: boolean;
     people: string[];
     groups: string[];
     /** null: the ones allowed for signing in to the panel. */

@@ -16,7 +16,8 @@ import {settingsOf, toServiceSettings} from "../lib/gateway";
 type FormValues = ServiceSettings & { name: string };
 
 const NEW_SERVICE = {
-    enabled: true, send_identity: true, people: [], groups: [], provisioners: null, upstream_host: null, upstream_ca: null,
+    enabled: true, send_identity: false, foreign_requests: false, people: [], groups: [], provisioners: null, upstream_host: null,
+    upstream_ca: null,
 };
 
 function ServiceForm({service, onSaved}: { service: Service | null; onSaved: () => void }) {
@@ -87,7 +88,11 @@ function ServiceForm({service, onSaved}: { service: Service | null; onSaved: () 
                                description="ACME gives certificates to everybody who controls a DNS name. Only allow names that you control."/>
                     )}
                     <Form.Item name="send_identity" valuePropName="checked" label="Tell the service who it is"
-                               extra="In the headers Remote-User, Remote-Name, Remote-Email and Remote-Groups. What people send in them themselves is always removed.">
+                               extra="In the headers Remote-User, Remote-Name, Remote-Email and Remote-Groups. Only for a service that signs people in with them, and that nobody can reach past the reverse proxy.">
+                        <Switch/>
+                    </Form.Item>
+                    <Form.Item name="foreign_requests" valuePropName="checked" label="Accept requests from other websites"
+                               extra="Only if something doesn't work without it, such as signing in with SAML. Any website that somebody with access opens could then use the service as them, if it has no protection of its own.">
                         <Switch/>
                     </Form.Item>
                     <Form.Item name="upstream_host" label="Host header" extra="If the service only answers under its internal name. Empty: the public hostname.">
