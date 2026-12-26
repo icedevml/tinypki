@@ -14,7 +14,7 @@
 
 name: tinypki
 
-x-tinypki-image: &tinypki-image ghcr.io/icedevml/tinypki:${TINYPKI_VERSION:-latest}
+x-tinypki-image: &tinypki-image ghcr.io/icedevml/tinypki:${TINYPKI_VERSION:-4}
 
 x-tinypki-env: &tinypki-env
   TINYPKI_SECRET_FILE: /run/secrets/webapp/tinypki_secret
@@ -22,7 +22,8 @@ x-tinypki-env: &tinypki-env
   # the panel, which is apart from the extranet; see "Panel and extranet" in docs/setup-guide.md
   TINYPKI_ADMIN_URL: "https://${TINYPKI_ADMIN_HOSTNAME:-admin.tinypki.localhost}:${TINYPKI_ADMIN_PORT:-14443}"
   # must equal crl.idpURL in Step CA's ca.json
-  TINYPKI_CRL_URL: "https://${TINYPKI_HOSTNAME}:${TINYPKI_PORTAL_PORT:-8443}/public/api/crl"
+  # where certificates say that the CRL is: plain HTTP, which every program can use; see "CRL" in docs/setup-guide.md
+  TINYPKI_CRL_URL: "${TINYPKI_CRL_URL:-http://${TINYPKI_HOSTNAME}/public/api/crl}"
   TINYPKI_DATABASE_URL: "${TINYPKI_DATABASE_URL:?set TINYPKI_DATABASE_URL in .env}"
   STEPCA_URL: "${STEPCA_URL:?set STEPCA_URL in .env}"
   STEPCA_DATABASE_URL: "${STEPCA_DATABASE_URL:?set STEPCA_DATABASE_URL in .env}"
@@ -150,9 +151,6 @@ services:
       TINYPKI_PORTAL_DIR: /run/tinypki/portal
       TINYPKI_GATEWAY_DIR: /run/tinypki/gateway
       TINYPKI_SERVICES_PORT: "${TINYPKI_SERVICES_PORT:-443}"
-    ports:
-      # for an external reverse proxy instead of Caddy (see "Using TinyPKI with an external reverse proxy")
-      - "127.0.0.1:${TINYPKI_WEBAPP_PORT:-8080}:8080"
     volumes:
       - *webapp-secrets
       - admin-files:/run/tinypki/admin
@@ -167,16 +165,13 @@ services:
 
   # static files of the panel, which talks to the webapp's API from the browser
   frontend:
-    image: ghcr.io/icedevml/tinypki-frontend:${TINYPKI_VERSION:-latest}
+    image: ghcr.io/icedevml/tinypki-frontend:${TINYPKI_VERSION:-4}
     logging: *logging
     restart: unless-stopped
-    networks: [panel, intranet]
+    networks: [panel]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    ports:
-      # for an external reverse proxy instead of Caddy
-      - "127.0.0.1:${TINYPKI_FRONTEND_PORT:-8081}:8080"
     healthcheck:
       <<: *healthcheck
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
@@ -221,10 +216,10 @@ services:
   # few endpoints of the webapp that the extranet needs (dmz/). It has no connection to Step CA and the database
   dmz:
     <<: *internet-facing
-    image: ghcr.io/icedevml/tinypki-dmz:${TINYPKI_VERSION:-latest}
+    image: ghcr.io/icedevml/tinypki-dmz:${TINYPKI_VERSION:-4}
     logging: *logging
     restart: unless-stopped
-    networks: [dmz, extranet, dmz-port]
+    networks: [dmz, extranet]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -237,9 +232,6 @@ services:
       DMZ_WEBAPP_TOKEN_FILE: /run/secrets/dmz/webapp_token
       DMZ_PORTAL_TOKEN_FILE: /run/secrets/dmz/portal_token
       DMZ_GATEWAY_TOKEN_FILE: /run/secrets/dmz/gateway_token
-    ports:
-      # for an external reverse proxy instead of caddy-portal
-      - "127.0.0.1:${TINYPKI_DMZ_PORT:-8082}:8080"
     volumes:
       - type: volume
         source: secrets
@@ -363,7 +355,7 @@ services:
         target: /etc/caddy/Caddyfile
     ports:
       - "${TINYPKI_HTTP_PORT:-80}:80"
-    networks: [edge]
+    networks: [edge, extranet]
 
   # only with COMPOSE_PROFILES=dns-01: obtains wildcard certificates from a public CA. The DNS provider's credentials are
   # here, where nobody can connect to, and not in a reverse proxy that faces the Internet
@@ -682,9 +674,20 @@ configs:
       	}
       }
 
-      # the same answer for every hostname, whether there is such a service or not
+      # Except for the CRL, the same answer for every hostname, whether there is such a service or not
       http:// {
       	import challenge-{$$CHALLENGE}
+      	# signed by the CA, so nobody on the way can change it. Many programs don't download it over HTTPS
+      	@crl {
+      		method GET
+      		host {$$TINYPKI_HOSTNAME}
+      		path_regexp ^/public/api/crl$$
+      	}
+      	handle @crl {
+      		reverse_proxy dmz:8080 {
+      			header_up -X-TinyPKI-Proxy
+      		}
+      	}
       	handle {
       		redir https://{host}:{$$TINYPKI_SERVICES_PORT}{uri}
       	}
@@ -779,7 +782,7 @@ networks:
     enable_ipv6: ${TINYPKI_IPV6:-false}
   # the way out for obtaining wildcard certificates, and nothing else
   wildcard:
-  # caddy-portal, gateway and the dmz; this network and the next one have no way out
+  # caddy-portal, gateway, caddy-http and the dmz; this network and the next one have no way out
   extranet:
     internal: true
   # the dmz and the webapp
@@ -788,10 +791,8 @@ networks:
   # caddy-admin, with what the panel consists of: the frontend and the webapp
   panel:
     internal: true
-  # caddy-admin and the frontend with their published ports
+  # caddy-admin with its published port
   intranet:
-  # Docker publishes no ports of containers that are only in internal networks
-  dmz-port:
 
 volumes:
   secrets:

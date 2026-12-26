@@ -243,7 +243,7 @@ def main(argv=None) -> int:
                    help="Also authenticate to Step CA's admin API as TinyPKI (issues a short-lived certificate)")
     p.set_defaults(func=cmd_doctor)
 
-    p = sub.add_parser("proxy-token", help="Print the token of the X-TinyPKI-Proxy header for an external reverse proxy")
+    p = sub.add_parser("proxy-token", help="Print the token that the reverse proxies send in the header X-TinyPKI-Proxy, for tests")
     p.add_argument("--extranet", action="store_true", help="The token for the portal, which the DMZ expects, instead of the panel's")
     p.set_defaults(func=cmd_proxy_token)
 

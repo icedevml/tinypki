@@ -47,12 +47,15 @@ type refusal struct {
 
 var invalidToken = &refusal{status: http.StatusUnauthorized, detail: true, message: "Invalid token."}
 
-const redeem = "/public/api/redeem/"
+const (
+	redeem  = "/public/api/redeem/"
+	crlPath = "/public/api/crl"
+)
 
 // All that the portal can use of the webapp's API.
 var portalEndpoints = []endpoint{
 	{method: "GET", path: "/public/healthz"},
-	{method: "GET", path: "/public/api/crl", answer: answersCRL},
+	{method: "GET", path: crlPath, answer: answersCRL},
 	{method: "GET", path: "/public/api/roots.pem", answer: answersPEM},
 	{method: "GET", path: "/public/api/intermediates.pem", answer: answersPEM},
 	{method: "GET", path: "/api/me", certificate: true},

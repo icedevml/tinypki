@@ -96,7 +96,7 @@ For every image that it publishes, CI stores an SBOM and the provenance, signs a
 
 ## End-to-end tests
 
-`tests/e2e/e2e.py` starts the bundle (twice) and the attach mode in their own compose projects (ports 19000-19457) and
+`tests/e2e/e2e.py` starts the bundle (three times) and the attach mode in their own compose projects (ports 19000-19457) and
 goes through installation, the separation of the panel, the extranet and the DMZ, onboarding of the first administrator, sign-in, direct requests to the webapp without
 the reverse proxy, Step CA's configuration, administrators, revocation, the CRL, doctor, backup and restore, the
 rate limit, attaching to a separate Step CA, and operators, identity providers and one-time codes, for which
@@ -105,7 +105,7 @@ rate limit, attaching to a separate Step CA, and operators, identity providers a
 
 ```
 python3 tests/e2e/e2e.py              # builds the images from this repository
-python3 tests/e2e/e2e.py --only attach # or bundle, access, wildcard; two can run at the same time with --no-build
+python3 tests/e2e/e2e.py --only attach # or bundle, access, wildcard; two can run at the same time with --no-build, if Docker has room for 18 networks
 python3 tests/e2e/e2e.py --keep       # keep the containers on failure
 ```
 

@@ -65,11 +65,12 @@
     could still see what passes through it:
     * `caddy-portal` or `dmz`: codes of invitations and keys of certificates that the server generates. They could also exchange
       a certificate signing request for their own;
-    * `caddy-http`: nothing. It could mislead people who open an address with `http://`, or get a certificate of a public CA with
-      `http-01` for your hostnames;
+    * `caddy-http`: nothing that is secret. It could withhold the CRL or answer with an older one, mislead people who open an
+      address with `http://`, or get a certificate of a public CA with `http-01` for your hostnames;
     * `gateway` or `dmz`: they could let anybody into published services, and `gateway` sees everything people do there.
 
-    If that happens, create the containers anew (`docker compose up -d --force-recreate caddy-portal gateway dmz`) and revoke
+    If that happens, create the containers anew (`docker compose up -d --force-recreate caddy-portal gateway caddy-http dmz`) and
+    revoke
     certificates issued at that time.
 14. Before an update, [verify the images](setup-guide.md#verifying-the-images): the workflow that builds them signs where they come
     from.

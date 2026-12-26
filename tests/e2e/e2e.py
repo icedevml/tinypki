@@ -3,7 +3,7 @@
 End-to-end test of the TinyPKI bundle and attach mode, against real containers.
 
     python3 tests/e2e/e2e.py                 # build the images from this repository
-    python3 tests/e2e/e2e.py --no-build      # use the images that exist already (TINYPKI_VERSION, default: latest)
+    python3 tests/e2e/e2e.py --no-build      # use the images that exist already (TINYPKI_VERSION, default: 4)
     python3 tests/e2e/e2e.py --keep          # leave the containers running on failure, for debugging
 
 Needs Docker with Compose (volume subpath support) and the `openssl` command. Uses its own compose projects,
@@ -383,7 +383,7 @@ def test_bundle(args, workdir: str) -> None:
         with step("bundle: first administrator signs in"):
             adm = redeem_client_side(https, workdir, code, "adm", "/CN=tinyadmin", "DNS:tinyadmin")
             crl_dp = openssl("x509", "-in", adm[0], "-noout", "-ext", "crlDistributionPoints")
-            check(f"https://{HOST}:{HTTPS_PORT}/public/api/crl" in crl_dp, f"unexpected CRL DP: {crl_dp}")
+            check(f"URI:http://{HOST}/public/api/crl" in crl_dp, f"unexpected CRL DP: {crl_dp}")
             admins = https.json("GET", "/api/admins", cert=adm)["admins"]
             check([a["identity"] for a in admins] == ["tinyadmin"], f"admins: {admins}")
             check(https.request("GET", "/api/admins")[0] == 401, "no certificate must be rejected")
@@ -491,7 +491,7 @@ def test_bundle(args, workdir: str) -> None:
             # at the same time: each one that fails takes seconds
             with ThreadPoolExecutor(len(attempts)) as pool:
                 reached = [a for a, ok in zip(attempts, pool.map(lambda a: reaches(*a), attempts)) if ok]
-            check(reached == [(proxy, "dmz", 8080) for proxy in proxies[:2]], f"connections from the extranet: {reached}")
+            check(reached == [(proxy, "dmz", 8080) for proxy in proxies], f"connections from the extranet: {reached}")
 
             # nor does the intranet's side reach more than it needs
             attempts = [(name, *target) for name in ("caddy-admin", "frontend")
@@ -545,10 +545,16 @@ def test_bundle(args, workdir: str) -> None:
             for name in (HOST, ADMIN_HOST, "anything.test"):
                 check(no_answer(services, hostname=name), f"{name} at the services' port")
             check_gateway(dc)
-            # plain HTTP answers the same for every hostname and path; nobody waits for a public CA here
+            # plain HTTP has the CRL, and otherwise answers the same for every hostname and path; nobody waits for a public CA here
+            for headers in ({}, {"X-TinyPKI-Proxy": "from outside"}):
+                status, content, received = http.request("GET", "/public/api/crl", headers={"Host": HOST, **headers})
+                check(status == 200 and received["Content-Type"] == "application/pkix-crl"
+                      and content == https.request("GET", "/public/api/crl")[1], f"the CRL over plain HTTP: {status} {content[:200]!r}")
             for name in (HOST, ADMIN_HOST, "anything.test"):
-                for path in ("/", "/a%2F..//b?c=%20d", "/public/api/crl", "/.well-known/acme-challenge/x"):
+                for path in ("/", "/a%2F..//b?c=%20d", "/public/api/crl/", "/public/api/roots.pem", "/.well-known/acme-challenge/x"):
                     check(redirected(http, path, SERVICES_PORT, name), f"plain HTTP: {name}, {path}")
+            for name in (ADMIN_HOST, "anything.test"):
+                check(redirected(http, "/public/api/crl", SERVICES_PORT, name), f"the CRL at {name}")
             for proxy in ("caddy-portal", "gateway"):
                 check("acme" not in dc("exec", "-T", proxy, "cat", "/config/caddy/autosave.json").stdout, f"{proxy} knows a public CA")
 
@@ -812,7 +818,7 @@ def test_bundle(args, workdir: str) -> None:
             ca("PUT", "/provisioners/admin", 409, name="admin", key={"mode": "generate", "password": password})
 
         with step("bundle: simple certificate settings and templates written by hand"):
-            crl_url = f"https://{HOST}:{HTTPS_PORT}/public/api/crl"
+            crl_url = f"http://{HOST}/public/api/crl"
             crl = ca("GET", "/crl")
             check(crl == {"available": True, "url": crl_url, "idp_urls": [crl_url]}, f"CRL: {crl}")
             default = {"usages": ["server", "client"], "organization": None, "organizational_unit": None, "country": None,
@@ -1382,7 +1388,7 @@ def test_attach(args, workdir: str) -> None:
     os.chmod(ca_pw, 0o644)
     os.chmod(db_pw, 0o644)
 
-    tag = os.environ.get("TINYPKI_VERSION", "latest")
+    tag = os.environ.get("TINYPKI_VERSION", "4")
     override = os.path.join(workdir, "attach.override.yml")
     open(override, "w").write(f"""
 services:
@@ -1397,9 +1403,9 @@ networks:
 """)
     env = {
         "TINYPKI_HOSTNAME": ATTACH_HOST, "TINYPKI_PORTAL_PORT": str(ATTACH_HTTPS_PORT),
-        "TINYPKI_HTTP_PORT": str(ATTACH_HTTP_PORT), "TINYPKI_WEBAPP_PORT": "19081",
+        "TINYPKI_HTTP_PORT": str(ATTACH_HTTP_PORT),
         "TINYPKI_ADMIN_HOSTNAME": ATTACH_HOST, "TINYPKI_ADMIN_PORT": str(ATTACH_ADMIN_PORT),
-        "TINYPKI_FRONTEND_PORT": "19083", "TINYPKI_DMZ_PORT": "19085", "TINYPKI_SERVICES_PORT": str(ATTACH_SERVICES_PORT),
+        "TINYPKI_SERVICES_PORT": str(ATTACH_SERVICES_PORT),
         "STEPCA_URL": "https://ca.ext:9000",
         "STEPCA_DATABASE_URL": f"postgresql://tinypki:tinypki-db-e2e@{EXT_DB}:5432/stepca",
         "TINYPKI_DATABASE_URL": f"postgresql://tinypki:tinypki-db-e2e@{EXT_DB}:5432/tinypki",
@@ -1426,7 +1432,7 @@ networks:
                  "-v", f"{ca_pw}:/run/ca_pw:ro", "-v", f"{db_pw}:/run/db_pw:ro",
                  "-e", "STEPCA_PASSWORD_FILE=/run/ca_pw", "-e", f"STEPCA_DB_HOST={EXT_DB}",
                  "-e", "STEPCA_DB_PASSWORD_FILE=/run/db_pw", "-e", "STEPCA_INIT_DNS_NAMES=localhost,ca.ext",
-                 "-e", f"STEPCA_CRL_IDP_URL=https://{ATTACH_HOST}:{ATTACH_HTTPS_PORT}/public/api/crl",
+                 "-e", f"STEPCA_CRL_IDP_URL=http://{ATTACH_HOST}/public/api/crl",
                  f"ghcr.io/icedevml/tinypki-ca:{tag}"])
             wait_until(lambda: "Serving HTTPS" in run(["docker", "logs", EXT_CA], check_rc=False).stderr
                        + run(["docker", "logs", EXT_CA], check_rc=False).stdout, "external Step CA")
@@ -1467,16 +1473,6 @@ networks:
             check([c["subject_name"] for c in certs] == ["CN=existing.example"], f"existing certs: {certs}")
             key = https.json("GET", "/api/step-ca/provisioners/admin", cert=adm)["jwk"]
             check(key["algorithm"] == "EC P-256", f"the existing provisioner's key: {key}")
-
-        with step("attach: an external reverse proxy instead of Caddy"):
-            token = dc("exec", "-T", "webapp", "python", "-m", "app.cli", "proxy-token", "--extranet").stdout.strip()
-            dmz = Http("http://127.0.0.1:19085", None)
-            check(dmz.request("GET", "/access")[0] == 401, "without the token")
-            check(b'<div id="root">' in dmz.request("GET", "/access", headers={"X-TinyPKI-Proxy": token})[1], "the portal")
-            pem = "".join(open(adm[0]).read().partition("-----END CERTIFICATE-----")[:2]) + "\n"
-            # as nginx sends it
-            me = dmz.json("GET", "/api/me", headers={"X-TinyPKI-Proxy": f"{token} {urllib.parse.quote(pem, safe='')}"})
-            check(me["identity"] == "tinyadmin", f"{me}")
 
         with step("attach: an administrator's name with letters outside of ASCII"):
             invitation = {"subject_mode": "DEFAULT",
@@ -1697,7 +1693,7 @@ services:
            "TINYPKI_TWILIO_AUTH_TOKEN": "e2e-twilio-token", "TINYPKI_TWILIO_FROM": "+15005550006"}
     dc = Compose(ACCESS_PROJECT, ["compose.yml"] + (["compose.build.yml"] if args.build else []) + [override], env)
     https = TinyPKI(f"https://{ACCESS_HOST}:{ACCESS_HTTPS_PORT}", f"https://{ACCESS_ADMIN_HOST}:{ACCESS_ADMIN_PORT}")
-    tag = os.environ.get("TINYPKI_VERSION", "latest")
+    tag = os.environ.get("TINYPKI_VERSION", "4")
 
     try:
         with step("access: name of the CA, Caddy's certificate from TINYPKI_PUBLIC_ACME"):
@@ -2720,7 +2716,7 @@ def test_wildcard(args, workdir: str) -> None:
     open(override, "w").write(f"""
 services:
   dns-mock:
-    image: ghcr.io/icedevml/tinypki:${{TINYPKI_VERSION:-latest}}
+    image: ghcr.io/icedevml/tinypki:${{TINYPKI_VERSION:-4}}
     command: ["python3", "/mock_dns.py"]
     volumes: ["{os.path.join(ROOT, 'tests', 'e2e', 'mock_dns.py')}:/mock_dns.py:ro"]
   ca:

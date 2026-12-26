@@ -134,6 +134,29 @@ func TestOnlyReverseProxies(t *testing.T) {
 	}
 }
 
+func TestCRLWithoutToken(t *testing.T) {
+	h, got := setUp(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/pkix-crl")
+		_, _ = w.Write([]byte("0"))
+	})
+	for _, request := range [][2]string{{"POST", crlPath}, {"HEAD", crlPath}, {"GET", crlPath + "/"}, {"GET", "/public/api/%63rl"},
+		{"GET", "/public/api/roots.pem"}, {"GET", "/access"}} {
+		if w := send(h, request[0], request[1], "", proxyHeader, ""); w.Code != 401 {
+			t.Errorf("%v: %d", request, w.Code)
+		}
+	}
+	if w := send(h, "GET", crlPath, "", proxyHeader, "wrong"); w.Code != 401 {
+		t.Errorf("wrong token: %d", w.Code)
+	}
+	if len(*got) != 0 {
+		t.Errorf("%d requests reached the webapp", len(*got))
+	}
+	send(h, "GET", crlPath, "", proxyHeader, "")
+	if len(*got) != 1 || (*got)[0].Header.Get(proxyHeader) != webappToken {
+		t.Errorf("the webapp got %v", *got)
+	}
+}
+
 func TestNothingElseReachesTheWebapp(t *testing.T) {
 	h, got := setUp(t, jsonReply(200, "{}"))
 	for _, path := range []string{"/api/admins", "/api/me/", "/api/me/../admins", "/api%2Fme", "/api/m%65%2f", "//api/me", "/openapi.json",

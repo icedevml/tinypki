@@ -237,6 +237,4 @@ there was no certificate aren't in it.
   connections can last that long; restart `gateway` to close them at once.
 * If Caddy can't start with the configuration of the services, it starts without them. The portal and the panel don't depend
   on it, so you can fix it there.
-* It works with the bundled `gateway` only, in the bundle and in the [attach mode](attach.md). With
-  [your own reverse proxy](setup-guide.md#using-tinypki-with-an-external-reverse-proxy) nothing is published.
 * `TINYPKI_DISABLE_GATEWAY=true` turns all of it off: see [Feature switches](feature-switches.md).

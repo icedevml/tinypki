@@ -5,7 +5,7 @@ nor getting a broader understanding of the TinyPKI ecosystem.
 
 ## Prerequisites
 
-1. Install [Docker Engine](https://docs.docker.com/engine/install/)
+1. Install [Docker Engine](https://docs.docker.com/engine/install/) 26 or later, with Docker Compose 2.26 or later
 
 ## Installation
 
@@ -47,4 +47,4 @@ themselves, so there is no need to edit `/etc/hosts`.
 4. Visit https://admin.tinypki.localhost:14443/ for the panel. It has an address of its own, apart from the one where people
    get certificates: see [Panel and extranet](setup-guide.md#panel-and-extranet).
 5. To issue certificates for regular users or devices, create another blueprint first: everyone invited with `admin`
-   becomes an administrator of the panel.
+   becomes an administrator of the panel. See [Inviting people](setup-guide.md#inviting-people).

@@ -111,6 +111,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// one header with both, so that a certificate is never read from one that the reverse proxy passed on from a client
 	headers := r.Header.Values(proxyHeader)
+	if len(headers) == 0 && r.Method == http.MethodGet && r.URL.Path == crlPath && r.URL.RawPath == "" {
+		// the CRL is public and signed, so caddy-http, which passes it on over plain HTTP, needs no token
+		s.pass(w, r, s.portal[crlPath][http.MethodGet], s.portalClient, "")
+		return
+	}
 	if len(headers) != 1 {
 		s.refuse(w, r, refusal{status: 401, code: "PROXY_AUTH_INVALID", message: "This request didn't come through the reverse proxy."})
 		return

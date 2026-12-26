@@ -19,7 +19,7 @@ TinyPKI indexes Step CA's database directly. A CA on Badger (the default) has to
 docker run --rm -v /path/to/steppath:/home/step \
   -e STEPCA_DB_HOST=db.example.lan -e STEPCA_DB_USER=stepca -e STEPCA_DB_NAME=stepca \
   -e STEPCA_DB_PASSWORD_FILE=/run/pw -v /path/to/stepca-db-password:/run/pw:ro \
-  ghcr.io/icedevml/tinypki-ca migrate-badger
+  ghcr.io/icedevml/tinypki-ca:4 migrate-badger
 ```
 
 The `stepca` role needs `CREATEDB`, because Step CA issues `CREATE DATABASE` on every start.
@@ -62,6 +62,9 @@ docker compose -f compose.attach.yml up -d
 TinyPKI starts indexing all existing certificates right away. The optional settings are the same as in the bundle, see the
 [Setup Guide](setup-guide.md#configuration), except for `TINYPKI_CA_NAME`: your CA already has a name.
 
+With `-f`, Compose doesn't read a `compose.override.yml` by itself: add `-f compose.override.yml` to every command, or set
+`COMPOSE_FILE=compose.attach.yml:compose.override.yml` in `.env` and leave out `-f`.
+
 ## 4. Bootstrap (once)
 
 Put the password of the super admin's JWK provisioner (`admin`, super admin `step` by default; override with
@@ -89,12 +92,12 @@ docker compose -f compose.attach.yml run --rm bootstrap \
 
 ## CRL distribution point
 
-Certificates issued through TinyPKI carry `https://TINYPKI_HOSTNAME:TINYPKI_PORTAL_PORT/public/api/crl` as the CRL
-distribution point only if Step CA's CRL names exactly the same URL as its Issuing Distribution Point. The port is
-always a part of it, also when it is 443. Set it in `ca.json`, restart Step CA, and run the bootstrap again:
+Certificates issued through TinyPKI carry `http://TINYPKI_HOSTNAME/public/api/crl` (or `TINYPKI_CRL_URL`, see
+[CRL](setup-guide.md#crl)) as the CRL distribution point only if Step CA's CRL names exactly the same URL as its Issuing
+Distribution Point. Set it in `ca.json`, restart Step CA, and run the bootstrap again:
 
 ```json
-"crl": {"enabled": true, "generateOnRevoke": true, "idpURL": "https://pki.example.lan:8443/public/api/crl"}
+"crl": {"enabled": true, "generateOnRevoke": true, "idpURL": "http://pki.example.lan/public/api/crl"}
 ```
 
 `doctor` (below) shows both URLs when they differ.
@@ -103,19 +106,11 @@ always a part of it, also when it is 443. Set it in `ca.json`, restart Step CA, 
 
 As in the bundle, the panel, the portal and the services are apart, each behind a Caddy of its own: `caddy-admin`, by default at
 `https://admin.tinypki.localhost:14443` on this machine only, `caddy-portal`, at `https://TINYPKI_HOSTNAME:8443`, and `gateway`, on
-port `443`. `caddy-http` answers plain HTTP. See
-[Panel and extranet](setup-guide.md#panel-and-extranet) to change that. TinyPKI issues their certificates through its
+port `443`. `caddy-http` answers plain HTTP, with the CRL or a redirect. The addresses and ports are changed
+[in the same way](setup-guide.md#panel-and-extranet). TinyPKI issues their certificates through its
 provisioner, so Step CA doesn't have to reach them.
 
 `caddy-admin` doesn't publish Step CA's ACME provisioners here: clients connect to `STEPCA_URL`, as before.
-
-To use your own reverse proxy instead, start only what is behind it
-(`docker compose -f compose.attach.yml up -d webapp frontend dmz`) and follow
-[Using TinyPKI with an external reverse proxy](setup-guide.md#using-tinypki-with-an-external-reverse-proxy). They are
-published on `127.0.0.1`: the webapp on port `8080`, the panel's files on `8081` and the DMZ, which
-serves the portal, on `8082` (`TINYPKI_WEBAPP_PORT`, `TINYPKI_FRONTEND_PORT`, `TINYPKI_DMZ_PORT`). [Services](services.md) can be published with the
-bundled `gateway` only. Don't publish the `webapp`'s port any further: everything but its public endpoints requires a proxy's
-token.
 
 ## Checking the setup
 

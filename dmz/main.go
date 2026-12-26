@@ -7,6 +7,7 @@
 //
 //	browser -> caddy-portal --(portal's token)---> dmz --(extranet's token)--> webapp
 //	browser -> gateway -------(gateway's token)--> dmz --(extranet's token)--> webapp   may this certificate use this service?
+//	anybody -> caddy-http -----(no token)--------> dmz --(extranet's token)--> webapp   only the CRL
 //
 // `dmz acme` runs another service of the intranet, which passes on nothing but ACME to Step CA: see acme.go.
 package main
