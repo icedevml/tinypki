@@ -87,14 +87,12 @@ class CSR:
                 x509.Name([])
             )
 
-        # an empty extension isn't allowed
-        if self.sans:
-            builder = builder.add_extension(
-                x509.SubjectAlternativeName(
-                    [map_san(san) for san in self.sans]
-                ),
-                critical=False,
-            )
+        builder = builder.add_extension(
+            x509.SubjectAlternativeName(
+                [map_san(san) for san in self.sans]
+            ),
+            critical=False,
+        )
 
         pyca_csr = builder.sign(private_key, key_spec.create_hash_instance())
 
@@ -131,8 +129,9 @@ async def sign_cert(
         raise RuntimeError("Refusing to issue certificate. The subject or a SAN is a reserved name "
                            "(an administrator of Step CA or TinyPKI's own identity).")
 
-    if not cn and not sans_vals:
-        raise RuntimeError("Refusing to issue a certificate without a Common Name and without any SAN.")
+    if not sans_vals:
+        # Step CA would make one of the Common Name
+        raise RuntimeError("Refusing to issue a certificate without any SAN.")
 
     return await sign_csr(
         provisioner=provisioner,

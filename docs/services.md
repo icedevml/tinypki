@@ -133,7 +133,7 @@ has conditions, which **all** have to be met; one of the values is enough for a 
 | Condition | Meets it |
 |---|---|
 | Blueprint | a certificate that TinyPKI issued with this blueprint |
-| Name or e-mail | the common name, or a DNS name or e-mail address in the certificate; `*@example.com` for a whole domain |
+| E-mail or DNS name | an e-mail address or a DNS name among the certificate's alternative names, never its common name; `*@example.com` for a whole domain |
 | Identity provider | a certificate whose owner signed in with it, on their own or with an invitation |
 | Organization (O), organizational unit (OU) | the certificate's subject |
 | Provisioner | a certificate issued through it |
@@ -164,8 +164,8 @@ others don't need to know.
 
 | Header | |
 |---|---|
-| `Remote-User` | the common name, or else the first DNS name or e-mail address, in lower case |
-| `Remote-Name` | the common name as it is in the certificate |
+| `Remote-User` | the first e-mail address among the certificate's alternative names, or else the first DNS name, in lower case |
+| `Remote-Name` | the common name as it is in the certificate, only for showing: it can be anything, also somebody else's name |
 | `Remote-Email` | the first e-mail address in the certificate, in lower case |
 | `Remote-Groups` | this service's access groups that the person belongs to, separated by commas |
 
@@ -191,8 +191,8 @@ GF_AUTH_DISABLE_LOGIN_FORM=true
 If a service signs users in with these headers:
 
 * Use exactly these names. A header that isn't in the table comes from the client, if at all, who can put anybody's name in it.
-* **The name is the account.** Whoever has a certificate for `admin` is `admin` there. Don't let collaborators choose their names
-  themselves: in blueprints for self-service, `{email}` is better than `{name}` or `{username}`.
+* **`Remote-User` is the account.** Never use `Remote-Name` for that. Don't let collaborators choose the alternative names
+  themselves: in blueprints for self-service, `email:{email}` is the best one.
 * Somebody who is named directly, and isn't in any of the service's groups, has no `Remote-Groups`. If the service decides
   about permissions by group, give access to groups only: some take a missing header for "everything is allowed".
 

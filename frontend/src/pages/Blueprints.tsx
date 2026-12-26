@@ -7,7 +7,7 @@ import {useState} from "react";
 import {Link} from "react-router";
 
 import {
-    useBlueprints, useDeleteBlueprint, useIdentityProviders, useKeyAlgorithms, useProvisioners, useSaveBlueprint,
+    useBlueprints, useDeleteBlueprint, useIdentityProviders, useKeyAlgorithms, useMe, useProvisioners, useSaveBlueprint,
 } from "../api/queries";
 import type {Blueprint, PanelRole, SubjectMode} from "../api/types";
 import {ConfirmModal} from "../components/ConfirmModal";
@@ -17,7 +17,7 @@ import {ROLES, RoleTag} from "../components/Tags";
 import {TurnedOffAlerts, useCodeRequired, useTurnedOff} from "../components/TurnedOff";
 import {formatDuration} from "../lib/duration";
 import {
-    conditionAttributes, EMAIL_DOMAIN, fromSelfServiceForm, NEW_SELF_SERVICE, type SelfServiceForm, toSelfServiceForm,
+    conditionAttributes, EMAIL_DOMAIN, fromSelfServiceForm, NEW_SELF_SERVICE, type SelfServiceForm, toSelfServiceForm, usernameSan,
 } from "../lib/identityProviders";
 
 const SUBJECT_MODES: Record<SubjectMode, { label: string; description: string }> = {
@@ -49,6 +49,7 @@ type FormValues = Omit<Blueprint, "grants_role" | "self_service"> & {
 /** Certificates without an invitation. */
 function SelfServiceFields() {
     const {data} = useIdentityProviders();
+    const {data: me} = useMe();
     const form = Form.useFormInstance<FormValues>();
     const settings = Form.useWatch("self_service", form);
     const provider = data?.providers.find(({name}) => name === settings?.provider);
@@ -109,20 +110,13 @@ function SelfServiceFields() {
                 </Form.List>
             </Form.Item>
             <Form.Item name={["self_service", "common_name"]} label="Common name (CN)"
-                       dependencies={[["self_service", "subject_alt_names"]]}
-                       extra="From the account: {username}, {email}, {name} or {id}. A name that somebody else's valid certificate has is refused."
-                       rules={[({getFieldValue}) => ({
-                           validator: async (_, value?: string) => {
-                               if (!value?.trim() && !getFieldValue(["self_service", "subject_alt_names"])?.length) {
-                                   throw new Error("Enter a common name or an alternative name");
-                               }
-                           },
-                       })]}>
+                       extra="From the account: {username}, {email}, {name} or {id}. Only shown to people and programs, and gives access to nothing. A name that somebody else's valid certificate has is refused.">
                 <Input placeholder="{username}" autoComplete="off"/>
             </Form.Item>
             <Form.Item name={["self_service", "subject_alt_names"]} label="Alternative names"
-                       extra="An e-mail address that the provider doesn't vouch for is confirmed with a code.">
-                <Select mode="tags" options={["email:{email}", "dns:{username}.example.com"].map((value) => ({value}))}/>
+                       rules={[{required: true, message: "Enter an alternative name"}]}
+                       extra="Services and access groups recognize people by them. An e-mail address that the provider doesn't vouch for is confirmed with a code. Put usernames in a domain of yours that isn't used for servers.">
+                <Select mode="tags" options={["email:{email}", usernameSan(me?.portal_url)].map((value) => ({value}))}/>
             </Form.Item>
             <Form.Item name={["self_service", "max_certificates"]} label="Valid certificates per account"
                        rules={[{required: true}]} style={{margin: 0}}>
@@ -181,7 +175,7 @@ function BlueprintForm({blueprint, onSaved}: { blueprint: Blueprint | null; onSa
                 <Select options={provisioners.map(({name}) => ({value: name, label: name}))}/>
             </Form.Item>
             <Form.Item name="grants_role" label="Access to this panel" dependencies={["provisioner_name"]}
-                       extra="Whoever is invited with this blueprint becomes a panel user: the common name, or else the first DNS or e-mail name, is their identity. Applies to new invitations."
+                       extra="Whoever is invited with this blueprint becomes a panel user: the first DNS name or e-mail address among the alternative names is their identity. Applies to new invitations."
                        rules={[({getFieldValue}) => ({
                            validator: async (_, role: string) => {
                                const provisioner = provisioners.find((o) => o.name === getFieldValue("provisioner_name"));

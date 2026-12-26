@@ -56,7 +56,7 @@ class BlueprintUpdateRequest(BaseModel):
     subject_mode: SubjectMode = Field(default=SubjectMode.SIMPLE_EMAIL)
     grants_role: Optional[AdminRole] = Field(
         default=None, description="Whoever is invited with this blueprint becomes a user of the panel with this role: the "
-                                  "invitation's identity (its CN, or else the first DNS/e-mail SAN) can sign in. Needs a "
+                                  "invitation's identity (its first DNS or e-mail SAN) can sign in. Needs a "
                                   "provisioner whose certificates are allowed to sign in. null: no access to the panel")
     available_to_operators: bool = Field(
         default=False, description="Operators can create invitations with it. Not with grants_role")
@@ -73,6 +73,14 @@ class BlueprintUpdateRequest(BaseModel):
             raise ValueError("unsupported key algorithm")
 
         return value
+
+    @model_validator(mode="after")
+    def check_alt_names(self):
+        # not in SelfService itself: settings stored before version 4.1 may have only a CN, and have to stay readable
+        if self.self_service and not self.self_service.subject_alt_names:
+            raise ValueError("self_service needs at least one of subject_alt_names")
+
+        return self
 
     @model_validator(mode="after")
     def check_panel_access(self):

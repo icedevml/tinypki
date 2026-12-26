@@ -180,7 +180,7 @@ class ServiceSettings(BaseModel):
         default=False, description="Accept requests that another website makes in somebody's browser and that could change "
                                    "something: other methods than GET, HEAD and OPTIONS, and WebSocket. Otherwise they get 403")
     collaborators: list[Collaborator] = Field(
-        default=[], examples=[["janusz"]], description="Who can use it: CN, DNS SAN or e-mail SAN of their certificates")
+        default=[], examples=[["janusz@example.com"]], description="Who can use it: an e-mail SAN or a DNS SAN of their certificates, never the CN")
     groups: list[NonEmptyStr] = Field(default=[], examples=[["staff"]], description="Access groups that can use it")
     provisioners: Optional[list[NonEmptyStr]] = Field(
         default=None, examples=[None], min_length=1,
@@ -211,7 +211,7 @@ class ServiceOut(BaseModel):
     enabled: bool = Field(examples=[True])
     send_identity: bool = Field(examples=[True])
     foreign_requests: bool = Field(examples=[False])
-    collaborators: list[str] = Field(examples=[["janusz"]])
+    collaborators: list[str] = Field(examples=[["janusz@example.com"]])
     groups: list[str] = Field(examples=[["staff"]])
     provisioners: Optional[list[str]] = Field(examples=[None])
     problem: Optional[str] = Field(examples=[None], description="Why it isn't published, although it's enabled")
@@ -223,7 +223,7 @@ class ListServicesResponse(BaseModel):
 
 _SERVICE_EXAMPLES = {
     "http": ("For one group and one person", {
-        "hostname": "grafana.example.com", "upstream": "http://10.0.0.5:3000", "groups": ["staff"], "collaborators": ["janusz"],
+        "hostname": "grafana.example.com", "upstream": "http://10.0.0.5:3000", "groups": ["staff"], "collaborators": ["janusz@example.com"],
         "send_identity": True}),
     "https": ("Its own certificate is from a private CA", {
         "hostname": "wiki.example.com", "upstream": "https://wiki.lan", "upstream_host": "wiki.lan", "upstream_ca": ROOT_PEM,

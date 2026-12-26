@@ -303,7 +303,10 @@ Redeeming invitations (`/public/api/redeem/*`) is limited to 30 requests per min
 with `TINYPKI_REDEEM_RATE_LIMIT` in the environment of `webapp`, in a `compose.override.yml` (`0` turns it off). For what the page only reads to show
 the progress (`/session` and `/providers`) it's four times as many.
 
-Independently of that, at most 10 of these requests are handled at the same time, whoever sends them. The others get the
+Whoever sends more than six times as many altogether, including requests for the services that a certificate gives access to
+(`/api/me` in the portal), is refused before anything else is done, so a flood from one address doesn't keep others from the portal.
+
+Independently of that, at most 10 of these requests are handled at the same time, and at most 5 from one address. The others get the
 status 503 at once, and can be repeated after a few seconds. The portal also has its own connections to the database. That way
 a flood of requests to it can slow down the panel and the services behind the gateway, but not stop them.
 
@@ -414,7 +417,7 @@ Panel users are managed on the "Panel users" page (and `/api/admins`). There are
 The API enforces this; the panel only hides what an operator can't use. A role can be changed on the same page and applies at
 once, also to certificates issued before. A client certificate signs in to the panel and the API when:
 
-* its Common Name, a DNS SAN or an e-mail SAN equals a panel user's identity,
+* a DNS SAN or an e-mail SAN of it equals a panel user's identity (its Common Name doesn't count),
 * it was issued through a provisioner that is allowed for signing in, by default only `tinypki` (the same name from
   any other provisioner of the CA isn't enough, also if it's registered in TinyPKI),
 * it is in TinyPKI's index of Step CA's database, not expired and not revoked.
@@ -428,7 +431,7 @@ wasn't redeemed also removes its identity, unless a valid certificate or another
 
 Who becomes a panel user depends on the blueprint's setting "Access to this panel" (`grants_role` in the API: `ADMIN`,
 `OPERATOR` or `null`). Everyone invited with a blueprint that has a role there, such as `admin`, which bootstrap creates, gets
-it: the invitation's identity (the Common Name, or else the first DNS or e-mail SAN) can sign in. Everyone invited with any
+it: the invitation's identity (its first DNS or e-mail SAN) can sign in. Everyone invited with any
 other blueprint is a regular user, so create at least one more blueprint for them, and one with the role "Operator" if you
 need it. Changing this setting of a blueprint applies to new invitations only. Somebody who already has the other role can't
 be invited; change their role instead. Regular invitations can't use a panel user's identity. A name that isn't
@@ -480,7 +483,7 @@ certificates are like. The one called `admin` is only for administrators, so cre
 |---|---|
 | Access to this panel | "None" for everybody who isn't a [panel user](#panel-users) |
 | Operators can invite collaborators with it, Available without an invitation | who else can give out certificates: [operators](#panel-users), or collaborators [on their own](#certificates-without-an-invitation) |
-| Subject | whether you enter an e-mail address, a DNS name, or the common name and any alternative names |
+| Subject | whether you enter an e-mail address, a DNS name, or a common name and any alternative names. Access depends on the alternative names, at least one of which is required; the common name is only shown |
 | Key algorithm | ECDSA P-384 by default. RSA is for programs that don't know it |
 | Private key | generated in the browser, so that nobody else ever has it, or on the server, for browsers and devices that can't do that |
 | Invitation validity | how long the code can be used |
@@ -595,8 +598,15 @@ A blueprint that is "Available without an invitation" gives certificates to coll
   > [!CAUTION]
   > Without conditions, *everybody* with an account at the provider gets a certificate. That's fine for your own Keycloak;
   > for GitHub or Google it's the whole world.
-* **Names** in the certificate come from the account: `{username}`, `{email}`, `{name}` or `{id}`, also inside a longer name such
-  as `dns:{username}.example.com`. E-mail addresses are confirmed with a code unless the provider vouches for them.
+* **Names** in the certificate come from the account: `{username}`, `{email}`, `{name}` or `{id}`, also inside a longer name.
+  E-mail addresses are confirmed with a code unless the provider vouches for them.
+  * The **alternative names** say who somebody is to TinyPKI and to [services](services.md). At least one is required, and
+    `email:{email}` is the best one.
+  * For usernames, use a domain below TinyPKI's own, in which there are no servers: `dns:{username}.users.tinypki.localhost`, with
+    your `TINYPKI_HOSTNAME` instead of `tinypki.localhost`. The panel suggests it. Without such a domain, usernames with a dot
+    are refused, because they could be the name of any host. Usernames that can't be a part of a DNS name, such as ones with `_`,
+    `@` or spaces, get no certificate.
+  * The **common name** is only shown, and gives access to nothing of TinyPKI's. Other programs may look at it.
 * A name can't be used if it's reserved, a panel user's, or in a valid certificate or a pending invitation of somebody else.
 * An account can have 3 valid certificates of the blueprint by default.
 
@@ -732,8 +742,24 @@ With the database of such a version, `webapp` doesn't start, and says `Can't loc
 In the [attach mode](attach.md) it's the same with `compose.attach.yml`, and with [its own backup](attach.md#backups).
 
 The project is still young. Within version 4, these are meant to keep working: the settings in `.env`, the data, the backups, the
-addresses in certificates and the headers that [services](services.md) get. The panel's API and the inside of `compose.yml`, such as
+addresses in certificates and the headers that [services](services.md) get (with one exception, [below](#from-40-to-41)). The panel's API and the inside of `compose.yml`, such as
 the names of services and networks, may change with every version.
+
+### From 4.0 to 4.1
+
+Since version 4.1, only the alternative names of a certificate say whose it is. The common name used to count too, so a username or a
+full name could pass for somebody's e-mail address. If you don't use common names, nothing changes. Otherwise:
+
+* Panel users, collaborators of services and conditions of access groups that are given by the common name don't match any more. Name the
+  e-mail address or the DNS name in the certificate instead. **Do so before the update for your own certificate**: an administrator whose
+  identity is only their common name can't sign in afterwards. If nobody can, make a new invitation with
+  `docker compose exec webapp python -m app.cli admin-link <name>`.
+* `Remote-User` is the first e-mail address, or else the first DNS name. Services that sign users in with it may take somebody with
+  another common name for a new user: rename the accounts there first.
+* Blueprints for self-service that have only a common name give no certificates until you add an alternative name, and invitations with
+  only a common name can't be redeemed.
+
+`doctor` lists the names, blueprints and invitations that this concerns.
 
 ## Backup and restore
 

@@ -97,7 +97,7 @@ async def check_client_cert(request: Request, call_next):
         return await authenticate(request, call_next)
 
     try:
-        with admission.place():
+        with admission.place(client_address(request)):
             return await authenticate(request, call_next)
     except TinyPKIError as e:
         app_logger.warning("Request refused", reason=e.reason.name, path=request.scope["path"], client=client_address(request))

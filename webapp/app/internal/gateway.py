@@ -17,7 +17,7 @@ from cryptography.x509.oid import NameOID
 from pydantic import AfterValidator, BaseModel, Field, model_validator
 from sqlmodel import Session, select
 
-from .admins import cert_identities, normalize_identity, sign_in_provisioners
+from .admins import cert_identities, normalize_identity, primary_name, sign_in_provisioners
 from .client_auth import valid_certificate, with_current_index
 from .exc import TinyPKIError, TinyPKIErrorReason
 from .features import DISABLED, Feature
@@ -52,7 +52,7 @@ class Rule(BaseModel):
     """Everything that is given has to match; one of the values is enough for each."""
     identities: list[IdentityPattern] = Field(
         default=[], examples=[["*@example.com"]],
-        description="The certificate's CN, a DNS SAN or an e-mail SAN; *@example.com for all addresses of a domain")
+        description="A DNS SAN or an e-mail SAN of the certificate, never its CN; *@example.com for all addresses of a domain")
     blueprints: list[NonEmptyStr] = Field(
         default=[], examples=[["employees"]], description="Blueprint with which TinyPKI issued the certificate")
     identity_providers: list[NonEmptyStr] = Field(
@@ -76,7 +76,7 @@ class Facts:
     """What rules can ask about a certificate."""
     serial_no: str
     common_name: Optional[str]
-    # normalized; the CN comes first
+    # normalized SANs. The CN isn't one of them: it's only for showing
     identities: tuple[str, ...]
     email: Optional[str]
     organizations: tuple[str, ...]
@@ -87,20 +87,11 @@ class Facts:
 
     @property
     def name(self) -> str:
-        return next(iter(self.identities), self.serial_no)
+        return primary_name(self.identities, self.serial_no)
 
 
 def _subject_values(cert: x509.Certificate, oid: x509.ObjectIdentifier) -> tuple[str, ...]:
     return tuple(a.value for a in cert.subject.get_attributes_for_oid(oid) if isinstance(a.value, str))
-
-
-def _emails(cert: x509.Certificate) -> list[str]:
-    try:
-        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-    except x509.ExtensionNotFound:
-        return []
-
-    return san.get_values_for_type(x509.RFC822Name)
 
 
 def certificate_facts(session: Session, indexed: Certificate) -> Facts:
@@ -108,12 +99,13 @@ def certificate_facts(session: Session, indexed: Certificate) -> Facts:
     invitation = session.exec(select(TinyInvitation).where(TinyInvitation.serial_no == indexed.serial_no)).first()
     account = session.get(Account, invitation.account_id) if invitation and invitation.account_id else None
     provider = session.get(IdentityProvider, account.provider_name) if account else None
+    identities = tuple(cert_identities(cert))
 
     return Facts(
         serial_no=indexed.serial_no,
         common_name=next(iter(_subject_values(cert, NameOID.COMMON_NAME)), None),
-        identities=tuple(cert_identities(cert)),
-        email=next((normalize_identity(e) for e in _emails(cert)), None),
+        identities=identities,
+        email=next((i for i in identities if "@" in i), None),
         organizations=_subject_values(cert, NameOID.ORGANIZATION_NAME),
         organizational_units=_subject_values(cert, NameOID.ORGANIZATIONAL_UNIT_NAME),
         provisioner=indexed.provisioner_name,
@@ -123,7 +115,7 @@ def certificate_facts(session: Session, indexed: Certificate) -> Facts:
     )
 
 
-def _matches_identity(pattern: str, identities: Iterable[str]) -> bool:
+def matches_identity(pattern: str, identities: Iterable[str]) -> bool:
     if pattern.startswith("*@"):
         return any(i.count("@") == 1 and i.endswith(pattern[1:]) and len(i) > len(pattern) - 1 for i in identities)
 
@@ -134,7 +126,7 @@ def meets(rule: Rule, facts: Facts) -> bool:
     def one_of(allowed: list[str], *values: Optional[str]) -> bool:
         return not allowed or any(v in allowed for v in values if v is not None)
 
-    return ((not rule.identities or any(_matches_identity(p, facts.identities) for p in rule.identities))
+    return ((not rule.identities or any(matches_identity(p, facts.identities) for p in rule.identities))
             and one_of(rule.blueprints, facts.blueprint)
             and one_of(rule.identity_providers, facts.identity_provider)
             and one_of(rule.provisioners, facts.provisioner)

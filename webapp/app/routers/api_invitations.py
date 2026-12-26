@@ -28,9 +28,9 @@ class ReqSimpleEmail(BaseModel):
 
 
 class ReqDefault(BaseModel):
-    subject_common_name: str = Field(examples=["server.example.com"], description="May be empty if there is a SAN")
+    subject_common_name: str = Field(examples=["server.example.com"], description="May be empty. Only for showing: it gives access to nothing")
     subject_alt_names: list[SubjectAltName] = Field(
-        examples=[["dns:server.example.com", "ip:10.0.0.15"]])
+        examples=[["dns:server.example.com", "ip:10.0.0.15"]], description="At least one")
 
 
 class RequiredSignIn(BaseModel):
@@ -211,8 +211,8 @@ async def api_create_invitation(
     session: Session = Depends(get_session),
 ) -> InvitationCreateResponse:
     """
-    The blueprint decides whether the invitation gives access to the panel. If it does, the invitation's identity (its CN,
-    or else the first DNS/e-mail SAN) becomes a user of the panel, and the certificate can sign in to it.
+    The blueprint decides whether the invitation gives access to the panel. If it does, the invitation's identity (its
+    first DNS or e-mail SAN) becomes a user of the panel, and the certificate can sign in to it.
     The code is returned only once.
     """
     try:
@@ -259,8 +259,8 @@ async def api_create_invitation(
             cn = body.req_default.subject_common_name.strip() or None
             sans = body.req_default.subject_alt_names
 
-            if not cn and not sans:
-                raise HTTPException(422, "A Common Name or at least one subject alternative name is required")
+            if not sans:
+                raise HTTPException(422, TinyPKIErrorReason.ALT_NAME_REQUIRED.value)
 
         case _:
             raise HTTPException(500, "Unsupported subject_mode")

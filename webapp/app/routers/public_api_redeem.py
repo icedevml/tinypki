@@ -15,8 +15,8 @@ from ..internal.api_examples import (CERT_PEM, CSR_PEM, INTERMEDIATE_PEM, PKCS12
 from ..internal.duration import to_go_duration
 from ..internal.enrollment import (TEST_STATE, Step, begin_sign_in, check_verification_code, complete_invitation, complete_self_service,
                                    end_enrollment, enrollment_invitation, enrollment_profile, find_enrollment, finish_sign_in,
-                                   get_enrollment, invitation_steps, is_code_confirmed, needs_enrollment, self_service_blueprints,
-                                   self_service_offers, send_verification_code, start_enrollment)
+                                   get_enrollment, invitation_steps, is_code_confirmed, is_test_under_way, needs_enrollment,
+                                   self_service_blueprints, self_service_offers, send_verification_code, start_enrollment)
 from ..internal.exc import RedeemRequestError, TinyPKIError, TinyPKIErrorReason
 from ..internal.features import (DISABLED, SIGN_IN, Feature, check_any_enabled, check_enrollment_enabled, check_invitation_enabled,
                                  check_provider_enabled, enabled_providers, needs_any)
@@ -352,7 +352,10 @@ async def route_public_api_callback(
 ):
     """The redirect URI to register at identity providers."""
     if (state or "").startswith(TEST_STATE):
-        # an administrator's test, whose cookie belongs to the panel
+        # an administrator's test, whose cookie belongs to the panel. Nobody else is told where the panel is
+        if not is_test_under_way(session, state):
+            return Response(status_code=303, headers={"Location": "/access?sign-in=expired"})
+
         return Response(status_code=303, headers={
             "Location": f"{TINYPKI_ADMIN_URL or ''}/api/identity-provider-test/callback?{request.scope['query_string'].decode('latin-1')}"})
 

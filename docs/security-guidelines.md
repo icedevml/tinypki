@@ -29,7 +29,7 @@
    token opens only what the extranet offers. The panel's token opens everything, so never give it to a reverse proxy that
    faces the Internet.
 6. Removing a TinyPKI administrator revokes their certificates, and an administrator invitation is refused while
-   valid certificates with the same name exist: administrators are recognized by the name in their certificate.
+   valid certificates with the same name exist: administrators are recognized by the alternative names in their certificate.
    Only certificates of provisioners allowed for signing in count, by default those of `tinypki`, whose key only TinyPKI
    has. Allow another one only if everybody who knows its password may be an administrator of TinyPKI.
 7. Operators can't change the configuration, but they can invite anybody with the blueprints available to them and revoke
@@ -42,6 +42,9 @@
    * On many services, users choose and change their username and full name themselves. TinyPKI doesn't give a name to a
      second account while the first one has a valid certificate with it, but after that the name is free. Where it matters
      who somebody is, use `{email}` or `{id}`, which TinyPKI or the provider has verified.
+   * TinyPKI recognizes people only by alternative names (SANs), which say whether they are an e-mail address or a DNS name.
+     The common name can look like either without being verified. Don't let other programs that accept these certificates
+     decide by it.
    * Deleting an account at the provider doesn't revoke its certificates; block it in TinyPKI.
 
    Revoke certificates when collaborators leave, and review regularly who has access:

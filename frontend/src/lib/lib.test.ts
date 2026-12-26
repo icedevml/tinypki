@@ -4,7 +4,7 @@ import {parseError} from "../api/client";
 import type {Certificate, Invitation} from "../api/types";
 import {certificateStatus, certificateTitle, fileName, flatten, invitationStatus, pemToDer} from "./certificates";
 import {formatDuration, parseDuration, splitDuration} from "./duration";
-import {EMAIL_DOMAIN, fromSelfServiceForm, PRESETS, toSelfServiceForm} from "./identityProviders";
+import {EMAIL_DOMAIN, fromSelfServiceForm, PRESETS, toSelfServiceForm, usernameSan} from "./identityProviders";
 import {describeRule, fromRuleForm, toRuleForm, toServiceSettings} from "./gateway";
 import {generatePKCS12Password, normalizeRedeemCode, parseKeyAlgorithm} from "./redeem";
 import {sanProblem} from "./san";
@@ -226,6 +226,15 @@ describe("identity providers", () => {
 
         expect(form.conditions[0].attribute).toBe(EMAIL_DOMAIN);
         expect(fromSelfServiceForm(form as Parameters<typeof fromSelfServiceForm>[0])).toEqual(settings);
+    });
+
+    it("suggests a DNS name for usernames below the portal's hostname", () => {
+        expect(usernameSan("https://pki.example.com:8443")).toBe("dns:{username}.users.pki.example.com");
+        expect(usernameSan("https://tinypki.localhost:8443")).toBe("dns:{username}.users.tinypki.localhost");
+
+        for (const other of [null, undefined, "https://10.0.0.1:8443", "https://[::1]:8443", "https://[fe80::a]"]) {
+            expect(usernameSan(other)).toBe("dns:{username}.users.tinypki.localhost");
+        }
     });
 
     it("has presets that the API accepts", () => {

@@ -7,8 +7,8 @@ from sqlalchemy.exc import IntegrityError, NoResultFound
 from sqlmodel import Session, and_, or_, select
 
 from ..dbmodels.tinypki import AdminRole, TinyInvitation, TinyBlueprint, InvitationStatus
-from ..internal.admins import admin_certificates, invitation_identities, find_admin, add_admin, forget_unused_admin, \
-    list_serials, sign_in_provisioners
+from ..internal.admins import admin_certificates, invitation_identities, invitation_names, find_admin, add_admin, \
+    forget_unused_admin, list_serials, sign_in_provisioners
 from ..internal.reserved_names import is_reserved
 from ..internal.duration import parse_duration
 from ..internal.exc import TinyPKIError, TinyPKIErrorReason
@@ -29,16 +29,21 @@ async def check_invitation_names(session: Session, cn: Optional[str], sans: list
     """
     Refuse reserved names, names of panel users in invitations that aren't to the panel, and invitations to the panel
     without a usable identity. Returns the invitation's identities.
+
+    Refuses a CN without a SAN too: Step CA would make a SAN of it, and guess whether it's a host or an e-mail address.
     """
+    if not sans:
+        raise TinyPKIError(400, TinyPKIErrorReason.ALT_NAME_REQUIRED)
+
     if await is_reserved(cn, *[v.partition(":")[2] for v in sans]):
         raise TinyPKIError(400, TinyPKIErrorReason.NAME_RESERVED)
 
-    identities = invitation_identities(cn, sans)
+    identities = invitation_identities(sans)
 
     if grants_role:
         if not identities:
             raise TinyPKIError(400, TinyPKIErrorReason.ADMIN_INVITATION_WITHOUT_IDENTITY)
-    elif find_admin(session, identities):
+    elif find_admin(session, invitation_names(cn, sans)):
         raise TinyPKIError(400, TinyPKIErrorReason.NAME_IS_ADMIN)
 
     return identities
@@ -59,7 +64,7 @@ async def create_invitation(
 ) -> tuple[TinyInvitation, str]:
     """
     Returns (invitation_obj, plaintext_redeem_code). If the blueprint grants access to the panel, the invitation's
-    identity (its CN, or else the first DNS/e-mail SAN) is registered as a panel user.
+    identity (its first DNS or e-mail SAN) is registered as a panel user.
     The blueprint's invitation validity is used unless invitation_validity is given. `details` are other fields of
     TinyInvitation. before_adding() can refuse the invitation; it's called in the transaction that adds it, so what it locks
     stays locked until then.
@@ -69,11 +74,6 @@ async def create_invitation(
     if cn and len(cn.encode()) > MAX_COMMON_NAME:
         raise TinyPKIError(400, TinyPKIErrorReason.INVALID_REQUEST,
                            f"The Common Name can't be longer than {MAX_COMMON_NAME} characters. Letters outside of ASCII count as 2 or more.")
-
-    if cn and not sans and not cn.isascii():
-        # Step CA then makes a DNS name of the Common Name, which can't contain them, and issues nothing
-        raise TinyPKIError(400, TinyPKIErrorReason.INVALID_REQUEST,
-                           "A Common Name with letters outside of ASCII needs a Subject Alternative Name next to it.")
 
     # a CSR with the same name twice is refused
     sans = list(dict.fromkeys(canonical_san(san) for san in sans))
@@ -161,7 +161,7 @@ def cancel_admin_invitations(session: Session, identity: str, now: datetime.date
         TinyInvitation.grants_role.is_not(None),
         TinyInvitation.status.in_([InvitationStatus.CREATED, InvitationStatus.OPENED]),
     )).all()
-    names = {i.id: invitation_identities(i.subject_common_name, i.subject_alt_names) for i in pending}
+    names = {i.id: invitation_identities(i.subject_alt_names) for i in pending}
     matching = [id_ for id_, identities in names.items() if identity in identities]
 
     if not matching:
@@ -228,7 +228,7 @@ async def delete_invitation(
 
     if invitation.grants_role:
         # the name was registered as a panel user when the invitation was created
-        identities = invitation_identities(invitation.subject_common_name, invitation.subject_alt_names)
+        identities = invitation_identities(invitation.subject_alt_names)
         now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
         if identities:

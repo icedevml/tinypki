@@ -18,7 +18,7 @@ from fastapi import Request, Response
 from sqlalchemy import delete, func, update
 from sqlmodel import Session, select
 
-from .admins import forget_unused_admin, invitation_identities
+from .admins import forget_unused_admin, invitation_identities, invitation_names
 from .exc import TinyPKIError, TinyPKIErrorReason
 from .features import check_enrollment_enabled, check_kind_enabled
 from .identity import IdentityError, Profile, authorization_request, fetch_user_data, map_profile
@@ -283,6 +283,13 @@ def _check_invited_account(invitation: TinyInvitation, profile: Profile) -> None
         raise TinyPKIError(403, TinyPKIErrorReason.ACCOUNT_REFUSED, f"{TinyPKIErrorReason.ACCOUNT_REFUSED.value}: {account}.")
 
 
+def is_test_under_way(session: Session, state: str) -> bool:
+    """Whether an administrator's test is waiting for this answer. Anybody can make up one that only looks like it."""
+    waiting = session.exec(select(Enrollment.sign_in_state).where(
+        Enrollment.kind == EnrollmentKind.TEST, Enrollment.expires_at > utc_now(), Enrollment.sign_in_state.is_not(None))).all()
+    return any([hmac.compare_digest(s["state"].encode("utf-8"), state.encode("utf-8")) for s in waiting])
+
+
 async def finish_sign_in(session: Session, enrollment: Enrollment, *, state: Optional[str], code: Optional[str],
                          error: Optional[str], issuer: Optional[str]) -> None:
     """Handles the browser's return from the identity provider. What went wrong is left in enrollment.error."""
@@ -407,7 +414,7 @@ def _burn_invitation(session: Session, invitation: TinyInvitation, now: datetime
 
     if invitation.grants_role:
         # as when an invitation to the panel is deleted: the name doesn't stay registered without anybody to use it
-        identities = invitation_identities(invitation.subject_common_name, invitation.subject_alt_names)
+        identities = invitation_identities(invitation.subject_alt_names)
 
         if identities:
             forget_unused_admin(session, identities[0], now)
@@ -533,5 +540,5 @@ async def complete_self_service(session: Session, enrollment: Enrollment, bluepr
         session, blueprint, blueprint.not_after, cn, sans, invitation_validity=SELF_SERVICE_VALIDITY,
         before_adding=before_adding, status=InvitationStatus.OPENED, account_id=account_id, self_service=True)
     logger.info("Certificate requested without an invitation", blueprint=blueprint_name, account_id=account_id,
-                names=invitation_identities(cn, sans))
+                names=invitation_names(cn, sans))
     return invitation

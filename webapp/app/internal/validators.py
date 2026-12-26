@@ -10,6 +10,7 @@ from .duration import parse_duration
 from .san_utils import map_san
 
 _DNS_LABEL = r'[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?'
+MAX_DNS_NAME = 253
 _DNS_RE = re.compile(rf'(\*\.)?{_DNS_LABEL}(\.{_DNS_LABEL})*')
 # Stricter than the standard: only addresses that mean the same to every program. In others, an e-mail program can find another
 # recipient, e.g. in a quoted name, a group ("a:b@example.com") or an encoded word ("=?utf-8?q?...?=", see is_email).
@@ -33,6 +34,8 @@ def validate_subject_alt_name(san: str) -> str:
     if prefix == "dns":
         if not _DNS_RE.fullmatch(value):
             raise ValueError(f"invalid DNS name '{value}'")
+        if len(value) > MAX_DNS_NAME:
+            raise ValueError(f"the DNS name is longer than {MAX_DNS_NAME} characters")
     elif prefix == "ip":
         try:
             # the form certificates and CSRs are compared in

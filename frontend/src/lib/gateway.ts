@@ -4,7 +4,7 @@ export type RuleField = keyof AccessRule;
 
 export const RULE_FIELDS: Record<RuleField, { label: string; short: string; placeholder: string }> = {
     blueprints: {label: "Blueprint", short: "blueprint", placeholder: "Issued with…"},
-    identities: {label: "Name or e-mail", short: "name", placeholder: "janusz, *@example.com"},
+    identities: {label: "E-mail or DNS name", short: "name", placeholder: "janusz@example.com, *@example.com"},
     identity_providers: {label: "Identity provider", short: "signed in with", placeholder: "Signed in with…"},
     organizational_units: {label: "Organizational unit (OU)", short: "OU", placeholder: "IT"},
     organizations: {label: "Organization (O)", short: "O", placeholder: "Example Ltd"},

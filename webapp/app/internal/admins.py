@@ -16,24 +16,53 @@ def normalize_identity(identity: str) -> str:
     return identity.strip().lower()
 
 
-def cert_identities(cert: x509.Certificate) -> list[str]:
-    """Names a certificate can act as: its CN, DNS SANs and e-mail SANs (like Step CA does for its admins)."""
-    names = [a.value for a in cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)]
-
-    try:
-        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-        names += san.get_values_for_type(x509.DNSName) + san.get_values_for_type(x509.RFC822Name)
-    except x509.ExtensionNotFound:
-        pass
-
+def _normalized(names: Iterable) -> list[str]:
     return [normalize_identity(n) for n in names if isinstance(n, str) and n.strip()]
 
 
-def invitation_identities(cn: Optional[str], sans: list[str]) -> list[str]:
-    """Same as cert_identities(), for an invitation (SANs in TinyPKI's type:value notation)."""
-    names = [cn] if cn else []
-    names += [v.partition(":")[2] for v in sans if v.partition(":")[0] in ("dns", "email")]
-    return [normalize_identity(n) for n in names if n and n.strip()]
+def _alt_names(cert: x509.Certificate) -> tuple[list[str], list[str]]:
+    """DNS names and e-mail addresses."""
+    try:
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    except x509.ExtensionNotFound:
+        return [], []
+
+    return san.get_values_for_type(x509.DNSName), san.get_values_for_type(x509.RFC822Name)
+
+
+def cert_identities(cert: x509.Certificate) -> list[str]:
+    """
+    Names a certificate can act as: its DNS SANs and e-mail SANs. Never the CN, which is only for showing: it has no type, so
+    a username or a full name there could pass for somebody's e-mail address or for a host. For the same reason, a SAN that
+    looks like the other type doesn't count. TinyPKI doesn't issue any, but another provisioner's template could.
+    """
+    dns, emails = _alt_names(cert)
+    return _normalized([n for n in dns if "@" not in n] + [n for n in emails if "@" in n])
+
+
+def cert_names(cert: x509.Certificate) -> list[str]:
+    """
+    The CN and all DNS and e-mail SANs, for refusing names: Step CA recognizes its administrators by the CN too, and nobody
+    should be shown under somebody else's name.
+    """
+    dns, emails = _alt_names(cert)
+    return _normalized([a.value for a in cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)] + dns + emails)
+
+
+def invitation_identities(sans: list[str]) -> list[str]:
+    """Same as cert_identities(), for an invitation (SANs in TinyPKI's type:value notation, in the order they were given)."""
+    return _normalized(v.partition(":")[2] for v in sans if v.partition(":")[0] in ("dns", "email"))
+
+
+def invitation_names(cn: Optional[str], sans: list[str]) -> list[str]:
+    """Same as cert_names(), for an invitation."""
+    return _normalized([cn]) + invitation_identities(sans)
+
+
+def primary_name(identities: Iterable[str], serial_no: str) -> str:
+    """Who a certificate's owner is, in one name: the first e-mail address, or else the first DNS name."""
+    identities = list(identities)
+    return next((i for i in identities if "@" in i), None) or next(iter(identities), serial_no)
 
 
 def find_admin(session: Session, identities: Iterable[str]) -> Optional[TinyAdmin]:
@@ -136,7 +165,7 @@ def forget_unused_admin(session: Session, identity: str, now: datetime) -> bool:
         TinyInvitation.expires_at > now,
     )).all()
 
-    if any(invitation_identities(i.subject_common_name, i.subject_alt_names)[:1] == [identity] for i in pending):
+    if any(invitation_identities(i.subject_alt_names)[:1] == [identity] for i in pending):
         return False
 
     session.delete(admin)
@@ -157,16 +186,18 @@ def sign_in_provisioners(session: Session) -> list[str]:
 
 def certificates_by_identity(session: Session, identities: Iterable[str], now: datetime, *,
                              provisioners: Optional[Iterable[str]] = None, any_provisioner: bool = False,
-                             include_revoked: bool = False) -> dict[str, list[Certificate]]:
+                             include_revoked: bool = False,
+                             include_common_names: bool = False) -> dict[str, list[Certificate]]:
     """
-    For each identity, the unexpired, unrevoked certificates that client_auth would accept for it: the ones whose CN,
-    a DNS SAN or an e-mail SAN equals it, from the given provisioners (default: the ones allowed for signing in).
-    Newest first.
+    For each identity, the unexpired, unrevoked certificates that client_auth would accept for it: the ones with a DNS SAN or
+    an e-mail SAN that equals it, from the given provisioners (default: the ones allowed for signing in). Newest first.
+    With include_common_names, also the ones whose CN equals it, which doesn't give them access to anything of TinyPKI's.
 
     Names are compared here and not by the database, whose lower() depends on its locale (with "C", it leaves
     letters other than A-Z as they are).
     """
     found = {normalize_identity(i): [] for i in identities}
+    names_of = cert_names if include_common_names else cert_identities
     searched = [_searchable(i) for i in found]
     provisioners = sign_in_provisioners(session) if provisioners is None else list(provisioners)
 
@@ -191,7 +222,7 @@ def certificates_by_identity(session: Session, identities: Iterable[str], now: d
 
     for cert in session.exec(select(Certificate).where(Certificate.serial_no.in_(candidates))
                              .order_by(Certificate.time_not_before.desc())).all():
-        for name in set(cert_identities(x509.load_pem_x509_certificate(cert.cert_pem.encode("ascii")))):
+        for name in set(names_of(x509.load_pem_x509_certificate(cert.cert_pem.encode("ascii")))):
             if name in found:
                 found[name].append(cert)
 
@@ -251,7 +282,7 @@ def check_step_admin_name(session: Session, subject: str, provisioner: str, now:
     It doesn't check whether the certificate is revoked, so revoked ones count too.
     """
     existing = [c for c in certificates_by_identity(session, [subject], now, provisioners=[provisioner],
-                                                    include_revoked=True)[normalize_identity(subject)]
+                                                    include_revoked=True, include_common_names=True)[normalize_identity(subject)]
                 if allows_client_auth(x509.load_pem_x509_certificate(c.cert_pem.encode("ascii")))]
 
     if existing:

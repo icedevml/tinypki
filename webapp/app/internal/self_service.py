@@ -15,7 +15,7 @@ from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlmodel import Session, func, or_, select
 
-from .admins import certificates_by_identity, invitation_identities
+from .admins import certificates_by_identity, invitation_names
 from .exc import TinyPKIError, TinyPKIErrorReason
 from .identity import Profile
 from .validators import NonEmptyStr, validate_subject_alt_name
@@ -25,6 +25,8 @@ from ..indexer import indexer
 
 TEMPLATE_ATTRIBUTES = ("id", "username", "name", "email")
 _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
+# what follows the last placeholder in dns:{username}.users.example.com: at least two whole labels
+_FIXED_DOMAIN = re.compile(r"\}(\.[^.{}]+){2,}$")
 # how long availability() remembers its answers, unless the index changes before
 AVAILABILITY_SECONDS = 5
 AVAILABILITY_SIZE = 1000
@@ -84,9 +86,12 @@ class SelfService(BaseModel):
         default=[], description="All of them have to be met. Empty: everybody who can sign in with the provider gets "
                                 "a certificate, which is the whole world for public ones such as GitHub")
     common_name: Optional[NonEmptyStr] = Field(
-        default=None, examples=["{username}"], description="With {id}, {username}, {name} or {email} of the account")
+        default=None, examples=["{username}"], description="With {id}, {username}, {name} or {email} of the account. Only for "
+                                                           "showing: it gives access to nothing")
     subject_alt_names: list[NonEmptyStr] = Field(
-        default=[], examples=[["email:{email}"]], description="The same, starting with dns: or email:")
+        default=[], examples=[["email:{email}"]],
+        description="At least one, with the same data and starting with dns: or email:. A value with a dot can only be used in a "
+                    "DNS name that ends in a domain of yours, e.g. dns:{username}.users.tinypki.localhost")
     max_certificates: int = Field(default=3, ge=1, le=100, examples=[3],
                                   description="How many valid certificates one account can have")
 
@@ -111,13 +116,6 @@ class SelfService(BaseModel):
 
         return values
 
-    @model_validator(mode="after")
-    def check_names(self):
-        if not self.common_name and not self.subject_alt_names:
-            raise ValueError("a common name or an alternative name is required")
-
-        return self
-
     def uses_email(self) -> bool:
         templates = [self.common_name or "", *self.subject_alt_names]
         return any("{email}" in t for t in templates) or any(c.attribute == "email" for c in self.conditions)
@@ -127,6 +125,11 @@ class SelfService(BaseModel):
 
     def names(self, profile: Profile) -> tuple[Optional[str], list[str]]:
         """CN and SANs for an account; an error if its data can't be used for them."""
+        if not self.subject_alt_names:
+            # settings from before version 4.1, when the CN was enough
+            raise TinyPKIError(400, TinyPKIErrorReason.NOT_ELIGIBLE,
+                               "This certificate can't be issued until an administrator adds an alternative name to its blueprint.")
+
         def render(template: str) -> str:
             def value(match: re.Match) -> str:
                 found = getattr(profile, match[1])
@@ -140,6 +143,14 @@ class SelfService(BaseModel):
 
         cn = render(self.common_name) if self.common_name else None
         sans = [render(t) for t in self.subject_alt_names]
+
+        for template in self.subject_alt_names:
+            # people often choose these data themselves, and could choose the name of any host
+            if template.startswith("dns:") and "." in render(template[:template.rindex("}") + 1]) \
+                    and not _FIXED_DOMAIN.search(template):
+                raise TinyPKIError(400, TinyPKIErrorReason.NOT_ELIGIBLE,
+                                   "Your account's data can't be used in a certificate: a DNS name with a dot from an account "
+                                   "has to end in a fixed domain.")
 
         try:
             sans = [validate_subject_alt_name(s) for s in sans]
@@ -247,8 +258,9 @@ def check_available(session: Session, account: Optional[Account], blueprint_name
 
     # Services recognize collaborators by the names in their certificates, so one name can't belong to two collaborators. It doesn't
     # matter which provisioner the other certificate is from.
-    names = invitation_identities(cn, sans)
-    certificates = {c.serial_no for certs in certificates_by_identity(session, names, now, any_provisioner=True).values()
+    names = invitation_names(cn, sans)
+    certificates = {c.serial_no for certs in certificates_by_identity(session, names, now, any_provisioner=True,
+                                                                              include_common_names=True).values()
                     for c in certs}
     own = set(session.exec(select(TinyInvitation.serial_no).where(
         TinyInvitation.serial_no.in_(certificates), TinyInvitation.account_id == account_id)).all()) if account else set()
@@ -266,7 +278,7 @@ def check_available(session: Session, account: Optional[Account], blueprint_name
     for invitation in pending:
         if account and invitation.account_id == account_id:
             continue
-        if set(names) & set(invitation_identities(invitation.subject_common_name, invitation.subject_alt_names)):
+        if set(names) & set(invitation_names(invitation.subject_common_name, invitation.subject_alt_names)):
             raise TinyPKIError(409, TinyPKIErrorReason.NAME_TAKEN)
 
 

@@ -129,6 +129,15 @@ export const NEW_SELF_SERVICE = {
     provider: undefined, conditions: [], common_name: "{username}", subject_alt_names: ["email:{email}"], max_certificates: 3,
 };
 
+/** A DNS name for usernames, below the portal's hostname, where they can't be mistaken for a server. */
+export function usernameSan(portalUrl?: string | null): string {
+    const hostname = portalUrl ? new URL(portalUrl).hostname : "";
+    // an IP address has no names below it
+    const domain = /[a-z][a-z0-9-]*$/i.test(hostname) ? hostname : "tinypki.localhost";
+
+    return `dns:{username}.users.${domain}`;
+}
+
 export const toSelfServiceForm = ({conditions, ...rest}: SelfService | typeof NEW_SELF_SERVICE) => ({
     ...rest,
     conditions: (conditions as Condition[]).map(({attribute, operator, values}) => (

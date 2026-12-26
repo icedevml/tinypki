@@ -67,8 +67,8 @@ class TinySetting(SQLModel, table=True):
 
 class TinyAdmin(SQLModel, table=True):
     """
-    Identity allowed to use the TinyPKI panel and API. A client certificate matches when its CN, a DNS SAN or
-    an e-mail SAN equals the identity (and the certificate passes the checks in app/internal/client_auth.py).
+    Identity allowed to use the TinyPKI panel and API. A client certificate matches when a DNS SAN or an
+    e-mail SAN of it equals the identity (and the certificate passes the checks in app/internal/client_auth.py).
     """
     __tablename__ = "admin"
 
@@ -130,7 +130,7 @@ class TinyInvitation(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     expires_at: datetime = Field()
 
-    # the invitation's identity (CN, or else the first SAN) became a panel user with this role; what the blueprint said
+    # the invitation's identity (its first DNS or e-mail SAN) became a panel user with this role; what the blueprint said
     # when the invitation was created. The user's current role is in TinyAdmin
     grants_role: Optional[AdminRole] = Field(default=None, sa_column=_role_column(nullable=True))
     created_by: Optional[str] = Field(default=None, nullable=True)

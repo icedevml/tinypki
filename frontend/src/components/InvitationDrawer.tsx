@@ -82,6 +82,7 @@ function SubjectFields({blueprint}: { blueprint: Blueprint }) {
     return (
         <>
             <Form.Item name="common_name" label="Common name (CN)"
+                       extra="Only shown to people and programs. Access depends on the alternative names."
                        rules={[{required: true, whitespace: true}, {max: 64}]}>
                 <Input placeholder="example.com" autoComplete="off"/>
             </Form.Item>
@@ -231,7 +232,7 @@ function InvitationForm({blueprints, onCreated}: {
             {blueprint.grants_role && (
                 <Alert type="warning" showIcon style={{marginBottom: 24}}
                        title={`This invitation is for an ${ROLES[blueprint.grants_role].label.toLowerCase()} of this panel`}
-                       description="Its identity is the common name, or else the first DNS or e-mail name. The issued certificate can sign in to this panel."/>
+                       description="Its identity is the first DNS name or e-mail address among the alternative names. The issued certificate can sign in to this panel."/>
             )}
             <SubjectFields blueprint={blueprint}/>
             <VerificationFields/>

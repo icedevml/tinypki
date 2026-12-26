@@ -71,8 +71,8 @@ function ServiceForm({service, onSaved}: { service: Service | null; onSaved: () 
                        extra={groups?.length === 0 && <>Create one on the page <Link to="/access-groups">Access groups</Link>.</>}>
                 <Select mode="multiple" options={groups?.map(({name}) => ({value: name, label: name}))}/>
             </Form.Item>
-            <Form.Item name="collaborators" label="Collaborators" extra="Common names, or DNS names or e-mail addresses in their certificates. Enter adds one.">
-                <Select mode="tags" open={false} suffixIcon={null} tokenSeparators={[","]} placeholder="janusz"/>
+            <Form.Item name="collaborators" label="Collaborators" extra="E-mail addresses or DNS names among the alternative names of their certificates. Enter adds one.">
+                <Select mode="tags" open={false} suffixIcon={null} tokenSeparators={[","]} placeholder="janusz@example.com"/>
             </Form.Item>
             {!collaborators?.length && !chosen?.length && (
                 <Alert type="info" showIcon style={{marginBottom: 24}} title="Nobody can use the service until you choose somebody"/>

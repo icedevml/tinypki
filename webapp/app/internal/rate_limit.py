@@ -12,7 +12,7 @@ from .proxy import client_address
 MAX_TRACKED = 20000
 
 
-def _bucket(address: str) -> str:
+def client_bucket(address: str) -> str:
     """One client: an IPv4 address, or an IPv6 /64 (which a single host usually has to itself)."""
     try:
         ip = ipaddress.ip_address(address)
@@ -50,7 +50,7 @@ class RateLimit:
             return True
 
         now = time.monotonic() if now is None else now
-        bucket = _bucket(address)
+        bucket = client_bucket(address)
 
         with self._lock:
             if len(self._hits) > MAX_TRACKED:
@@ -67,6 +67,9 @@ class RateLimit:
             hits.append(now)
             return True
 
-    def __call__(self, request: Request) -> None:
-        if not self.allow(client_address(request)):
+    def check(self, address: str) -> None:
+        if not self.allow(address):
             raise TinyPKIError(429, TinyPKIErrorReason.RATE_LIMITED, headers={"Retry-After": str(int(self.window))})
+
+    def __call__(self, request: Request) -> None:
+        self.check(client_address(request))

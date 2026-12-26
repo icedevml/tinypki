@@ -85,7 +85,7 @@ export default function Admins() {
     return (
         <Page
             title="Panel users"
-            description="They sign in to this panel and the API with a client certificate issued through TinyPKI. Its common name, DNS name or e-mail address must equal the identity. New ones are invited with a blueprint that gives access to the panel."
+            description="They sign in to this panel and the API with a client certificate issued through TinyPKI. A DNS name or an e-mail address among its alternative names must equal the identity. New ones are invited with a blueprint that gives access to the panel."
             actions={
                 <Tooltip title={blueprints && !canInvite && !turnedOff && "Create a blueprint that gives access to the panel first"}>
                     <Button type="primary" icon={<PlusOutlined/>} disabled={!canInvite} onClick={() => setInviting(true)}>

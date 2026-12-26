@@ -7,7 +7,7 @@ The reverse proxy terminates TLS and verifies the certificate chain. TinyPKI the
   - it was issued by a provisioner that is allowed for signing in, by default only TinyPKI's own (a certificate with
     the same name from any other provisioner of the same CA isn't enough, also if it's registered in TinyPKI),
   - it allows client authentication,
-  - its CN, a DNS SAN or an e-mail SAN is a registered panel user (an administrator or an operator).
+  - a DNS SAN or an e-mail SAN of it is a registered panel user (an administrator or an operator). The CN doesn't count.
 
 The last condition and the one about provisioners only decide about the access to the panel. A certificate that fails just
 these is still valid, for other services, and its owner is told so instead of getting an error (GET /api/me).
@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.x509.oid import NameOID
 from sqlmodel import Session
 
-from .admins import allows_client_auth, cert_identities, find_admin, sign_in_provisioners
+from .admins import allows_client_auth, cert_identities, find_admin, primary_name, sign_in_provisioners
 from .exc import TinyPKIError, TinyPKIErrorReason
 from ..dbmodels.index import Certificate, Revocation
 from ..dbmodels.tinypki import AdminRole
@@ -74,18 +74,18 @@ def _check(cert: x509.Certificate) -> ClientIdentity:
         indexed = valid_certificate(session, cert)
         serial = indexed.serial_no
         cn = next((a.value for a in cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)), None)
+        identities = cert_identities(cert)
         admin = refusal = None
 
         if indexed.provisioner_name not in sign_in_provisioners(session):
             refusal = TinyPKIError(401, TinyPKIErrorReason.CLIENT_CERT_FOREIGN_PROVISIONER)
-        elif not (admin := find_admin(session, cert_identities(cert))):
+        elif not (admin := find_admin(session, identities)):
             refusal = TinyPKIError(403, TinyPKIErrorReason.AUTH_NOT_ADMIN)
 
         if admin:
             return ClientIdentity(identity=admin.identity, common_name=cn, serial_no=serial, role=admin.role)
 
-        name = cn or next((san.partition(":")[2] for san in indexed.subject_alt_names or []), None) or serial
-        return ClientIdentity(identity=name, common_name=cn, serial_no=serial, refusal=refusal)
+        return ClientIdentity(identity=primary_name(identities, serial), common_name=cn, serial_no=serial, refusal=refusal)
 
 
 async def with_current_index[T](cert_der: bytes, check: Callable[[x509.Certificate], T]) -> T:

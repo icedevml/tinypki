@@ -697,18 +697,18 @@ def test_bundle(args, workdir: str) -> None:
             bundle = https.json("POST", "/public/api/redeem/server-side", body={"token": init["token"]})
             check(bool(bundle["pkcs12B64"]), "server-side PKCS#12")
             https.json("DELETE", path, cert=adm, expect=400)  # used by an invitation
-            # a Common Name alone, for which the CSR that the server makes has no alternative names, and the longest one
+            # never a Common Name alone, of which Step CA would make an alternative name; and the longest one
             https.json("POST", "/api/blueprints", cert=adm, expect=201, body={"name": "names", **settings, "subject_mode": "DEFAULT"})
-            https.json("POST", "/api/invitations/names", cert=adm, expect=400, body={
-                "subject_mode": "DEFAULT", "req_default": {"subject_common_name": "żółw", "subject_alt_names": []}})
-            for cn, sans in (("only a name", []), ("ż" * 32, ["dns:long.lan"])):
+            for cn in ("żółw", "only a name", "ceo@example.com"):
+                https.json("POST", "/api/invitations/names", cert=adm, expect=422, body={
+                    "subject_mode": "DEFAULT", "req_default": {"subject_common_name": cn, "subject_alt_names": []}})
+            for cn, sans in (("a name", ["dns:" + ".".join(["a" * 63] * 3 + ["b" * 61])]), ("ż" * 32, ["dns:long.lan"])):
                 inv = https.json("POST", "/api/invitations/names", cert=adm, body={
                     "subject_mode": "DEFAULT", "req_default": {"subject_common_name": cn, "subject_alt_names": sans}})
                 init = https.json("POST", "/public/api/redeem/init", body={"redeem_code": inv["redeem_code"]})
                 check(bool(https.json("POST", "/public/api/redeem/server-side", body={"token": init["token"]})["pkcs12B64"]), cn)
                 found = https.json("GET", f"/api/x509/certs?{urllib.parse.urlencode({'search': cn})}", cert=adm)["result"]["data"]
-                # without alternative names, Step CA makes one of the Common Name
-                check([c["subject_name"] for c in found] == [f"CN={cn}"], f"{cn}: {found}")
+                check([(c["subject_name"], c["subject_alt_names"]) for c in found] == [(f"CN={cn}", sans)], f"{cn}: {found}")
             # hours, and what the provisioner or the API don't accept: too short, administrators by invitation
             two_hours = {"subject_mode": "DEFAULT", "not_after": "2h",
                          "req_default": {"subject_common_name": "hours", "subject_alt_names": ["dns:hours.lan"]}}
@@ -731,7 +731,7 @@ def test_bundle(args, workdir: str) -> None:
             for wrong in ("not a name", "user@example.com", "10.0.0.1/8 "):
                 https.json("POST", "/api/invitations/web%20%2F%20test", cert=adm, expect=422, body={
                     "subject_mode": "SIMPLE_DNS", "req_simple_dns": {"name": wrong}})
-            for cn, sans, expect in (("x", ["email:zażółć@example.com"], 422), ("x" * 65, ["dns:x.lan"], 400), ("ż" * 33, ["dns:x.lan"], 400)):
+            for cn, sans, expect in (("x", ["email:zażółć@example.com"], 422), ("x", ["dns:" + ".".join(["a" * 63] * 4)], 422), ("x" * 65, ["dns:x.lan"], 400), ("ż" * 33, ["dns:x.lan"], 400)):
                 https.json("POST", "/api/invitations/users", cert=adm, expect=expect, body={
                     "subject_mode": "DEFAULT", "req_default": {"subject_common_name": cn, "subject_alt_names": sans}})
             # the same name twice counts once; an administrator's identity may be longer than a Common Name
@@ -921,7 +921,7 @@ def test_bundle(args, workdir: str) -> None:
             ca("POST", "/admins", 403, **new, login={**login, "password": "wrong"})
             ca("POST", "/admins", 201, **new, login=login)
             status, content, _ = https.request("POST", "/api/invitations/users", cert=adm, body={
-                "subject_mode": "DEFAULT", "req_default": {"subject_common_name": "carol", "subject_alt_names": []}})
+                "subject_mode": "DEFAULT", "req_default": {"subject_common_name": "carol", "subject_alt_names": ["dns:other.lan"]}})
             check(status == 400, f"a new Step CA administrator's name must be reserved: {status} {content[:200]!r}")
             for type_ in ("SUPER_ADMIN", "ADMIN"):
                 ca("POST", f"/admins/{step_admins()['carol']['id']}/type", 204, type=type_, login=login)
@@ -1109,10 +1109,12 @@ print(json.dumps([token(age) for age in (0, 14 * 60, 17 * 60, -300)]))
 
         with step("bundle: reserved and administrator names are refused"):
             for name in ("step", "tinypki-admin", "tinyadmin"):
-                status, content, _ = https.request("POST", "/api/invitations/users", cert=adm, body={
-                    "subject_mode": "DEFAULT",
-                    "req_default": {"subject_common_name": name, "subject_alt_names": [f"dns:{name}"]}})
-                check(status == 400, f"invitation for {name}: expected 400, got {status} {content[:200]!r}")
+                # in the Common Name too, although it gives access to nothing of TinyPKI's
+                for cn, san in ((name, name), ("", name), (name, "other.lan")):
+                    status, content, _ = https.request("POST", "/api/invitations/users", cert=adm, body={
+                        "subject_mode": "DEFAULT",
+                        "req_default": {"subject_common_name": cn, "subject_alt_names": [f"dns:{san}"]}})
+                    check(status == 400, f"invitation for {cn}, {san}: expected 400, got {status} {content[:200]!r}")
 
         with step("bundle: revoking an administrator certificate takes effect immediately"):
             inv = https.json("POST", "/api/invitations/admin", cert=adm, body={
@@ -1159,8 +1161,15 @@ print(json.dumps([token(age) for age in (0, 14 * 60, 17 * 60, -300)]))
             # alice has a certificate already, which must not become an administrator's
             status, content, _ = https.request("POST", "/api/invitations/admin", cert=adm, body={
                 "subject_mode": "DEFAULT",
-                "req_default": {"subject_common_name": "alice", "subject_alt_names": []}})
+                "req_default": {"subject_common_name": "", "subject_alt_names": ["email:alice@example.com"]}})
             check(status == 409 and b"Revoke them first" in content, f"alice as admin: {status} {content[:300]!r}")
+            # the Common Name of her certificate isn't an identity
+            inv = https.json("POST", "/api/invitations/admin", cert=adm, body={
+                "subject_mode": "DEFAULT", "req_default": {"subject_common_name": "", "subject_alt_names": ["dns:alice"]}})
+            check(https.request("GET", "/api/admins", cert=alice)[0] == 403, "alice's Common Name must not make her an administrator")
+            out = dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", check_rc=False).stdout
+            check("Name 'alice'" in out, out)
+            https.json("DELETE", f"/api/invitations/{inv['id']}", cert=adm, expect=204)
             bob_invitation = {"subject_mode": "DEFAULT",
                               "req_default": {"subject_common_name": "bob", "subject_alt_names": ["dns:bob"]}}
             inv = https.json("POST", "/api/invitations/admin", cert=adm, body=bob_invitation)
@@ -1345,6 +1354,17 @@ print(json.dumps([token(age) for age in (0, 14 * 60, 17 * 60, -300)]))
             invitations = https.json("GET", "/api/invitations", cert=adm)["invitations"]
             check(any(i["subject_common_name"] == "alice" for i in invitations), "invitations after restore")
 
+        with step("bundle: a flood from one address leaves the portal to others"):
+            with ThreadPoolExecutor(1) as pool:
+                flood = pool.submit(dc, "exec", "-T", "-w", "/webapp", "webapp", "python3", "-c", FLOOD, "5", "10.1.2.3", timeout=120)
+                statuses = []
+                while not flood.done() and len(statuses) < 60:
+                    statuses.append(https.request("GET", "/public/api/redeem/providers")[0])
+                    time.sleep(0.1)
+                answers = json.loads(flood.result().stdout)
+            check(len(statuses) > 10 and set(statuses) == {200}, f"another address during the flood: {statuses}")
+            check(answers["429"] > 500, f"answers to the flood: {answers}")
+
         with step("bundle: redeeming is rate limited"):
             statuses = [https.request("POST", "/public/api/redeem/init", body={"redeem_code": "AAAA-AAAA-AAAA-AAAA-AAAA"})[0]
                         for _ in range(40)]
@@ -1475,10 +1495,11 @@ networks:
                           "req_default": {"subject_common_name": "Żaneta Łoś", "subject_alt_names": ["dns:zaneta.lan"]}}
             code = https.json("POST", "/api/invitations/admin", cert=adm, body=invitation)["redeem_code"]
             cert = redeem_client_side(https, workdir, code, "zaneta", "/CN=Żaneta Łoś", "DNS:zaneta.lan")
-            check(https.json("GET", "/api/me", cert=cert)["identity"] == "żaneta łoś", "sign-in")
+            me = https.json("GET", "/api/me", cert=cert)
+            check((me["identity"], me["common_name"]) == ("zaneta.lan", "Żaneta Łoś"), f"sign-in: {me}")
             admins = {a["identity"]: a["valid_certificates"] for a in https.json("GET", "/api/admins", cert=adm)["admins"]}
-            check(admins["żaneta łoś"] == [serial_of(cert[0])], f"administrators: {admins}")
-            https.json("DELETE", "/api/admins/" + urllib.parse.quote("Żaneta Łoś"), cert=adm, expect=204)
+            check(admins["zaneta.lan"] == [serial_of(cert[0])], f"administrators: {admins}")
+            https.json("DELETE", "/api/admins/zaneta.lan", cert=adm, expect=204)
             status, content, _ = https.request("GET", "/api/me", cert=cert)
             check(status == 401 and b"CLIENT_CERT_REVOKED" in content, f"removed: {status} {content[:200]!r}")
 
@@ -1608,7 +1629,7 @@ def at_once(*requests) -> list[int]:
         return list(pool.map(send, requests))
 
 
-# As many requests at once as the DMZ sends for the portal, from many addresses: 18 look for a session that doesn't exist, 4 try
+# As many requests at once as the DMZ sends for the portal, from many addresses or from the given one: 18 look for a session that doesn't exist, 4 try
 # codes, and 10 send tokens that aren't any. Runs in the webapp's container; prints how many got which status.
 FLOOD = """
 import collections, http.client, json, multiprocessing, random, sys, time
@@ -1620,7 +1641,7 @@ def flood(path, until, results):
     counts = collections.Counter()
     while time.time() < until:
         connection = http.client.HTTPConnection("127.0.0.1", 8080, timeout=40)
-        headers = {"X-TinyPKI-Proxy": DMZ_AUTH_TOKEN, "X-Forwarded-For": "10." + ".".join(str(random.randrange(256)) for _ in range(3)),
+        headers = {"X-TinyPKI-Proxy": DMZ_AUTH_TOKEN, "X-Forwarded-For": sys.argv[2] if len(sys.argv) > 2 else "10." + ".".join(str(random.randrange(256)) for _ in range(3)),
                    "Cookie": "__Host-tinypki-enrollment=" + "x" * 43, "Content-Type": "application/json"}
         try:
             if path in POSTS:
@@ -1795,11 +1816,17 @@ services:
 
             def test_provider(browser: Browser, user: dict, name: str = "Work / SSO") -> dict:
                 url = browser.json("POST", f"/api/identity-providers/{urllib.parse.quote(name, safe='')}/test", cert=adm)["url"]
-                status, _, headers = browser.request("GET", browser.to_provider(user, url))
+                callback = browser.to_provider(user, url)
+                status, _, headers = browser.request("GET", callback)
                 # the provider only knows the extranet's address, which sends the administrator back to the panel
                 check(status == 303 and headers["Location"].startswith(f"{https.panel.base}/api/"), f"callback: {status} {headers}")
                 status, _, headers = browser.request("GET", headers["Location"].removeprefix(https.panel.base), cert=adm)
                 check(headers["Location"] == "/identity-providers?tested", f"back from the test: {status} {headers}")
+                # nobody else learns the panel's address: neither with an answer that has been used, nor with one that is made up
+                for state in (urllib.parse.parse_qs(urllib.parse.urlsplit(callback).query)["state"][0], "test." + "a" * 43):
+                    check(state.startswith("test."), state)
+                    headers = https.request("GET", f"/public/api/redeem/callback?code=x&state={state}")[2]
+                    check(headers["Location"] == "/access?sign-in=expired", f"an answer to no test: {headers}")
                 return browser.json("GET", "/api/identity-provider-test", cert=adm)
 
             zoe = {"sub": "z-1", "claims": {"preferred_username": "zoe", "org": {"department": "IT"}},
@@ -1846,6 +1873,7 @@ services:
             for wrong, expect in (({"self_service": members, "grants_role": "OPERATOR"}, 422),
                                   ({"available_to_operators": True, "grants_role": "OPERATOR"}, 422),
                                   ({"self_service": {**members, "common_name": "everybody"}}, 422),
+                                  ({"self_service": {**members, "subject_alt_names": []}}, 422),
                                   ({"self_service": {**members, "subject_alt_names": ["email:{username}@x.test"]}}, 422),
                                   ({"self_service": {**members, "provider": "missing"}}, 400),
                                   ({"self_service": {**members, "conditions": [{"attribute": "team", "values": ["x"]}]}}, 400)):
@@ -1869,7 +1897,7 @@ services:
             cert = browser.collect(workdir, "ann1", "/CN=ann", "email:ann@e2e.test", blueprint="members")
             # the certificate is valid, but isn't for the panel
             me = https.json("GET", "/api/me", cert=cert)
-            check((me["identity"], me["role"], me["landing_url"]) == ("ann", None, "https://intranet.e2e.test"), f"{me}")
+            check((me["identity"], me["role"], me["landing_url"]) == ("ann@e2e.test", None, "https://intranet.e2e.test"), f"{me}")
             check(https.request("GET", "/api/x509/certs", cert=cert)[0] in (401, 403), "not for the panel")
 
             browser.collect(workdir, "ann2", "/CN=ann", "email:ann@e2e.test", blueprint="members")
@@ -1902,11 +1930,11 @@ services:
                 return lambda: b.request("POST", "/public/api/redeem/start", body={"blueprint": "members"})
 
             # different accounts that would get the same name
-            twins = [Browser(https) for _ in range(6)]
+            twins = [Browser(https) for _ in range(5)]  # as many as one address may have at the same time
             for number, twin in enumerate(twins):
                 check(not twin.sign_in(gh_user(20 + number, "twin", "staff"), "GitHub")["offers"][0]["problem"], "a free name")
             statuses = at_once(*map(start, twins))
-            check(sorted(statuses) == [200] + [409] * 5, f"one name for six accounts: {statuses}")
+            check(sorted(statuses) == [200] + [409] * 4, f"one name for five accounts: {statuses}")
 
             # one account, which could have two certificates: only the last request counts, so it can't collect more than it may
             winner = twins[statuses.index(200)]
@@ -2064,18 +2092,23 @@ asyncio.run(main())
                 return redeem_client_side(https, workdir, code, f"svc-{name}", f"/CN={cn}", f"email:{name}@staff.test")
 
             janusz, grazyna, partner = person("janusz"), person("grazyna", cn="Grażyna"), person("partner", "partners")
+            # a username that is somebody else's address
+            browser = Browser(https)
+            browser.sign_in({**gh_user(40, "mallory", "staff"), "user": {"id": 40, "login": "boss@staff.test"}}, "GitHub")
+            mallory = browser.collect(workdir, "mallory", "/CN=boss@staff.test", "email:mallory@e2e.test", blueprint="members")
             ann_cert, zoe_cert = ((os.path.join(workdir, f"{n}.pem"), os.path.join(workdir, f"{n}.key")) for n in ("ann1", "zoe"))
             run(["docker", "run", "-d", "--name", ECHO, "--network", f"{ACCESS_PROJECT}_default", "--network-alias", "echo_service",
                  "-v", f"{os.path.join(ROOT, 'tests', 'e2e', 'echo_service.py')}:/echo.py:ro", f"ghcr.io/tinypki/tinypki:{tag}",
                  "python3", "/echo.py"])
 
             admin("POST", "access-groups", 201, name="staff", rules=[{"blueprints": ["staff"], "identities": ["*@staff.test"]}])
+            admin("POST", "access-groups", 201, name="address", rules=[{"identities": ["*@staff.test"]}])
             admin("POST", "access-groups", 201, name="github", rules=[{"identity_providers": ["GitHub"]}])
             admin("POST", "access-groups", 201, name="sales", rules=[{"organizations": ["Partner"], "organizational_units": ["Sales"]}])
             admin("POST", "access-groups", 201, name="not-both", rules=[{"organizations": ["Partner"], "blueprints": ["staff"]}])
-            created = admin("POST", "services", 201, name="Grafana / main", **plain, collaborators=["Janusz", "janusz"])
+            created = admin("POST", "services", 201, name="Grafana / main", **plain, collaborators=["Janusz@staff.test", "janusz@staff.test"])
             check((created["url"], created["collaborators"], created["problem"], created["foreign_requests"]) ==
-                  (f"https://{SERVICE_HOST}:{ACCESS_SERVICES_PORT}", ["janusz"], None, False), f"{created}")
+                  (f"https://{SERVICE_HOST}:{ACCESS_SERVICES_PORT}", ["janusz@staff.test"], None, False), f"{created}")
             admin("POST", "services", 409, name="Other", **plain)
             admin("POST", "services", 409, name="Grafana / main", **{**plain, "hostname": "other.e2e.test"})
             service = Http(created["url"], https.cafile)
@@ -2115,12 +2148,27 @@ asyncio.run(main())
             status, content, _ = Http(https.base, https.cafile).request("GET", "/", cert=janusz, headers={"Host": SERVICE_HOST})
             check(status == 421, f"a service at the portal: {status} {content[:200]!r}")
             status, content, _ = service.request("GET", "/", cert=grazyna, headers=page)
-            check(status == 403 and "Hello <strong>grażyna</strong>".encode() in content and b"Grafana / main" in content, f"{content}")
+            check(status == 403 and b"Hello <strong>grazyna@staff.test</strong>" in content and b"Grafana / main" in content, f"{content}")
             check([status_of(c) for c in (janusz, adm, ann_cert, zoe_cert, partner)] == [200, 403, 403, 403, 403], "by name")
 
+            # a Common Name gives access to nothing, whatever it looks like: usernames and full names are often their owner's choice
+            check(admin("GET", f"x509/certs/{serial_of(mallory[0])}")["subject_name"] == "CN=boss@staff.test", "mallory's name")
+            allow(collaborators=["grażyna", "boss@staff.test"])
+            check([status_of(c) for c in (grazyna, mallory)] == [403, 403], "a collaborator's Common Name")
+            out = dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", check_rc=False).stdout
+            check("Name 'grażyna'" in out and "Name '*@staff.test'" in out, out)
+            allow(groups=["address"])
+            check([status_of(c) for c in (janusz, grazyna, mallory)] == [200, 200, 403], "a group's e-mail domain")
+            allow(groups=["github"])
+            got = service.json("GET", "/", cert=mallory)["headers"]
+            check((got["remote-user"], got["remote-email"], got["remote-name"])
+                  == ("mallory@e2e.test", "mallory@e2e.test", "boss@staff.test"), f"{got}")
+            admin("POST", "x509/revoke", serial_no=serial_of(mallory[0]), reason="superseded")
+
             allow(groups=["staff", "github"])
+            admin("DELETE", "access-groups/address", 204)
             check([status_of(c) for c in (janusz, grazyna, adm, ann_cert, zoe_cert, partner)] == [200, 200, 403, 200, 403, 403], "groups")
-            allow(groups=["sales", "not-both"], collaborators=["partner"])
+            allow(groups=["sales", "not-both"], collaborators=["partner@staff.test"])
             check([status_of(c) for c in (janusz, partner)] == [403, 403], "a provisioner that isn't trusted, whatever the name")
             allow(groups=["sales", "not-both"], provisioners=["partners"])
             check([status_of(c) for c in (janusz, partner)] == [403, 200], "O and OU, from a trusted provisioner")
@@ -2146,7 +2194,7 @@ asyncio.run(main())
             check(https.request("GET", "/public/api/redeem/providers")[0] == 200, "the portal afterwards")
 
         with step("access: services behind the reverse proxy: what the service gets"):
-            allow(groups=["staff"], collaborators=["janusz"])
+            allow(groups=["staff"], collaborators=["janusz@staff.test"])
             spoofed = {"Remote-User": "root", "Remote_User": "root", "Remote-Groups": "admins", "remote_groups": "admins",
                        "Remote-Email": "root@e2e.test", "Remote_Email": "root", "Remote_Name": "root", "X-TinyPKI-Proxy": "x",
                        "Remote.User": "root"}
@@ -2159,7 +2207,7 @@ asyncio.run(main())
             got = service.json("POST", "/api/x?a=%2F&b=1", cert=janusz, body={"a": 1}, headers=spoofed)
             check((got["method"], got["path"], got["body"]) == ("POST", "/api/x?a=%2F&b=1", '{"a": 1}'), f"{got}")
             seen = {k: v for k, v in got["headers"].items() if k.startswith("remote") or "tinypki" in k}
-            check(seen == {"remote-user": "janusz", "remote-name": "janusz", "remote-email": "janusz@staff.test",
+            check(seen == {"remote-user": "janusz@staff.test", "remote-name": "janusz", "remote-email": "janusz@staff.test",
                            "remote-groups": "staff"}, f"{seen}")
             check(got["headers"]["host"] == f"{SERVICE_HOST}:{ACCESS_SERVICES_PORT}", f"{got}")
             kept = {"X-Requested-With": "spoofed", "X-Auth-Token": "spoofed", "X-Client-Version": "spoofed", "Authorization": "spoofed"}
@@ -2191,7 +2239,7 @@ asyncio.run(main())
                 check({k: v for k, v in got.items() if k.startswith("remote")} == seen and got.get("x-forwarded-for"),
                       f"Connection: {value}: {got}")
             got = service.json("GET", "/", cert=grazyna)["headers"]
-            check((got["remote-user"], got["remote-name"]) == ("grażyna", "Grażyna"), f"{got}")
+            check((got["remote-user"], got["remote-name"]) == ("grazyna@staff.test", "Grażyna"), f"{got}")
             allow(groups=["staff"], send_identity=False, upstream_host="echo.lan")
             got = wait_until(lambda: (lambda h: h if h["host"] == "echo.lan" else None)(
                 service.json("GET", "/", cert=janusz, headers=spoofed)["headers"]), "the new Host header", timeout=60)
@@ -2319,7 +2367,7 @@ asyncio.run(main())
             for name in ("staff", "github", "sales", "not-both"):
                 admin("DELETE", f"access-groups/{name}", 204)
             # after starting without the services, they come back once they work
-            admin("POST", "services", 201, name="Again", **plain, collaborators=["grażyna"])
+            admin("POST", "services", 201, name="Again", **plain, collaborators=["grazyna@staff.test"])
             wait_until(lambda: status_of(grazyna) == 200, "a service after the failure", timeout=60)
             admin("DELETE", "services/Again", 204)
 
@@ -2656,6 +2704,17 @@ asyncio.run(main())
                 "provider": "SSO", "common_name": "{username}", "subject_alt_names": ["dns:{username}.e2e.test"], "conditions": []})
             offers = {o["blueprint"]: o for o in Browser(https).sign_in(employee(7), "SSO")["offers"]}
             check([s["type"] for s in offers["usernames"]["steps"]] == ["EMAIL"], f"{offers}")
+            check(offers["usernames"]["subject_alt_names"] == ["dns:sw7.e2e.test"], f"{offers}")
+            # a username with a dot could be the name of any host, unless a domain follows
+            dotted = {**employee(9), "claims": {"preferred_username": "intranet.corp"}}
+            for template, names in (("dns:{username}", []), ("dns:{username}.test", []), ("dns:{id}.{username}", []),
+                                    ("dns:{username}.users.e2e.test", ["dns:intranet.corp.users.e2e.test"])):
+                admin("PUT", "blueprints/usernames", **blueprint, self_service={
+                    "provider": "SSO", "common_name": "{username}", "subject_alt_names": [template], "conditions": []})
+                offer = next(o for o in Browser(https).sign_in(dotted, "SSO")["offers"] if o["blueprint"] == "usernames")
+                check((offer["subject_alt_names"], bool(offer["problem"])) == (names, not names), f"{template}: {offer}")
+            admin("PUT", "blueprints/usernames", **blueprint, self_service={
+                "provider": "SSO", "common_name": "{username}", "subject_alt_names": ["dns:{username}.e2e.test"], "conditions": []})
             browser = Browser(https)
             offers = browser.sign_in({"sub": "sw-8", "claims": {"preferred_username": "sw8"}, "userinfo": {}}, "SSO")["offers"]
             check([(o["blueprint"], bool(o["problem"]), o["steps"]) for o in offers] == [("usernames", True, [])], f"{offers}")

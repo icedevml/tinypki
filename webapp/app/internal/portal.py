@@ -5,11 +5,12 @@ Everything runs in one process, and the gateway asks it about every request to a
 services would stop with it. That's why the public endpoints
   - never wait for the database in the event loop, which every other request needs (off_the_loop),
   - have database connections of their own (dependencies.portal_engine),
-  - are only handled a few at a time (Admission); the others are refused at once instead of piling up.
+  - are only handled a few at a time (Admission), and fewer from one address; the others are refused at once instead of piling up.
 """
 import asyncio
 import functools
 import inspect
+from collections import Counter
 from contextlib import contextmanager
 from typing import Callable
 
@@ -19,6 +20,8 @@ from sqlmodel import Session
 from .access import ME_PATH
 from .exc import TinyPKIError, TinyPKIErrorReason
 from .proxy import Proxy, sending_proxy
+from .rate_limit import RateLimit, client_bucket
+from ..config import TINYPKI_REDEEM_RATE_LIMIT
 from ..dependencies import PORTAL_CONNECTIONS, portal_engine
 
 
@@ -45,30 +48,45 @@ def off_the_loop(endpoint: Callable) -> Callable:
     return run
 
 
+# of the places below, how many one address can have at the same time, so that its slow requests leave some for others
+PLACES_PER_ADDRESS = PORTAL_CONNECTIONS // 2
+
+
 class Admission:
     """
-    How many requests are handled at the same time. Only used in the event loop, so it needs no lock. The DMZ passes a request
-    on when it has all of it, so nobody can hold a place by sending one slowly.
+    How many requests are handled at the same time, altogether and from one address. Only used in the event loop, so it needs no
+    lock. The DMZ passes a request on when it has all of it, so nobody can hold a place by sending one slowly.
+
+    An address that sends too many is refused before it gets a place. The endpoints have lower limits of their own, but those
+    are checked by requests that already have one: a flood from a single address would take all places just to be refused.
     """
 
-    def __init__(self, limit: int):
-        self.limit, self.current = limit, 0
+    def __init__(self, limit: int, per_address: int, rate_limit: RateLimit):
+        self.limit, self.per_address, self.rate_limit = limit, per_address, rate_limit
+        self.current: Counter[str] = Counter()
 
     @contextmanager
-    def place(self):
-        if self.current >= self.limit:
+    def place(self, address: str):
+        self.rate_limit.check(address)
+        bucket = client_bucket(address)
+
+        if self.current.total() >= self.limit or self.current[bucket] >= self.per_address:
             raise TinyPKIError(503, TinyPKIErrorReason.PORTAL_BUSY, headers={"Retry-After": "2"})
 
-        self.current += 1
+        self.current[bucket] += 1
 
         try:
             yield
         finally:
-            self.current -= 1
+            self.current[bucket] -= 1
+
+            if not self.current[bucket]:
+                del self.current[bucket]
 
 
-# each request has one connection, so none of them waits for another one's
-admission = Admission(PORTAL_CONNECTIONS)
+# Each request has one connection, so none of them waits for another one's. The rate is what the endpoints' own limits allow
+# together (routers/public_api_redeem.py), and as many again as for redeeming for ME_PATH, which has none
+admission = Admission(PORTAL_CONNECTIONS, PLACES_PER_ADDRESS, RateLimit(TINYPKI_REDEEM_RATE_LIMIT * (1 + 4 + 1)))
 
 
 def needs_admission(request: Request) -> bool:

@@ -282,6 +282,56 @@ async def run_doctor(*, deep: bool = False) -> Report:
         r.add("Administrators", WARN, "none yet", "Redeem the first administrator invitation, or create one with "
                                                   "`python -m app.cli admin-link <name>`.")
 
+    # --- names: only alternative names count, which wasn't so before version 4.1 ---
+    async def names():
+        from cryptography import x509
+        from .dbmodels.tinypki import InvitationStatus, Service, TinyBlueprint, TinyInvitation
+        from .internal.admins import cert_identities, cert_names
+        from .internal.gateway import load_groups, matches_identity
+
+        by_common_name: dict[str, list[str]] = {}
+
+        with Session(engine) as session:
+            wanted = {a.identity for a in list_admins(session)}
+            wanted |= {c for s in session.exec(select(Service)).all() for c in s.collaborators}
+            wanted |= {i for rules in load_groups(session).values() for rule in rules for i in rule.identities}
+
+            for serial_no, pem in session.exec(
+                    select(Certificate.serial_no, Certificate.cert_pem)
+                    .outerjoin(Revocation, Revocation.serial_no == Certificate.serial_no)
+                    .where(Revocation.serial_no.is_(None), Certificate.time_not_after > utc_now())).all():
+                cert = x509.load_pem_x509_certificate(pem.encode("ascii"))
+                identities, every = cert_identities(cert), cert_names(cert)
+
+                for name in wanted:
+                    if matches_identity(name, every) and not matches_identity(name, identities):
+                        by_common_name.setdefault(name, []).append(serial_no)
+
+            blueprints = [b.name for b in session.exec(select(TinyBlueprint).order_by(TinyBlueprint.name)).all()
+                          if b.self_service and not b.self_service.get("subject_alt_names")]
+            invitations = [str(i.id) for i in session.exec(select(TinyInvitation).where(
+                TinyInvitation.status.in_([InvitationStatus.CREATED, InvitationStatus.OPENED]),
+                TinyInvitation.expires_at > utc_now()).order_by(TinyInvitation.id)).all() if not i.subject_alt_names]
+
+        for name, serials in sorted(by_common_name.items()):
+            r.add(f"Name '{name}'", WARN, f"only the common name of {len(serials)} valid certificate(s), which gives no access: "
+                                          f"{', '.join(serials[:5])}{', ...' if len(serials) > 5 else ''}",
+                  "If its owner should have access, name the e-mail address or DNS name in the certificate, or issue one that "
+                  "has this name as an alternative name.")
+
+        if blueprints:
+            r.add("Blueprints", WARN, f"self-service without an alternative name: {', '.join(blueprints)}",
+                  "Nobody gets a certificate with them. Add an alternative name, e.g. email:{email}.")
+
+        if invitations:
+            r.add("Invitations", WARN, f"can't be redeemed, because they have no alternative name: {', '.join(invitations)}",
+                  "Delete them and invite these people again.")
+
+        if not (by_common_name or blueprints or invitations):
+            r.add("Names", OK, "everybody is recognized by alternative names")
+
+    await _guard(r, "Names", names)
+
     # --- identity providers, messages ---
     for provider in providers:
         async def client_secret(provider=provider):
