@@ -336,17 +336,17 @@ The images are built by [the project's GitHub workflow](../.github/workflows/ci.
 of them comes from: the repository, the commit and the workflow. To check it with the [GitHub CLI](https://cli.github.com):
 
 ```
-gh attestation verify oci://ghcr.io/tinypki/tinypki:4.0.0 --repo tinypki/tinypki
+gh attestation verify oci://ghcr.io/tinypki/tinypki:4.1.0 --repo tinypki/tinypki
 ```
 
 The same goes for `tinypki-frontend`, `tinypki-dmz` and `tinypki-ca`. What an image consists of (SBOM), and how it was built, is stored with it:
 
 ```
-docker buildx imagetools inspect ghcr.io/tinypki/tinypki:4.0.0 --format '{{json .SBOM}}'
-docker buildx imagetools inspect ghcr.io/tinypki/tinypki:4.0.0 --format '{{json .Provenance}}'
+docker buildx imagetools inspect ghcr.io/tinypki/tinypki:4.1.0 --format '{{json .SBOM}}'
+docker buildx imagetools inspect ghcr.io/tinypki/tinypki:4.1.0 --format '{{json .Provenance}}'
 ```
 
-Without `TINYPKI_VERSION` in `.env`, the images are the newest ones of version 4 (`4`). Set it to a version (e.g. `4.0.0`), and
+Without `TINYPKI_VERSION` in `.env`, the images are the newest ones of version 4 (`4`). Set it to a version (e.g. `4.1.0`), and
 change it when you have checked the new one, see [Updating](#updating). The images of PostgreSQL, Caddy and lego are pinned by
 their digests in the compose file.
 

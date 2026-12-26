@@ -43,7 +43,7 @@ class MeResponse(BaseModel):
                                    "that would use them are refused with FEATURE_DISABLED")
     code_required: bool = Field(examples=[False], description="TINYPKI_REQUIRE_CODE: no certificate is issued without a "
                                                               "one-time code sent by e-mail or SMS")
-    version: Optional[str] = Field(examples=["4.0.0"], description="TinyPKI's version, only for those with access to the panel")
+    version: Optional[str] = Field(examples=["4.1.0"], description="TinyPKI's version, only for those with access to the panel")
     is_debug: bool = Field(examples=[False], description="Authentication is disabled (UNSAFE_OVERRIDE_CLIENT_CN); never in production")
 
 
