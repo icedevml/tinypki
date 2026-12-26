@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "dev:portal": "vite --mode portal",
-    "build": "tsc --noEmit && vite build && NODE_ENV=production vite build --mode portal",
+    "build": "tsc --noEmit && vite build && NODE_ENV=production vite build --mode portal && node compress.mjs dist/portal",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

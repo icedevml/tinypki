@@ -68,12 +68,26 @@ x-healthcheck: &healthcheck
   start_period: 60s
   start_interval: 1s
 
+# otherwise a log grows until the disk is full, and anybody who can connect can make it grow
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 20m
+    max-file: "5"
+
+# For what faces the Internet: a flood of requests may restart it, but not take the memory of everything else on this machine,
+# nor its processor time (a quarter of the usual share, when there isn't enough for all; no limit otherwise)
+x-internet-facing: &internet-facing
+  mem_limit: 512m
+  cpu_shares: 256
+
 # Every service runs without capabilities (cap_drop), apart from the ones it's shown to need, and can't gain any
 # (no-new-privileges). The file system is read-only too, except where Compose has to write one of the configs below into it.
 # Each service is only in the networks that it needs; the "default" one is the way out and to Step CA and its database.
 services:
   secrets:
     image: *tinypki-image
+    logging: *logging
     # as root: the secrets are given to the users the services run as
     user: "0"
     # nothing but what that takes; the root of the other containers has as little
@@ -94,6 +108,7 @@ services:
   # TINYPKI_BOOTSTRAP_PASSWORD_PATH (default ./stepca-admin-password), which you can delete afterwards
   bootstrap:
     image: *tinypki-image
+    logging: *logging
     profiles: ["bootstrap"]
     # as root, to read the password file from the host whatever its owner and mode are
     user: "0"
@@ -117,6 +132,8 @@ services:
 
   webapp:
     image: *tinypki-image
+    mem_limit: 1g
+    logging: *logging
     restart: unless-stopped
     networks: [default, panel, dmz]
     read_only: true
@@ -151,6 +168,7 @@ services:
   # static files of the panel, which talks to the webapp's API from the browser
   frontend:
     image: ghcr.io/icedevml/tinypki-frontend:${TINYPKI_VERSION:-latest}
+    logging: *logging
     restart: unless-stopped
     networks: [panel, intranet]
     read_only: true
@@ -167,6 +185,7 @@ services:
   # TINYPKI_ADMIN_BIND is set, e.g. to the machine's address in a VPN. Its configuration is all in this file
   caddy-admin:
     image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    logging: *logging
     restart: unless-stopped
     networks: [panel, intranet]
     entrypoint: ["sh", "/usr/local/bin/tinypki-caddy-start"]
@@ -201,7 +220,9 @@ services:
   # all that the Internet-facing reverse proxies can connect to: serves the portal, and passes on checked requests to the
   # few endpoints of the webapp that the extranet needs (dmz/). It has no connection to Step CA and the database
   dmz:
+    <<: *internet-facing
     image: ghcr.io/icedevml/tinypki-dmz:${TINYPKI_VERSION:-latest}
+    logging: *logging
     restart: unless-stopped
     networks: [dmz, extranet, dmz-port]
     read_only: true
@@ -209,6 +230,8 @@ services:
     security_opt: ["no-new-privileges:true"]
     environment:
       DMZ_WEBAPP_URL: http://webapp:8080
+      # its garbage collector doesn't know mem_limit by itself; Caddy's does
+      GOMEMLIMIT: 400MiB
       # where an administrator's test of an identity provider goes on to
       DMZ_ADMIN_URL: "https://${TINYPKI_ADMIN_HOSTNAME:-admin.tinypki.localhost}:${TINYPKI_ADMIN_PORT:-14443}"
       DMZ_WEBAPP_TOKEN_FILE: /run/secrets/dmz/webapp_token
@@ -234,7 +257,9 @@ services:
   # extranet, for the Internet: the portal, where people get certificates, and the CRL. It knows no other hostname, and has a
   # single backend, the dmz
   caddy-portal:
+    <<: *internet-facing
     image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    logging: *logging
     restart: unless-stopped
     entrypoint: ["sh", "/usr/local/bin/tinypki-portal-start"]
     # root without its usual powers, except for reading TinyPKI's files, which belong to another user
@@ -279,7 +304,9 @@ services:
   # extranet, for the Internet: the services published in the panel. Whatever hostname is asked for, the TLS handshake fails
   # without a certificate of the CA. Nothing that people need before they have one belongs here
   gateway:
+    <<: *internet-facing
     image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    logging: *logging
     restart: unless-stopped
     entrypoint: ["sh", "/usr/local/bin/tinypki-gateway-start"]
     # root without its usual powers, except for reading TinyPKI's files, which belong to another user
@@ -319,7 +346,9 @@ services:
   # extranet, for the Internet: plain HTTP. It passes a public CA's checks (http-01) to the two reverse proxies above, and
   # redirects everything else. It has no secrets, no volumes, and no connection to anything else
   caddy-http:
+    <<: *internet-facing
     image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    logging: *logging
     restart: unless-stopped
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
@@ -340,6 +369,7 @@ services:
   # here, where nobody can connect to, and not in a reverse proxy that faces the Internet
   wildcard:
     image: goacme/lego:v5.10.3@sha256:0fa29493509862be957ae838f71b1694dc62f57bd39deedad339b9d62d43bbf3
+    logging: *logging
     profiles: ["dns-01"]
     restart: unless-stopped
     entrypoint: ["sh", "/usr/local/bin/tinypki-wildcard-start"]
@@ -395,6 +425,12 @@ configs:
     content: |
       {
       	admin unix//run/caddy-admin.sock
+      	# otherwise this proxy's token would be in the log whenever a client interrupts a request
+      	log {
+      		format filter {
+      			request>headers>X-Tinypki-Proxy delete
+      		}
+      	}
       	auto_https off
       	servers {
       		protocols h1 h2
@@ -577,6 +613,12 @@ configs:
       	{$$CADDY_CERTIFICATES}
       	key_type p384
       	admin unix//run/caddy-admin.sock
+      	# otherwise this proxy's token would be in the log whenever a client interrupts a request
+      	log {
+      		format filter {
+      			request>headers>X-Tinypki-Proxy delete
+      		}
+      	}
       	servers {
       		protocols h1 h2
       	}
@@ -585,8 +627,6 @@ configs:
       # the portal; people without a certificate can use it too
       {$$TINYPKI_HOSTNAME} {
       	{$$CADDY_HSTS}
-      	@files path /assets/* /vendor/*
-      	encode @files zstd gzip
       	reverse_proxy dmz:8080 {
       		# this proxy's token and the verified client certificate, if there is one, in one header
       		header_up X-TinyPKI-Proxy "{$$PROXY_AUTH_TOKEN} {tls_client_certificate_der_base64}"
@@ -685,6 +725,12 @@ configs:
       	key_type p384
       	# not on a port, which a service published in the panel could lead to
       	admin unix//run/caddy-admin.sock
+      	# otherwise this proxy's token would be in the log whenever a client interrupts a request
+      	log {
+      		format filter {
+      			request>headers>X-Tinypki-Proxy delete
+      		}
+      	}
       	servers {
       		protocols h1 h2
       	}

@@ -11,8 +11,15 @@ from .san_utils import map_san
 
 _DNS_LABEL = r'[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?'
 _DNS_RE = re.compile(rf'(\*\.)?{_DNS_LABEL}(\.{_DNS_LABEL})*')
-_EMAIL_RE = re.compile(r'[^@\s]+@[^@\s]+\.[^@\s]+')
+# Stricter than the standard: only addresses that mean the same to every program. In others, an e-mail program can find another
+# recipient, e.g. in a quoted name, a group ("a:b@example.com") or an encoded word ("=?utf-8?q?...?=", see is_email).
+_ATOM = r"[a-zA-Z0-9!#$%&'*+/=?^_`{|}~\-]+"
+_EMAIL_RE = re.compile(rf'{_ATOM}(\.{_ATOM})*@{_DNS_LABEL}(\.{_DNS_LABEL})+')
 _DURATION_RE = re.compile(r'[+-]?((\d+\.?\d*|\d*\.\d+)(ns|us|µs|ms|s|m|h))+')
+
+
+def is_email(value: str) -> bool:
+    return bool(_EMAIL_RE.fullmatch(value)) and "=?" not in value
 
 
 def validate_subject_alt_name(san: str) -> str:
@@ -33,7 +40,7 @@ def validate_subject_alt_name(san: str) -> str:
         except ValueError:
             raise ValueError(f"invalid IP address '{value}'")
     elif prefix == "email":
-        if not _EMAIL_RE.fullmatch(value):
+        if not is_email(value):
             raise ValueError(f"invalid e-mail address '{value}'")
     elif prefix == "uri":
         parsed = urlparse(value)

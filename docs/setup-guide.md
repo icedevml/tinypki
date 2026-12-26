@@ -111,6 +111,26 @@ All of them run without Linux capabilities, except for the few that the compose 
 `/tmp`; Compose can't do that for services that get their configuration from the compose file. If you add a service or a
 `compose.override.yml`, connect it to the networks it needs: the database isn't in `default` any more.
 
+### Limits
+
+A flood of requests from the Internet shouldn't take the whole machine. The compose files limit:
+
+* **memory**: 512 MB each for `caddy-portal`, `gateway`, `caddy-http` and `dmz`, and 1 GB for `webapp`. What needs more is
+  restarted;
+* **processor time**: `caddy-portal`, `gateway`, `caddy-http` and `dmz` get a quarter of the usual share when there isn't enough for
+  all, and as much as they like otherwise;
+* **logs**: 100 MB per service, in Docker's `json-file` format.
+
+Change them in a `compose.override.yml`, for example if thousands of people use `gateway` at the same time, or if you collect logs
+with another driver:
+```yaml
+services:
+  gateway:
+    mem_limit: 2g
+    logging: !override
+      driver: journald
+```
+
 ### Name of the CA
 
 `TINYPKI_CA_NAME` becomes a part of the CA's certificates: `Example Ltd Root CA` and `Example Ltd Intermediate CA`. It is

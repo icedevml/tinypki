@@ -55,6 +55,11 @@ def _send_email(context: ssl.SSLContext, address: str, code: str, minutes: int) 
     message = EmailMessage()
     message["From"] = SMTP_FROM
     message["To"] = address
+
+    # Python decodes the header, and by default sends to whomever it finds there. The code proves that this address is somebody's
+    if [a.addr_spec for a in message["To"].addresses] != [address]:
+        raise ValueError("the address can be read in more than one way")
+
     message["Subject"] = f"{code} is your code for {_site()}"
     message["Date"] = formatdate()
     message["Message-ID"] = make_msgid(domain=_site())
@@ -65,7 +70,7 @@ def _send_email(context: ssl.SSLContext, address: str, code: str, minutes: int) 
         f"It works for {minutes} minutes. If it wasn't you, ignore this message and don't give the code to anyone.\n")
 
     with smtp_connect(context) as server:
-        server.send_message(message)
+        server.send_message(message, to_addrs=[address])
 
 
 async def _send_sms(number: str, code: str, minutes: int) -> None:

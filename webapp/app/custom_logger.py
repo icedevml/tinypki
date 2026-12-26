@@ -46,8 +46,9 @@ def setup_logging(json_logs: bool = False, log_level: str = "INFO"):
         log_renderer = structlog.processors.JSONRenderer()
     else:
         log_renderer = structlog.dev.ConsoleRenderer(
-            # local variables may contain passwords and keys
-            exception_formatter=structlog.dev.RichTracebackFormatter(show_locals=False))
+            # Not the default one, Rich's: it takes 0.2 s, while everything else that logs waits, the event loop too. It also
+            # shows local variables, which may contain passwords and keys
+            exception_formatter=structlog.dev.plain_traceback)
 
     formatter = structlog.stdlib.ProcessorFormatter(
         # These run ONLY on `logging` entries that do NOT originate within

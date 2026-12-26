@@ -1,7 +1,4 @@
-import io
-
-from fastapi import APIRouter
-from starlette.responses import StreamingResponse
+from fastapi import APIRouter, Response
 
 from ..internal.api_examples import INTERMEDIATE_PEM, ROOT_PEM, errors
 from ..internal.cached_upstream import CachedUpstreamResponse, cached_upstream_request
@@ -13,8 +10,9 @@ _ERRORS = errors((502, (TinyPKIErrorReason.STEPCA_ERROR, "/1.0/crl: unable to re
 
 
 def _common_make_response(data: CachedUpstreamResponse):
-    return StreamingResponse(
-        io.BytesIO(data.body),
+    # in one piece: a stream of a BytesIO would be sent line by line, each through a thread, and a CRL has thousands of them
+    return Response(
+        data.body,
         status_code=data.status_code,
         headers={
             "Content-Type": data.type,
@@ -25,7 +23,7 @@ def _common_make_response(data: CachedUpstreamResponse):
 
 @router.get(
     "/public/api/crl",
-    response_class=StreamingResponse,
+    response_class=Response,
     summary="Download Certificate Revocation List (CRL)",
     responses={
         200: {
@@ -42,7 +40,7 @@ async def route_public_api_crl():
 
 @router.get(
     "/public/api/roots.pem",
-    response_class=StreamingResponse,
+    response_class=Response,
     summary="Download root CA certificate chain (PEM)",
     responses={
         200: {
@@ -60,7 +58,7 @@ async def route_public_api_roots():
 
 @router.get(
     "/public/api/intermediates.pem",
-    response_class=StreamingResponse,
+    response_class=Response,
     summary="Download intermediate CA certificate chain (PEM)",
     responses={
         200: {

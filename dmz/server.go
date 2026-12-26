@@ -25,6 +25,7 @@ const (
 
 	maxRequestBody = 64 << 10
 	maxAnswer      = 4 << 20
+	maxDocument    = 64 << 20 // a CRL with more than a million certificates
 	maxQuery       = 16 << 10
 	timeout        = time.Minute
 
@@ -41,6 +42,7 @@ type server struct {
 	config
 	portal, gateway map[string]map[string]endpoint // path, method
 	files           *files
+	documents       map[string]*document // by path
 	// apart, so that a flood of requests to the portal leaves connections for the services
 	portalClient, gatewayClient *http.Client
 }
@@ -78,7 +80,13 @@ func newServer(c config) (*server, error) {
 		}
 		return out
 	}
-	return &server{config: c, files: files, portal: index(portalEndpoints), gateway: index(gatewayEndpoints),
+	documents := map[string]*document{}
+	for _, e := range portalEndpoints {
+		if e.answer == answersCRL || e.answer == answersPEM {
+			documents[e.path] = &document{turn: make(chan struct{}, 1)}
+		}
+	}
+	return &server{config: c, files: files, documents: documents, portal: index(portalEndpoints), gateway: index(gatewayEndpoints),
 		portalClient: newClient(32), gatewayClient: newClient(64)}, nil
 }
 
@@ -273,7 +281,12 @@ func (s *server) pass(w http.ResponseWriter, r *http.Request, e endpoint, client
 		}
 	}
 
-	res, err := client.Do(out)
+	var res *http.Response
+	if d := s.documents[e.path]; d != nil {
+		res, err = d.get(client, out)
+	} else {
+		res, err = client.Do(out)
+	}
 	if err != nil {
 		slog.Error("The webapp doesn't answer", "path", e.path, "error", err.Error())
 		refuse(unavailable)
@@ -454,14 +467,10 @@ func (s *server) answer(w http.ResponseWriter, e endpoint, res *http.Response) e
 		}
 		h.Del("Cache-Control")
 		h.Set("Content-Type", map[answer]string{answersCRL: "application/pkix-crl", answersPEM: "application/x-pem-file"}[e.answer])
-		if res.ContentLength >= 0 {
-			h.Set("Content-Length", fmt.Sprint(res.ContentLength))
-		}
+		h.Set("Content-Length", fmt.Sprint(res.ContentLength))
 		w.WriteHeader(expected)
-		// a CRL can be long, so it isn't kept in memory; too late for another status if this fails
-		if _, err := io.Copy(w, res.Body); err != nil {
-			slog.Warn("Interrupted", "path", e.path, "error", err.Error())
-		}
+		// complete already, see document
+		_, _ = io.Copy(w, res.Body)
 		return nil
 	}
 	return copyChecked(w, res, "application/json", json.Valid)

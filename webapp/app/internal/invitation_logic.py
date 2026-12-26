@@ -19,7 +19,8 @@ from ..internal.util import make_submit_nonce
 from ..stepapi.provisioner import get_provisioner_record
 
 
-# upper bound of a Common Name in RFC 5280 (ub-common-name)
+# Upper bound of a Common Name in RFC 5280 (ub-common-name). It means characters, but cryptography, which makes the CSRs, counts
+# bytes, of which letters outside of ASCII have more than one
 MAX_COMMON_NAME = 64
 
 
@@ -65,9 +66,14 @@ async def create_invitation(
     """
     grants_role = blueprint.grants_role
 
-    if cn and len(cn) > MAX_COMMON_NAME:
+    if cn and len(cn.encode()) > MAX_COMMON_NAME:
         raise TinyPKIError(400, TinyPKIErrorReason.INVALID_REQUEST,
-                           f"The Common Name can't be longer than {MAX_COMMON_NAME} characters.")
+                           f"The Common Name can't be longer than {MAX_COMMON_NAME} characters. Letters outside of ASCII count as 2 or more.")
+
+    if cn and not sans and not cn.isascii():
+        # Step CA then makes a DNS name of the Common Name, which can't contain them, and issues nothing
+        raise TinyPKIError(400, TinyPKIErrorReason.INVALID_REQUEST,
+                           "A Common Name with letters outside of ASCII needs a Subject Alternative Name next to it.")
 
     # a CSR with the same name twice is refused
     sans = list(dict.fromkeys(canonical_san(san) for san in sans))

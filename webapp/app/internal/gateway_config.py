@@ -179,6 +179,14 @@ def render_service(service: Service, directory: str) -> str:
 		import certificate_required
 	}}{hsts}
 	route {{
+		# "Connection: Remote-User" would make reverse_proxy remove that header, after TinyPKI has said who it is. Only
+		# WebSocket may turn a connection into another one, of which later requests wouldn't be checked
+		@websocket header_regexp Upgrade (?i)^websocket$
+		@other not header_regexp Upgrade (?i)^websocket$
+		request_header @other -Upgrade
+		request_header @other -Connection
+		request_header @websocket Upgrade websocket
+		request_header @websocket Connection Upgrade
 		request_header -X-TinyPKI-Proxy
 {removed}
 		forward_auth dmz:8080 {{

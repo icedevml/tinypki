@@ -137,6 +137,7 @@ there was no certificate aren't in it.
 * A service isn't invisible: its hostname is in DNS, and whoever connects to it sees the server's certificate and that a client
   certificate of your CA, by its name, is asked for. TLS works that way. With a
   [wildcard certificate](setup-guide.md#public-ca-with-dns-01), at least names that don't exist look the same. The service itself gets no request from them.
+* Connections can only be upgraded to WebSocket, not to other protocols, such as `h2c`.
 * An open WebSocket isn't checked again until it's closed, which Caddy does after an hour. After revoking a certificate, existing
   connections can last that long; restart `gateway` to close them at once.
 * If Caddy can't start with the configuration of the services, it starts without them. The portal and the panel don't depend

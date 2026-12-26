@@ -84,12 +84,16 @@ class CSR:
                 x509.Name([])
             )
 
-        pyca_csr = builder.add_extension(
-            x509.SubjectAlternativeName(
-                [map_san(san) for san in self.sans]
-            ),
-            critical=False,
-        ).sign(private_key, key_spec.create_hash_instance())
+        # an empty extension isn't allowed
+        if self.sans:
+            builder = builder.add_extension(
+                x509.SubjectAlternativeName(
+                    [map_san(san) for san in self.sans]
+                ),
+                critical=False,
+            )
+
+        pyca_csr = builder.sign(private_key, key_spec.create_hash_instance())
 
         key_spec.verify_csr(pyca_csr)
 

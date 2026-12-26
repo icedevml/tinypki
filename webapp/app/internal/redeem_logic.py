@@ -247,12 +247,16 @@ def create_api_redeem_token(invitation: TinyInvitation, flow: str, pkcs12_passwo
 
 def read_api_redeem_token(session: Session, value: str, flow: str) -> dict:
     """Claims of a token from create_api_redeem_token()."""
-    token = jwt.JWT(algs=["A256GCMKW", "A256GCM"], check_claims={"aud": flow})
+    # None: must be there, and is compared with the time. jwcrypto doesn't do that by itself if there are check_claims
+    token = jwt.JWT(algs=["A256GCMKW", "A256GCM"], check_claims={"aud": flow, "exp": None, "nbf": None})
 
     try:
         token.deserialize(value, key=create_atrest_jwk())
-    except (JWException, ValueError):  # ValueError: not a token at all
-        app_logger.exception("Failed to decode JWT.")
+    except jwt.JWTExpired:
+        raise HTTPException(401, "Too much time has passed. Start over.")
+    except (JWException, ValueError) as e:  # ValueError: not a token at all
+        # anybody can send these, so no traceback
+        app_logger.warning("Invalid redeem token", error=type(e).__name__)
         raise HTTPException(401, "Invalid token.")
 
     claims = json.loads(token.claims)

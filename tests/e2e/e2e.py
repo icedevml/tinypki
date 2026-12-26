@@ -29,12 +29,14 @@ against mock_dns.py.
 """
 import argparse
 import base64
+import http.client
 import json
 import os
 import re
 import shutil
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -408,6 +410,57 @@ def test_bundle(args, workdir: str) -> None:
                 # it would keep people from downloading the root, unless it's turned on
                 check("Strict-Transport-Security" not in site.request("GET", path)[2], f"{path}: HSTS by default")
 
+        with step("bundle: the portal's files are compressed when the image is built"):
+            script = scripts[portal]
+            original = portal.request("GET", script)[1]
+            for accept, encoding in (("gzip, deflate, br, zstd", "br"), ("br", "br"), ("gzip, zstd", None), ("br;q=0", None)):
+                status, content, headers = portal.request("GET", script, headers={"Accept-Encoding": accept})
+                check((status, headers.get("Content-Encoding"), headers["Vary"]) == (200, encoding, "Accept-Encoding"), f"{accept}: {headers}")
+                check(len(content) < len(original) / 2 if encoding else content == original, f"{accept}: {len(content)} of {len(original)}")
+
+        with step("bundle: a flood from outside has limits"):
+            for service, memory in {"caddy-portal": 512, "gateway": 512, "caddy-http": 512, "dmz": 512, "webapp": 1024, "db": 0}.items():
+                host = json.loads(run(["docker", "inspect", dc("ps", "-q", service).stdout.strip()]).stdout)[0]["HostConfig"]
+                check(host["Memory"] == memory << 20 and host["LogConfig"]["Config"].get("max-size") == "20m", f"{service}: {host}")
+
+        with step("bundle: unfinished requests don't hold the portal"):
+            def connect() -> ssl.SSLSocket:
+                # with little room for what isn't read
+                sock = socket.socket()
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                sock.settimeout(30)
+                sock.connect(("127.0.0.1", HTTPS_PORT))
+                return ssl.create_default_context(cafile=root).wrap_socket(sock, server_hostname=HOST)
+
+            def ask(path: str, *headers: str) -> ssl.SSLSocket:
+                conn = connect()
+                conn.sendall("\r\n".join([f"GET {path} HTTP/1.1", f"Host: {HOST}:{HTTPS_PORT}", *headers, "", ""]).encode())
+                return conn
+
+            # more than the DMZ has connections to the webapp; the announced content never comes
+            held = [ask(f"/public/api/{name}", "Content-Length: 10") for name in ("roots.pem", "intermediates.pem", "crl") for _ in range(20)]
+            time.sleep(1)
+            for path in ("/public/api/redeem/providers", "/public/api/roots.pem", "/public/api/crl"):
+                started_at = time.monotonic()
+                check(portal.request("GET", path)[0] == 200, path)
+                check(time.monotonic() - started_at < 5, f"{path} took {time.monotonic() - started_at:.1f} s")
+            for conn in held:
+                conn.close()
+
+        with step("bundle: the reverse proxies' tokens aren't in their logs"):
+            def interrupted() -> bool:
+                conn = ask(scripts[portal])
+                conn.recv(100)
+                # RST instead of a regular end
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                conn.close()
+                return "aborting with incomplete response" in dc.logs("caddy-portal")
+
+            wait_until(interrupted, "Caddy to log an interrupted request", timeout=30, interval=0.5)
+            for service in ("caddy-portal", "caddy-admin", "gateway"):
+                token = dc("exec", "-T", service, "cat", "/run/secrets/proxy/proxy_auth_token").stdout.strip()
+                check(len(token) > 20 and token not in dc.logs(service), f"{service}: its token is in the log")
+
         with step("bundle: the panel is apart from the extranet"):
             # nothing of the panel's on the extranet, whoever asks
             for path in ("/api/admins", "/api/x509/certs", "/openapi.json", "/public/docs", "/public/docs/swagger-ui.css",
@@ -635,6 +688,18 @@ def test_bundle(args, workdir: str) -> None:
             bundle = https.json("POST", "/public/api/redeem/server-side", body={"token": init["token"]})
             check(bool(bundle["pkcs12B64"]), "server-side PKCS#12")
             https.json("DELETE", path, cert=adm, expect=400)  # used by an invitation
+            # a Common Name alone, for which the CSR that the server makes has no alternative names, and the longest one
+            https.json("POST", "/api/blueprints", cert=adm, expect=201, body={"name": "names", **settings, "subject_mode": "DEFAULT"})
+            https.json("POST", "/api/invitations/names", cert=adm, expect=400, body={
+                "subject_mode": "DEFAULT", "req_default": {"subject_common_name": "żółw", "subject_alt_names": []}})
+            for cn, sans in (("only a name", []), ("ż" * 32, ["dns:long.lan"])):
+                inv = https.json("POST", "/api/invitations/names", cert=adm, body={
+                    "subject_mode": "DEFAULT", "req_default": {"subject_common_name": cn, "subject_alt_names": sans}})
+                init = https.json("POST", "/public/api/redeem/init", body={"redeem_code": inv["redeem_code"]})
+                check(bool(https.json("POST", "/public/api/redeem/server-side", body={"token": init["token"]})["pkcs12B64"]), cn)
+                found = https.json("GET", f"/api/x509/certs?{urllib.parse.urlencode({'search': cn})}", cert=adm)["result"]["data"]
+                # without alternative names, Step CA makes one of the Common Name
+                check([c["subject_name"] for c in found] == [f"CN={cn}"], f"{cn}: {found}")
             # hours, and what the provisioner or the API don't accept: too short, administrators by invitation
             two_hours = {"subject_mode": "DEFAULT", "not_after": "2h",
                          "req_default": {"subject_common_name": "hours", "subject_alt_names": ["dns:hours.lan"]}}
@@ -657,7 +722,7 @@ def test_bundle(args, workdir: str) -> None:
             for wrong in ("not a name", "user@example.com", "10.0.0.1/8 "):
                 https.json("POST", "/api/invitations/web%20%2F%20test", cert=adm, expect=422, body={
                     "subject_mode": "SIMPLE_DNS", "req_simple_dns": {"name": wrong}})
-            for cn, sans, expect in (("x", ["email:zażółć@example.com"], 422), ("x" * 65, ["dns:x.lan"], 400)):
+            for cn, sans, expect in (("x", ["email:zażółć@example.com"], 422), ("x" * 65, ["dns:x.lan"], 400), ("ż" * 33, ["dns:x.lan"], 400)):
                 https.json("POST", "/api/invitations/users", cert=adm, expect=expect, body={
                     "subject_mode": "DEFAULT", "req_default": {"subject_common_name": cn, "subject_alt_names": sans}})
             # the same name twice counts once; an administrator's identity may be longer than a Common Name
@@ -923,6 +988,25 @@ def test_bundle(args, workdir: str) -> None:
             for body in ({"token": ""}, {"token": "not a token"}, {"token": "a.b.c.d.e"}):
                 https.json("POST", "/public/api/redeem/server-side", body=body, expect=401)
                 https.json("POST", "/public/api/redeem/client-side", body={**body, "csr": csr}, expect=401)
+            logs = dc.logs("webapp")
+            check("Invalid redeem token" in logs and "Traceback" not in logs, "anybody can send these, so they must not cost a traceback")
+            # they are good for 15 minutes
+            made = dc("exec", "-T", "webapp", "python3", "-c", """
+import json, time, types
+from app.internal.redeem_logic import create_api_redeem_token
+now, invitation = time.time, types.SimpleNamespace(redeem_code_hash="0" * 64)
+def token(age):
+    time.time = lambda: now() - age
+    return create_api_redeem_token(invitation, "invite-redeem-server-side", "x")
+print(json.dumps([token(age) for age in (0, 14 * 60, 17 * 60, -300)]))
+""").stdout
+            answers = []
+            for token in json.loads(made.splitlines()[-1]):
+                status, content, _ = https.request("POST", "/public/api/redeem/server-side", body={"token": token})
+                answers.append((status, "Too much time" in content.decode()))
+            # the first two are only of an invitation that doesn't exist
+            check(answers[0] == answers[1] and answers[0][0] in (403, 404, 409), f"tokens that are still good: {answers}")
+            check(answers[2:] == [(401, True), (401, False)], f"an expired token, and one from the future: {answers}")
 
         with step("bundle: provisioners with other kinds of keys"):
             blueprint = {"key_algorithm": "ECDSA/P-256/SHA-256", "keygen_flow": "SERVER_SIDE", "subject_mode": "SIMPLE_DNS",
@@ -1164,6 +1248,12 @@ def test_bundle(args, workdir: str) -> None:
             https.json("POST", "/api/x509/revoke", cert=adm, body={"serial_no": serial_of(second[0]), "reason": "superseded"})
 
         with step("bundle: CRL, verified with openssl"):
+            # by the webapp in one piece, which has a length, and not line by line
+            sizes = dc("exec", "-T", "webapp", "python3", "-c", "import urllib.request\n"
+                       "for name in ('crl', 'roots.pem', 'intermediates.pem'):\n"
+                       "    r = urllib.request.urlopen(f'http://127.0.0.1:8080/public/api/{name}')\n"
+                       "    print(r.headers['Content-Length'] == str(len(r.read())))").stdout.split()
+            check(sizes == ["True"] * 3, f"answers of the webapp with a length: {sizes}")
             status, crl_der, headers = https.request("GET", "/public/api/crl")
             check(status == 200, f"CRL: HTTP {status}")
             crl = os.path.join(workdir, "crl.pem")
@@ -1510,21 +1600,23 @@ def at_once(*requests) -> list[int]:
         return list(pool.map(send, requests))
 
 
-# As many requests at once as the DMZ sends for the portal, from many addresses: 28 look for a session that doesn't exist, and 4
-# try codes. Runs in the webapp's container; prints how many got which status.
+# As many requests at once as the DMZ sends for the portal, from many addresses: 18 look for a session that doesn't exist, 4 try
+# codes, and 10 send tokens that aren't any. Runs in the webapp's container; prints how many got which status.
 FLOOD = """
 import collections, http.client, json, multiprocessing, random, sys, time
 from app.config import DMZ_AUTH_TOKEN
 
-def flood(redeems, until, results):
+POSTS = {"init": {"redeem_code": "AAAA-AAAA-AAAA-AAAA-AAAA"}, "server-side": {"token": "aaaa.bbbb.cccc.dddd.eeee"}}
+
+def flood(path, until, results):
     counts = collections.Counter()
     while time.time() < until:
         connection = http.client.HTTPConnection("127.0.0.1", 8080, timeout=40)
         headers = {"X-TinyPKI-Proxy": DMZ_AUTH_TOKEN, "X-Forwarded-For": "10." + ".".join(str(random.randrange(256)) for _ in range(3)),
                    "Cookie": "__Host-tinypki-enrollment=" + "x" * 43, "Content-Type": "application/json"}
         try:
-            if redeems:
-                connection.request("POST", "/public/api/redeem/init", json.dumps({"redeem_code": "AAAA-AAAA-AAAA-AAAA-AAAA"}), headers)
+            if path in POSTS:
+                connection.request("POST", f"/public/api/redeem/{path}", json.dumps(POSTS[path]), headers)
             else:
                 connection.request("GET", "/public/api/redeem/session", headers=headers)
             counts[str(connection.getresponse().status)] += 1
@@ -1535,7 +1627,7 @@ def flood(redeems, until, results):
 
 processes = multiprocessing.get_context("fork")
 results, until = processes.Queue(), time.time() + float(sys.argv[1])
-senders = [processes.Process(target=flood, args=(i < 4, until, results)) for i in range(32)]
+senders = [processes.Process(target=flood, args=(path, until, results)) for path in ["session"] * 18 + ["init"] * 4 + ["server-side"] * 10]
 for sender in senders: sender.start()
 print(json.dumps(sum((results.get() for _ in senders), collections.Counter())))
 """
@@ -1852,6 +1944,28 @@ services:
             listed = [a for a in admin("GET", "accounts")["accounts"] if a["username"] == "zoe"]
             check([(a["blocked"], a["wrong_codes"]) for a in listed] == [(False, 0)], f"mistyped, then entered correctly: {listed}")
 
+        with step("access: an e-mail address that programs read in different ways counts as none"):
+            before = Browser(https).mock.json("GET", "/control/messages")
+            for address in ("=?utf-8?q?mallory=40evil.test=2C?=x@e2e.test", "1:victim@e2e.test", "victim@e2e.test,mallory@evil.test",
+                            '"mallory@evil.test"@e2e.test', "<mallory@evil.test>@e2e.test", "mallory@evil.test(x)@e2e.test", "x@e2e.test;"):
+                session = Browser(https).sign_in({**zoe, "sub": "m-1", "userinfo": {"email": address, "email_verified": False}}, "Work / SSO")
+                check(session["account"] is not None and session["offers"] == [], f"{address}: {session}")
+            # nor is anything sent to one that is in the database already
+            out = dc("exec", "-T", "webapp", "python3", "-c", """
+import asyncio
+from app.internal.messages import send_code
+async def main():
+    for address in ("=?utf-8?q?mallory=40evil.test=2C?=x@e2e.test", "1:victim@e2e.test"):
+        try:
+            await send_code(f"email:{address}", "123456", 10)
+            print("sent")
+        except Exception as e:
+            print(e.reason.name)
+asyncio.run(main())
+""").stdout.split()
+            check([word for word in out if word in ("sent", "MESSAGE_NOT_SENT")] == ["MESSAGE_NOT_SENT"] * 2, f"{out}")
+            check(Browser(https).mock.json("GET", "/control/messages") == before, "nothing was sent")
+
         with step("access: wrong codes block the account that signed in"):
             def yan(address: str) -> dict:
                 return {"sub": "y-1", "claims": {**zoe["claims"], "preferred_username": "yan"},
@@ -2010,9 +2124,10 @@ services:
                         check(status_of(cert) == expected, "a service during the flood")
                     times.append(time.monotonic() - started_at)
                 answers = json.loads(flood.result().stdout)
-            check(max(times) < 5, f"the slowest of {len(times)} pairs of requests to a service took {max(times):.1f} s: {answers}")
+            log(f"    {len(times)} pairs of requests to a service, the slowest took {max(times):.2f} s; answers of the portal: {answers}")
+            check(max(times) < 5, "services are slow during the flood")
             # what's too much is refused, everything else is answered
-            check(set(answers) == {"200", "403", "503"}, f"answers of the portal: {answers}")
+            check(set(answers) == {"200", "401", "403", "503"}, f"answers of the portal: {answers}")
             check(https.request("GET", "/public/api/redeem/providers")[0] == 200, "the portal afterwards")
 
         with step("access: services behind the reverse proxy: what the service gets"):
@@ -2025,6 +2140,17 @@ services:
             check(seen == {"remote-user": "janusz", "remote-name": "janusz", "remote-email": "janusz@staff.test",
                            "remote-groups": "staff"}, f"{seen}")
             check(got["headers"]["host"] == f"{SERVICE_HOST}:{ACCESS_SERVICES_PORT}", f"{got}")
+            # "Connection" names headers that a proxy must not pass on
+            for value in ("close, Remote-User, Remote-Groups", "remote-user", "keep-alive, X-Forwarded-For, Remote-Email, Remote-Name"):
+                # urllib would replace it
+                ctx = ssl.create_default_context(cafile=https.cafile)
+                ctx.load_cert_chain(*janusz)
+                conn = http.client.HTTPSConnection(SERVICE_HOST, ACCESS_SERVICES_PORT, context=ctx, timeout=20)
+                conn.request("GET", "/", headers={"Connection": value})
+                got = json.loads(conn.getresponse().read())["headers"]
+                conn.close()
+                check({k: v for k, v in got.items() if k.startswith("remote")} == seen and got.get("x-forwarded-for"),
+                      f"Connection: {value}: {got}")
             got = service.json("GET", "/", cert=grazyna)["headers"]
             check((got["remote-user"], got["remote-name"]) == ("grażyna", "Grażyna"), f"{got}")
             allow(groups=["staff"], send_identity=False, upstream_host="echo.lan")
@@ -2032,24 +2158,29 @@ services:
                 service.json("GET", "/", cert=janusz, headers=spoofed)["headers"]), "the new Host header", timeout=60)
             check(not [k for k in got if k.startswith("remote")], f"{got}")
 
-            def web_socket(cert) -> tuple[int, bytes]:
+            def web_socket(cert, lines: str = "Connection: Upgrade\r\nUpgrade: websocket", upgraded_to: str = "websocket") -> tuple[int, bytes]:
                 ctx = ssl.create_default_context(cafile=https.cafile)
                 ctx.load_cert_chain(*cert)
                 with socket.create_connection((SERVICE_HOST, ACCESS_SERVICES_PORT), timeout=20) as sock:
                     with ctx.wrap_socket(sock, server_hostname=SERVICE_HOST) as conn:
-                        conn.sendall(f"GET /ws HTTP/1.1\r\nHost: {SERVICE_HOST}:{ACCESS_SERVICES_PORT}\r\nConnection: Upgrade\r\n"
-                                     "Upgrade: websocket\r\n\r\n".encode())
+                        conn.sendall(f"GET /ws HTTP/1.1\r\nHost: {SERVICE_HOST}:{ACCESS_SERVICES_PORT}\r\n{lines}\r\n\r\n".encode())
                         stream = conn.makefile("rb")
                         code = int(stream.readline().split()[1])
-                        while stream.readline().strip():
-                            pass
+                        answer = b""
+                        while line := stream.readline().strip():
+                            answer += line.lower() + b"\n"
                         if code != 101:
                             return code, b""
+                        check(f"upgrade: {upgraded_to}\n".encode() in answer, f"{lines!r}: {answer}")
                         conn.sendall(b"hello\n")
                         return code, stream.readline()
 
             check(web_socket(janusz) == (101, b"echo hello\n"), "WebSocket")
             check(web_socket(partner)[0] == 403, "WebSocket without access")
+            # any other protocol could carry requests that nobody checks, with a Remote-User of the client's
+            for lines in ("Upgrade: h2c", "Upgrade: h2c\r\nUpgrade: websocket", "Upgrade: websocket, h2c"):
+                code = web_socket(janusz, f"Connection: Upgrade\r\n{lines}", upgraded_to="websocket")[0]
+                check(code == (101 if lines.count("Upgrade:") == 2 else 200), f"{lines!r}: {code}")
 
             # a certificate issued by TinyPKI, and an upstream with TLS
             tls_service = Http(admin("POST", "services", 201, name="Wiki", **tls, groups=["staff"])["url"], https.cafile)
