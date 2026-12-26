@@ -40,9 +40,9 @@ x-tinypki-env: &tinypki-env
   TINYPKI_SERVICES_HSTS: "${TINYPKI_SERVICES_HSTS:-}"
 
 x-webapp-options: &webapp-options
-  # where people whose certificate doesn't give access to the panel are sent, e.g. https://intranet.example.com
+  # where collaborators whose certificate doesn't give access to the panel are sent, e.g. https://intranet.example.com
   TINYPKI_LANDING_URL: "${TINYPKI_LANDING_URL:-}"
-  # one-time codes by e-mail and SMS; see "Verifying invited people" in docs/setup-guide.md
+  # one-time codes by e-mail and SMS; see "Verifying invited collaborators" in docs/setup-guide.md
   TINYPKI_SMTP_HOST: "${TINYPKI_SMTP_HOST:-}"
   TINYPKI_SMTP_PORT: "${TINYPKI_SMTP_PORT:-}"
   TINYPKI_SMTP_SECURITY: "${TINYPKI_SMTP_SECURITY:-}"
@@ -246,7 +246,7 @@ services:
       webapp:
         condition: service_healthy
 
-  # extranet, for the Internet: the portal, where people get certificates, and the CRL. It knows no other hostname, and has a
+  # extranet, for the Internet: the portal, where collaborators get certificates, and the CRL. It knows no other hostname, and has a
   # single backend, the dmz
   caddy-portal:
     <<: *internet-facing
@@ -294,7 +294,7 @@ services:
         condition: service_healthy
 
   # extranet, for the Internet: the services published in the panel. Whatever hostname is asked for, the TLS handshake fails
-  # without a certificate of the CA. Nothing that people need before they have one belongs here
+  # without a certificate of the CA. Nothing that users need before they have one belongs here
   gateway:
     <<: *internet-facing
     image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
@@ -626,7 +626,7 @@ configs:
       	}
       }
 
-      # the portal; people without a certificate can use it too
+      # the portal; users without a certificate can use it too
       {$$TINYPKI_HOSTNAME} {
       	{$$CADDY_HSTS}
       	reverse_proxy dmz:8080 {

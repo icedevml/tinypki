@@ -152,7 +152,7 @@ function ProviderForm({provider, redirectUri, onSaved}: {
                 <Typography.Text className="mono" copyable>{redirectUri}</Typography.Text>
             </Form.Item>
             <Form.Item name="name" label="Name" rules={[{required: true, whitespace: true}]}
-                       extra="People see it on the button for signing in.">
+                       extra="Collaborators see it on the button for signing in.">
                 <Input disabled={!!provider} autoComplete="off"/>
             </Form.Item>
             <Form.Item name="client_id" label="Client ID" rules={[{required: true, whitespace: true}]}>
@@ -348,7 +348,7 @@ export default function IdentityProviders() {
     return (
         <Page
             title="Identity providers"
-            description="Services such as GitHub or Keycloak that people sign in with to get a certificate: on their own, if a blueprint allows it, or in addition to an invitation code. They never give access to this panel by themselves."
+            description="Services such as GitHub or Keycloak that collaborators sign in with to get a certificate: on their own, if a blueprint allows it, or in addition to an invitation code. They never give access to this panel by themselves."
             actions={
                 <Button type="primary" icon={<PlusOutlined/>}
                         disabled={!data || (turnedOff.includes("OIDC") && turnedOff.includes("OAUTH2"))}

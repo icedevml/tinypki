@@ -105,7 +105,7 @@ class ProviderUpdateRequest(ProviderSettings):
 
 
 class ProviderCreateRequest(ProviderUpdateRequest):
-    name: NonEmptyStr = Field(examples=["GitHub"], description="People see it on the button for signing in")
+    name: NonEmptyStr = Field(examples=["GitHub"], description="Collaborators see it on the button for signing in")
     client_secret: NonEmptyStr = Field(examples=["0123456789abcdef0123456789abcdef01234567"])
 
 
@@ -156,7 +156,7 @@ def _save(session: Session, provider: IdentityProvider, body: ProviderUpdateRequ
 
 @router.get("/api/identity-providers", summary="List identity providers")
 def route_api_list_identity_providers(session: Session = Depends(get_session)) -> ListProvidersResponse:
-    """Services that people can sign in with to get a certificate. They never give access to the panel by themselves."""
+    """Services that collaborators can sign in with to get a certificate. They never give access to the panel by themselves."""
     return ListProvidersResponse(redirect_uri=redirect_uri(), providers=list(session.exec(
         select(IdentityProvider).order_by(IdentityProvider.name)).all()))
 

@@ -13,7 +13,7 @@ The whole bundle is a single `compose.yml`. Its settings are in `.env` next to i
 TINYPKI_HOSTNAME=pki.example.lan
 TINYPKI_CA_NAME=Example Ltd
 ```
-The address where people get certificates, the CRL distribution point and Step CA's CRL Issuing Distribution Point follow
+The address where collaborators get certificates, the CRL distribution point and Step CA's CRL Issuing Distribution Point follow
 from the hostname. The panel has [an address of its own](#panel-and-extranet). The rest is optional:
 
 | Variable | Default | |
@@ -29,7 +29,7 @@ from the hostname. The panel has [an address of its own](#panel-and-extranet). T
 | `STEPCA_PORT` | `9000` | the port of Step CA on `127.0.0.1`, for [Step CLI](#step-cli) |
 | `TINYPKI_BACKUP_DIR` | `./backups` | see [Backup and restore](#backup-and-restore) |
 | `TINYPKI_LANDING_URL` | | see [Certificates without access to the panel](#certificates-without-access-to-the-panel) |
-| `TINYPKI_SMTP_...`, `TINYPKI_TWILIO_...` | | see [Verifying invited people](#verifying-invited-people) |
+| `TINYPKI_SMTP_...`, `TINYPKI_TWILIO_...` | | see [Verifying invited collaborators](#verifying-invited-collaborators) |
 | `TINYPKI_ENABLE_OIDC`, `TINYPKI_ENABLE_OAUTH` | `false` | allow signing in with [identity providers](#identity-providers) |
 | `TINYPKI_DISABLE_...`, `TINYPKI_REQUIRE_CODE` | | turn off features you don't use, or always require a one-time code: see [Feature switches](feature-switches.md) |
 | `TINYPKI_SERVICES_HSTS`, `TINYPKI_PORTAL_HSTS` | `false` | browsers use only HTTPS and don't ignore certificate errors: see [HSTS](#hsts) |
@@ -45,7 +45,7 @@ TinyPKI has three addresses, each with a reverse proxy of its own (all are Caddy
 | | Portal | Services | Panel |
 |---|---|---|---|
 | Address | `https://TINYPKI_HOSTNAME:TINYPKI_PORTAL_PORT` | hostnames of [published services](services.md), port `TINYPKI_SERVICES_PORT` | `https://TINYPKI_ADMIN_HOSTNAME:TINYPKI_ADMIN_PORT` |
-| For | everybody who gets a certificate; it can face the Internet | people who use a service; it can face the Internet | administrators and operators, and servers that use ACME |
+| For | everybody who gets a certificate; it can face the Internet | collaborators who use a service; it can face the Internet | administrators and operators, and servers that use ACME |
 | Offers | the page `/access`, where invitations are redeemed, the list of a person's services, the CRL and the root certificates | the services | the panel, the API and its documentation, [ACME](#acme-for-servers) |
 | Without a client certificate | everything except the list of services | nothing: the TLS handshake fails, whatever hostname is asked for | only a page that says so, and ACME |
 | Service in `compose.yml` | `caddy-portal` | `gateway` | `caddy-admin` |
@@ -128,12 +128,12 @@ been fully subnetted`, remove networks that nothing uses (`docker network prune`
 
 ### IPv6
 
-If people can reach the server over IPv6, for example because its hostnames have `AAAA` records, set:
+If the server can be reached over IPv6, for example because its hostnames have `AAAA` records, set:
 ```
 TINYPKI_IPV6=true
 ```
 Otherwise it works, too, but Docker then hides who connects: everybody who uses IPv6 has the same private address, such as `172.18.0.1`. They
-share one limit of requests to the portal, the logs don't tell them apart, and [services](services.md) may take them for people in your
+share one limit of requests to the portal, the logs don't tell them apart, and [services](services.md) may take them for users in your
 own network.
 
 It needs Docker 27 or later, and a system with IPv6. If `docker compose up` says `could not find an available, non-overlapping
@@ -152,7 +152,7 @@ A flood of requests from the Internet shouldn't take the whole machine. The comp
   all, and as much as they like otherwise;
 * **logs**: 100 MB per service, in Docker's `json-file` format.
 
-Change them in a `compose.override.yml`, for example if thousands of people use `gateway` at the same time, or if you collect logs
+Change them in a `compose.override.yml`, for example if thousands of users use `gateway` at the same time, or if you collect logs
 with another driver:
 ```yaml
 services:
@@ -185,7 +185,7 @@ hostnames, for example, port 443 would still refuse everybody without a certific
 different, and port 8443 would have nothing to mix up, because it knows only TinyPKI's own.
 
 Apart from the CRL, the redirect is the same for every hostname and path, so it doesn't tell which services exist. It also leads from
-`http://TINYPKI_HOSTNAME` to port 443, where nothing is without a certificate: give people the portal's complete address,
+`http://TINYPKI_HOSTNAME` to port 443, where nothing is without a certificate: give collaborators the portal's complete address,
 `https://TINYPKI_HOSTNAME:8443/access`, which is also in invitations.
 
 ### Hostname
@@ -205,7 +205,7 @@ There are three ways to get the certificates that the portal and the services id
 | | Your own CA (default) | Public CA, `http-01` | Public CA, `dns-01` |
 |---|---|---|---|
 | Certificates | one for each hostname | one for each hostname | a wildcard one, `*.example.com` |
-| People without your root certificate | get a warning | get none | get none |
+| Users without your root certificate | get a warning | get none | get none |
 | Names of services become public | no | **yes**, in Certificate Transparency logs | no, only `*.example.com` |
 | Needs | nothing; no public CA is ever contacted | public DNS records, port 80 open to the Internet | an account with a DNS provider that has an API |
 
@@ -252,12 +252,12 @@ CLOUDFLARE_DNS_API_TOKEN=...
   access only to that one; lego follows it.
 * The portal and the services get a certificate and a key each, so neither reverse proxy has the other's key. Both keys are for
   every name in the domain, though. A domain used only for TinyPKI, such as `*.gw.example.com`, limits what a stolen key is good for.
-* The hostnames still have to be in DNS for people to reach them, but a DNS server doesn't list its names. With a wildcard
+* The hostnames still have to be in DNS for users to reach them, but a DNS server doesn't list its names. With a wildcard
   DNS record, not even guessing names tells which ones exist.
 
 ### Services
 
-TinyPKI can also publish other internal websites, for people whose certificate gives them access: see
+TinyPKI can also publish other internal websites, for collaborators whose certificate gives them access: see
 [Services behind the reverse proxy](services.md).
 
 ### CRL
@@ -271,7 +271,7 @@ Whoever checks certificates with the CRL has to be able to reach port 80. TinyPK
 about every request.
 
 > [!IMPORTANT]
-> Choose the address before issuing certificates, because it's a part of every one of them. If people reach `caddy-http` on another
+> Choose the address before issuing certificates, because it's a part of every one of them. If clients reach `caddy-http` on another
 > port than 80, or port 80 can't be open, set the complete address in `.env`, for example
 > `TINYPKI_CRL_URL=https://pki.example.com:8443/public/api/crl`. After changing it later, run `docker compose up -d` and then
 > [bootstrap by hand](#bootstrap), so that new certificates get it.
@@ -284,12 +284,12 @@ don't offer to ignore certificate errors. It's off by default, with two separate
 | Variable | With `true` |
 |---|---|
 | `TINYPKI_SERVICES_HSTS` | every published [service](services.md) sends it. Otherwise only a service that does so itself |
-| `TINYPKI_PORTAL_HSTS` | the portal sends it, where people redeem invitations |
+| `TINYPKI_PORTAL_HSTS` | the portal sends it, where collaborators redeem invitations |
 
 The panel never sends it.
 
 Turn a switch on once all the browsers trust the certificates of these hostnames, and nothing else is served over plain HTTP under
-them. Too early, it locks people out: with certificates from TinyPKI's own CA they couldn't even download its root from the portal. That
+them. Too early, it locks users out: with certificates from TinyPKI's own CA they couldn't even download its root from the portal. That
 also happens when you set up TinyPKI anew under the same hostname, since the new CA has another root.
 
 Turning it off doesn't reach browsers that have remembered it already. To make one forget a hostname:
@@ -407,8 +407,8 @@ doesn't match.
 Panel users are managed on the "Panel users" page (and `/api/admins`). There are two roles:
 
 * **Administrators** can do everything, including Step CA's configuration.
-* **Operators** do the everyday work. They see all certificates, invitations and accounts, invite people with the blueprints
-  marked "Operators can invite people with it" (new blueprints aren't), and revoke certificates and block accounts. They
+* **Operators** do the everyday work. They see all certificates, invitations and accounts, invite collaborators with the blueprints
+  marked "Operators can invite collaborators with it" (new blueprints aren't), and revoke certificates and block accounts. They
   can't revoke certificates of panel users, invite new ones, or see and change any configuration.
 
 The API enforces this; the panel only hides what an operator can't use. A role can be changed on the same page and applies at
@@ -465,13 +465,13 @@ endpoints of the API still refuse them; revoked and expired certificates are err
 
 Nobody needs a certificate to open `https://TINYPKI_HOSTNAME`, but one that the browser presents must be valid. With an expired one, or
 one of another CA, the connection fails and the browser shows an error of its own, such as `ERR_BAD_SSL_CLIENT_AUTH_CERT`. This
-happens to people who come for a new certificate after the old one has expired. They can:
+happens to collaborators who come for a new certificate after the old one has expired. They can:
 
 * choose "Cancel" when the browser asks for a certificate. It remembers the choice until it's restarted, so restart it or open a
   private window to be asked again;
 * or delete the expired certificate from the browser or the system.
 
-## Inviting people
+## Inviting collaborators
 
 An invitation is a code that a person or a device exchanges for a certificate. It's based on a *blueprint*, which says what the
 certificates are like. The one called `admin` is only for administrators, so create another one under "Blueprints" first:
@@ -479,7 +479,7 @@ certificates are like. The one called `admin` is only for administrators, so cre
 | Setting | |
 |---|---|
 | Access to this panel | "None" for everybody who isn't a [panel user](#panel-users) |
-| Operators can invite people with it, Available without an invitation | who else can give out certificates: [operators](#panel-users), or people [on their own](#certificates-without-an-invitation) |
+| Operators can invite collaborators with it, Available without an invitation | who else can give out certificates: [operators](#panel-users), or collaborators [on their own](#certificates-without-an-invitation) |
 | Subject | whether you enter an e-mail address, a DNS name, or the common name and any alternative names |
 | Key algorithm | ECDSA P-384 by default. RSA is for programs that don't know it |
 | Private key | generated in the browser, so that nobody else ever has it, or on the server, for browsers and devices that can't do that |
@@ -487,17 +487,17 @@ certificates are like. The one called `admin` is only for administrators, so cre
 | Default certificate validity | how long the certificate works; it can be changed for each invitation, up to the provisioner's limit (2 years for `tinypki`) |
 
 Then choose the blueprint under "Invitations", enter the names, and give the person the link and the code. Whoever has the code can use
-it, once, so send it in a way that you trust, or [require more than the code](#verifying-invited-people). At the end the person
+it, once, so send it in a way that you trust, or [require more than the code](#verifying-invited-collaborators). At the end the person
 downloads a `.p12` file with the certificate and its key, protected by a password that the page shows, and installs it in the system or
 the browser (Firefox has a store of its own). TinyPKI keeps neither the key nor the password.
 
 ### When a certificate expires
 
-Certificates of people aren't renewed, and TinyPKI **doesn't remind anybody**. Invite the person again before the date on the page
+Certificates of collaborators aren't renewed, and TinyPKI **doesn't remind anybody**. Invite the person again before the date on the page
 "Certificates"; the old certificate works until it expires. This goes for administrators too: when the last administrator's
 certificate has expired, `admin-link` [lets you in again](#panel-users).
 
-## Verifying invited people
+## Verifying invited collaborators
 
 By default, whoever has the invitation code gets the certificate. An invitation can require more, in any combination:
 
@@ -536,7 +536,7 @@ message can't be sent, the reason is in `docker compose logs webapp`.
 
 ## Identity providers
 
-People can prove who they are with an account elsewhere: at any OpenID Connect provider (Google, Microsoft Entra ID,
+Collaborators can prove who they are with an account elsewhere: at any OpenID Connect provider (Google, Microsoft Entra ID,
 Keycloak, Authentik, ...), or at a service that only has OAuth 2.0, such as GitHub.
 
 This is off by default. Set `TINYPKI_ENABLE_OIDC=true` for OpenID Connect, or `TINYPKI_ENABLE_OAUTH=true` for GitHub and others with
@@ -575,7 +575,7 @@ There are two ways to connect it:
 |---|---|---|
 | Create it in | your or an organization's Developer settings → OAuth Apps | the organization's Developer settings → GitHub Apps |
 | `groups` | all organizations of the user that let the app see them | only this organization, if the user is a member |
-| GitHub asks people for | their e-mail addresses and read access to all their organizations, teams and projects (the scope `read:org`; GitHub has no narrower one) | their e-mail addresses, and in general terms to "act on your behalf", although the app can only read what is below |
+| GitHub asks users for | their e-mail addresses and read access to all their organizations, teams and projects (the scope `read:org`; GitHub has no narrower one) | their e-mail addresses, and in general terms to "act on your behalf", although the app can only read what is below |
 
 A GitHub App needs no webhook, and these permissions, all read-only: "Members" of the organization and "Email addresses" of
 the account. Use the redirect URI as its callback URL, generate a client secret, and install the app in the organization.
@@ -586,7 +586,7 @@ Third-party Access.
 
 ### Certificates without an invitation
 
-A blueprint that is "Available without an invitation" gives certificates to people who sign in at
+A blueprint that is "Available without an invitation" gives certificates to collaborators who sign in at
 `https://TINYPKI_HOSTNAME:8443/access` with the provider chosen there:
 
 * **Conditions** limit who gets one: an attribute has to be one of the given values (for lists such as `groups`, any element),
@@ -630,7 +630,7 @@ only unique within one provider.
 | new certificates without an invitation | Turn off "Available without an invitation" in the blueprint |
 | everything through a provider | Delete the provider. Its blueprints then only work with invitations, and pending invitations that require signing in with it are deleted. You choose whether to revoke the certificates its users have; otherwise they work until they expire |
 
-Certificates of panel users are never revoked together with a provider: remove those people on the "Panel users" page.
+Certificates of panel users are never revoked together with a provider: remove those users on the "Panel users" page.
 
 ## Offboarding and access reviews
 
@@ -679,9 +679,9 @@ An operator can't touch panel users, so remove those by hand. The script's own c
 Offboarding gets forgotten sometimes, so compare who has access with who should have it regularly, e.g. every quarter:
 
 * the pages "Panel users", "Accounts" and "Certificates": does everybody there still need it?
-* the identity providers and the conditions of blueprints: do they still let in the right people?
+* the identity providers and the conditions of blueprints: do they still let in the right collaborators?
 
-This lists the accounts with valid certificates, to be compared with the list of your people, by hand or by a script (100 per
+This lists the accounts with valid certificates, to be compared with the list of your collaborators, by hand or by a script (100 per
 page; add `?page_no=2` and so on):
 ```
 curl -fsS --cert offboarding.pem --cacert root_ca.crt "$TINYPKI/api/accounts" |
@@ -716,6 +716,7 @@ With `--deep` it also authenticates to Step CA's admin API as TinyPKI (issuing a
 ## Updating
 
 Versions 4.x can be updated to newer versions 4.x. There is no way to update from versions 1 to 3: install version 4 anew.
+With the database of such a version, `webapp` doesn't start, and says `Can't locate revision identified by ...` in its log.
 
 1. [Make a backup](#backup-and-restore). There is no way back to an older version other than restoring one.
 2. Read what the [new version](https://github.com/tinypki/tinypki/releases) changes.

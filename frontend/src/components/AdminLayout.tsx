@@ -131,7 +131,13 @@ export function AdminLayout() {
                                 <Typography.Text type="secondary" style={{fontSize: 12}}>{ROLES[me.role].label}</Typography.Text>
                             </Flex>
                         </Flex>
-                        <ThemeSwitch/>
+                        <Flex justify="space-between" align="center">
+                            <ThemeSwitch/>
+                            <Typography.Link type="secondary" href="https://github.com/tinypki/tinypki/releases" target="_blank" rel="noreferrer"
+                                             title="TinyPKI's version. Opens the list of releases." style={{fontSize: 12}}>
+                                v{me.version}
+                            </Typography.Link>
+                        </Flex>
                     </Flex>
                 </Flex>
             </Layout.Sider>

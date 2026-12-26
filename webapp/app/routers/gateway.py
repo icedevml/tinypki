@@ -90,7 +90,7 @@ async def route_gateway_authorize(request: Request, hostname: Optional[str] = Qu
 
     if is_new:
         app_logger.info("Access to a service granted", hostname=hostname, client=client, identity=grant.facts.name,
-                        serial_no=grant.facts.serial_no, people=grant.decision.people, groups=grant.decision.groups)
+                        serial_no=grant.facts.serial_no, collaborators=grant.decision.collaborators, groups=grant.decision.groups)
 
     response = Response(status_code=200)
 

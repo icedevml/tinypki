@@ -87,7 +87,7 @@ and work again when the switch is turned off.
 ## `TINYPKI_REQUIRE_CODE`
 
 Every certificate needs a one-time code that TinyPKI sends by e-mail or SMS, in addition to the invitation or to signing in.
-It needs [an SMTP server or Twilio](setup-guide.md#verifying-invited-people); without them, no certificates can be issued, and
+It needs [an SMTP server or Twilio](setup-guide.md#verifying-invited-collaborators); without them, no certificates can be issued, and
 `doctor` reports it.
 
 * **Invitations** can only be created with an e-mail address or a phone number to send a code to. With both, both codes are

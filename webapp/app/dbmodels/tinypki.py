@@ -173,7 +173,7 @@ class ProviderKind(str, Enum):
 
 
 class IdentityProvider(SQLModel, table=True):
-    """An external service that people can sign in with to get a certificate (never to use the panel)."""
+    """An external service that collaborators can sign in with to get a certificate (never to use the panel)."""
     __tablename__ = "identityprovider"
 
     name: str = Field(primary_key=True)
@@ -267,7 +267,7 @@ class VerificationCode(SQLModel, table=True):
 
 
 class AccessGroup(SQLModel, table=True):
-    """People who can use the services that name the group: whoever's certificate meets one of the rules."""
+    """Collaborators who can use the services that name the group: whoever's certificate meets one of the rules."""
     __tablename__ = "accessgroup"
 
     name: str = Field(primary_key=True)
@@ -295,7 +295,7 @@ class Service(SQLModel, table=True):
     foreign_requests: bool = Field(default=False)
 
     # who can use it: normalized identities, and names of access groups. Nobody else
-    people: List[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    collaborators: List[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
     groups: List[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
     # whose certificates count at all; None: provisioners allowed for signing in to the panel
     provisioners: Optional[List[str]] = Field(default=None, sa_column=Column(JSON(none_as_null=True), nullable=True))

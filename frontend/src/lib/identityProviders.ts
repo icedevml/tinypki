@@ -37,7 +37,7 @@ export const PRESETS: Record<string, Preset> = {
     github: {
         label: "GitHub OAuth",
         name: "GitHub",
-        hint: "Create an OAuth app in GitHub: Settings → Developer settings → OAuth Apps. Groups are all the user's organizations; an organization may have to approve the app before it's visible. If you don't need them, remove the scope read:org, the address orgs and the expression for groups: GitHub then doesn't ask people for access to their organizations.",
+        hint: "Create an OAuth app in GitHub: Settings → Developer settings → OAuth Apps. Groups are all the user's organizations; an organization may have to approve the app before it's visible. If you don't need them, remove the scope read:org, the address orgs and the expression for groups: GitHub then doesn't ask collaborators for access to their organizations.",
         settings: {
             ...GITHUB,
             scopes: "user:email read:org",

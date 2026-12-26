@@ -9,7 +9,7 @@ export const ROLES: Record<PanelRole, { label: string; description: string }> = 
     ADMIN: {label: "Administrator", description: "Can do everything, including Step CA's configuration"},
     OPERATOR: {
         label: "Operator",
-        description: "Only everyday work: invites people with the blueprints you choose and revokes their certificates",
+        description: "Only everyday work: invites collaborators with the blueprints you choose and revokes their certificates",
     },
 };
 

@@ -79,7 +79,7 @@ def _check_template(value: str) -> str:
 
 
 class SelfService(BaseModel):
-    provider: str = Field(examples=["GitHub"], description="Identity provider that people sign in with")
+    provider: str = Field(examples=["GitHub"], description="Identity provider that collaborators sign in with")
     conditions: list[Condition] = Field(
         default=[], description="All of them have to be met. Empty: everybody who can sign in with the provider gets "
                                 "a certificate, which is the whole world for public ones such as GitHub")
@@ -245,7 +245,7 @@ def check_available(session: Session, account: Optional[Account], blueprint_name
         if count >= settings.max_certificates:
             raise TinyPKIError(400, TinyPKIErrorReason.CERTIFICATE_LIMIT)
 
-    # Services recognize people by the names in their certificates, so one name can't belong to two people. It doesn't
+    # Services recognize collaborators by the names in their certificates, so one name can't belong to two collaborators. It doesn't
     # matter which provisioner the other certificate is from.
     names = invitation_identities(cn, sans)
     certificates = {c.serial_no for certs in certificates_by_identity(session, names, now, any_provisioner=True).values()

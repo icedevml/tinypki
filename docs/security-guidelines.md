@@ -22,7 +22,7 @@
    reserved names look at the names of an invitation, not at what a template makes of them) and the extension by
    which Step CA recognizes the provisioner of an admin's certificate. With such a certificate and network access
    to Step CA's API, they can act as a super admin. Treat every TinyPKI administrator as someone who controls the
-   CA, give the role only to people you would also give Step CA's super admin to, and keep Step CA's API
+   CA, give the role only to those you would also give Step CA's super admin to, and keep Step CA's API
    unreachable for everyone else (the bundle publishes it on `127.0.0.1` only).
 5. Never expose the `webapp` container's port to anything but the panel's reverse proxy and `dmz`. They authenticate themselves
    and pass the verified client certificate in the `X-TinyPKI-Proxy` header; `webapp` trusts whoever knows the token. The DMZ's
@@ -39,12 +39,12 @@
 8. An identity provider that a blueprint uses for self-service decides who gets certificates and with which names. Its
    administrators, and whoever takes over an account there, can get them without anybody at your side noticing.
    * Set conditions for every provider that isn't your own.
-   * On many services, people choose and change their username and full name themselves. TinyPKI doesn't give a name to a
+   * On many services, users choose and change their username and full name themselves. TinyPKI doesn't give a name to a
      second account while the first one has a valid certificate with it, but after that the name is free. Where it matters
      who somebody is, use `{email}` or `{id}`, which TinyPKI or the provider has verified.
    * Deleting an account at the provider doesn't revoke its certificates; block it in TinyPKI.
 
-   Revoke certificates when people leave, and review regularly who has access:
+   Revoke certificates when collaborators leave, and review regularly who has access:
    [Offboarding and access reviews](setup-guide.md#offboarding-and-access-reviews).
 9. SMS can be intercepted, and phone numbers taken over. A code by SMS protects against a leaked invitation, not against
    somebody determined; prefer signing in with an account that has two-factor authentication.
@@ -56,7 +56,7 @@
     See [Feature switches](feature-switches.md).
 12. [Services behind the reverse proxy](services.md) trust it to tell them who somebody is. Make sure that nobody can connect to
     them past it, and keep their own login unless they use what it tells them: see
-    [Before you publish a service](services.md#before-you-publish-a-service). Publishing a service gives people on the Internet a way into your network, and every TinyPKI administrator can
+    [Before you publish a service](services.md#before-you-publish-a-service). Publishing a service opens a way from the Internet into your network, and every TinyPKI administrator can
     publish anything that `gateway` can reach: if that's too much, limit what this container can connect to with a firewall, or
     set `TINYPKI_DISABLE_GATEWAY`.
 13. Only the extranet needs to be reachable from the Internet. Keep the panel on a VPN or an SSH tunnel, as it is by default: see
@@ -65,9 +65,9 @@
     could still see what passes through it:
     * `caddy-portal` or `dmz`: codes of invitations and keys of certificates that the server generates. They could also exchange
       a certificate signing request for their own;
-    * `caddy-http`: nothing that is secret. It could withhold the CRL or answer with an older one, mislead people who open an
+    * `caddy-http`: nothing that is secret. It could withhold the CRL or answer with an older one, mislead users who open an
       address with `http://`, or get a certificate of a public CA with `http-01` for your hostnames;
-    * `gateway` or `dmz`: they could let anybody into published services, and `gateway` sees everything people do there.
+    * `gateway` or `dmz`: they could let anybody into published services, and `gateway` sees everything collaborators do there.
 
     If that happens, create the containers anew (`docker compose up -d --force-recreate caddy-portal gateway caddy-http dmz`) and
     revoke

@@ -11,7 +11,7 @@ function reason(access: ServiceAccess) {
     }
 
     const reasons = [
-        ...access.people.map((name) => `Allowed by name: ${name}`),
+        ...access.collaborators.map((name) => `Allowed by name: ${name}`),
         ...access.groups.map((name) => `Member of ${name}`),
     ];
     return reasons.length ? reasons.join("; ") : <Empty/>;

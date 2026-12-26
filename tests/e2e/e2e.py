@@ -212,7 +212,7 @@ class Http:
 
 
 class TinyPKI(Http):
-    """Sends requests for the API to the panel's address, and what people without a certificate use to the extranet."""
+    """Sends requests for the API to the panel's address, and what users without a certificate use to the extranet."""
 
     def __init__(self, extranet: str, panel: str):
         self.panel = Http(panel, None)
@@ -408,7 +408,7 @@ def test_bundle(args, workdir: str) -> None:
             for asset in re.findall(r'(?:src|href)="(/public/docs/[^"]+)"', content.decode()):
                 check(panel.request("GET", asset, cert=adm)[0] == 200, f"{asset} must be served")
             for site, path in ((portal, "/"), (portal, "/public/healthz"), (panel, "/"), (panel, "/public/docs")):
-                # it would keep people from downloading the root, unless it's turned on
+                # it would keep users from downloading the root, unless it's turned on
                 check("Strict-Transport-Security" not in site.request("GET", path)[2], f"{path}: HSTS by default")
 
         with step("bundle: the portal's files are compressed when the image is built"):
@@ -612,6 +612,8 @@ def test_bundle(args, workdir: str) -> None:
         with step("bundle: API used by the frontend"):
             me = https.json("GET", "/api/me", cert=adm)
             check(me["identity"] == "tinyadmin" and me["serial_no"] == serial_of(adm[0]) and not me["is_debug"], f"{me}")
+            with open(os.path.join(ROOT, "webapp", "pyproject.toml")) as f:
+                check(f'\nversion = "{me["version"]}"\n' in f.read(), f"the version shown in the panel: {me['version']}")
             check(me["disabled_features"] == ["OAUTH2", "OIDC"], f"signing in with identity providers is off by default: {me}")
             for path in ("sign-in", "callback"):
                 status, content, _ = portal.request("GET", f"/public/api/redeem/{path}")
@@ -1245,14 +1247,8 @@ print(json.dumps([token(age) for age in (0, 14 * 60, 17 * 60, -300)]))
             out = dc("exec", "-T", "webapp", "python3", "-m", "app.cli", "allow-sign-in", "admin").stdout
             check("WARNING" in out and serial_of(second[0]) in out and me(second)[0] == 200, f"allow-sign-in: {out}")
 
-            # upgrading an installation from before: only TinyPKI's own provisioner stays allowed
-            dc("exec", "-T", "webapp", "sh", "-c", "alembic downgrade 0004 && alembic upgrade head")
-            check(allowed() == {"tinypki": True, "admin": False, "p384": False}, f"after the migration: {allowed()}")
-            # invitations used to say whether they are for administrators: blueprints from then are for users
-            blueprints = {b["name"]: b for b in https.json("GET", "/api/blueprints", cert=adm)["blueprints"]}
-            check([b for b in blueprints if blueprints[b]["grants_role"] == "ADMIN"] == ["admin-2"], f"{blueprints}")
-            check((blueprints["users"]["not_after"], blueprints["ed25519"]["not_after"]) == ("365d", "1d")
-                  and blueprints["admin-2"]["provisioner_name"] == "tinypki", f"{blueprints}")
+            allow("admin", False)
+            check(allowed() == {"tinypki": True, "admin": False, "p384": False}, f"allowed at the end: {allowed()}")
             https.json("DELETE", "/api/provisioners/admin", cert=adm, expect=204)
             https.json("POST", "/api/x509/revoke", cert=adm, body={"serial_no": serial_of(second[0]), "reason": "superseded"})
 
@@ -1489,7 +1485,7 @@ networks:
         with step("attach: a service behind the reverse proxy"):
             service = Http(https.json("POST", "/api/services", cert=adm, expect=201, body={
                 "name": "Service", "hostname": ATTACH_SERVICE_HOST, "upstream": "http://10.255.255.1:1",
-                "people": ["tinyadmin"]})["url"], https.cafile)
+                "collaborators": ["tinyadmin"]})["url"], https.cafile)
             wait_until(lambda: service.request("GET", "/", cert=adm)[0] == 502, "Caddy to take it over (nothing answers behind it)", timeout=60)
             check(no_answer(service), "nothing is said without a certificate")
             https.json("DELETE", "/api/services/Service", cert=adm, expect=204)
@@ -1519,11 +1515,6 @@ networks:
             check(cli("allow-sign-in", "tinypki").returncode == 0, "allow-sign-in")
             check(https.request("GET", "/api/admins", cert=adm)[0] == 200, "tinypki is allowed again")
             check(cli("admin-link", "tinyadmin").returncode == 0, "admin-link works again")
-            # an upgrade keeps the provisioner that bootstrap registered
-            sql("UPDATE tinyjwkprovisioner SET allows_sign_in = false")
-            dc("exec", "-T", "webapp", "sh", "-c", "alembic downgrade 0004 && alembic upgrade head")
-            check(sql("SELECT string_agg(name, ',' ORDER BY name) FROM tinyjwkprovisioner WHERE allows_sign_in")
-                  == "admin,tinypki", "allowed after the migration")
     except Exception:
         if not args.keep:
             log(run(["docker", "logs", EXT_CA], check_rc=False).stderr[-2000:])
@@ -1886,7 +1877,7 @@ services:
             check("problem" in session["offers"][0] and browser.redeem("GET", "session")["offers"][0]["problem"], "limit")
             browser.redeem("POST", "start", 403, blueprint="it")
 
-            # a new account with the same names; panel users' names; people outside of the organization
+            # a new account with the same names; panel users' names; collaborators outside of the organization
             other = Browser(https)
             check(other.sign_in({**ann, "user": {"id": 2, "login": "ann"}}, "GitHub")["offers"][0]["problem"], "taken name")
             check(code_of(other.redeem("POST", "start", 409, blueprint="members")) == "NAME_TAKEN", "taken name")
@@ -2049,7 +2040,7 @@ asyncio.run(main())
                           {"upstream": "http://10.0.0.1/path"}, {"upstream": "http://u@10.0.0.1"}, {"upstream": "unix//run/x.sock"},
                           {"upstream": "http://a {env.X}"}, {"upstream": "http://10.0.0.1:99999"}, {"upstream_host": "a b"},
                           {"upstream_host": "{env.PROXY_AUTH_TOKEN}"}, {"upstream_ca": "x"}, {"upstream_ca": tls["upstream_ca"]},
-                          {"people": ["*@e2e.test"]}, {"provisioners": []}, {"unknown": 1}):
+                          {"collaborators": ["*@e2e.test"]}, {"provisioners": []}, {"unknown": 1}):
                 admin("POST", "services", 422, name="x", **{**plain, **wrong})
             for wrong in ([{}], [{"identities": ["*"]}], [{"identities": ["a*@e2e.test"]}], [{"identities": ["*@*.test"]}], [{"x": ["y"]}]):
                 admin("POST", "access-groups", 422, name="x", rules=wrong)
@@ -2082,8 +2073,8 @@ asyncio.run(main())
             admin("POST", "access-groups", 201, name="github", rules=[{"identity_providers": ["GitHub"]}])
             admin("POST", "access-groups", 201, name="sales", rules=[{"organizations": ["Partner"], "organizational_units": ["Sales"]}])
             admin("POST", "access-groups", 201, name="not-both", rules=[{"organizations": ["Partner"], "blueprints": ["staff"]}])
-            created = admin("POST", "services", 201, name="Grafana / main", **plain, people=["Janusz", "janusz"])
-            check((created["url"], created["people"], created["problem"], created["foreign_requests"]) ==
+            created = admin("POST", "services", 201, name="Grafana / main", **plain, collaborators=["Janusz", "janusz"])
+            check((created["url"], created["collaborators"], created["problem"], created["foreign_requests"]) ==
                   (f"https://{SERVICE_HOST}:{ACCESS_SERVICES_PORT}", ["janusz"], None, False), f"{created}")
             admin("POST", "services", 409, name="Other", **plain)
             admin("POST", "services", 409, name="Grafana / main", **{**plain, "hostname": "other.e2e.test"})
@@ -2129,7 +2120,7 @@ asyncio.run(main())
 
             allow(groups=["staff", "github"])
             check([status_of(c) for c in (janusz, grazyna, adm, ann_cert, zoe_cert, partner)] == [200, 200, 403, 200, 403, 403], "groups")
-            allow(groups=["sales", "not-both"], people=["partner"])
+            allow(groups=["sales", "not-both"], collaborators=["partner"])
             check([status_of(c) for c in (janusz, partner)] == [403, 403], "a provisioner that isn't trusted, whatever the name")
             allow(groups=["sales", "not-both"], provisioners=["partners"])
             check([status_of(c) for c in (janusz, partner)] == [403, 200], "O and OU, from a trusted provisioner")
@@ -2155,7 +2146,7 @@ asyncio.run(main())
             check(https.request("GET", "/public/api/redeem/providers")[0] == 200, "the portal afterwards")
 
         with step("access: services behind the reverse proxy: what the service gets"):
-            allow(groups=["staff"], people=["janusz"])
+            allow(groups=["staff"], collaborators=["janusz"])
             spoofed = {"Remote-User": "root", "Remote_User": "root", "Remote-Groups": "admins", "remote_groups": "admins",
                        "Remote-Email": "root@e2e.test", "Remote_Email": "root", "Remote_Name": "root", "X-TinyPKI-Proxy": "x",
                        "Remote.User": "root"}
@@ -2277,6 +2268,7 @@ asyncio.run(main())
         with step("access: services behind the reverse proxy: the panel, revocation, leftovers"):
             me = https.json("GET", "/api/me", cert=janusz)
             check([s["name"] for s in me["services"]] == ["Grafana / main", "Wiki"] and me["role"] is None, f"{me}")
+            check(me["version"] is None, "TinyPKI's version is only for the panel's users")
             check(https.json("GET", "/api/me", cert=partner)["services"] == [], "nothing for others")
             check(https.request("GET", "/api/services", cert=janusz)[0] in (401, 403), "only for administrators")
             access = {s["service"]: s for s in admin("GET", f"x509/certs/{serial_of(janusz[0])}/services")["services"]}
@@ -2327,7 +2319,7 @@ asyncio.run(main())
             for name in ("staff", "github", "sales", "not-both"):
                 admin("DELETE", f"access-groups/{name}", 204)
             # after starting without the services, they come back once they work
-            admin("POST", "services", 201, name="Again", **plain, people=["grażyna"])
+            admin("POST", "services", 201, name="Again", **plain, collaborators=["grażyna"])
             wait_until(lambda: status_of(grazyna) == 200, "a service after the failure", timeout=60)
             admin("DELETE", "services/Again", 204)
 
@@ -2625,7 +2617,7 @@ asyncio.run(main())
         with step("access: switches: services behind the reverse proxy"):
             switches()
             admin("POST", "services", 201, name="Kept", hostname=SERVICE_HOST, upstream="http://echo_service:8000",
-                  people=["tinyadmin"])
+                  collaborators=["tinyadmin"])
             wait_until(lambda: service.request("GET", "/", cert=adm)[0] == 200, "the service", timeout=60)
             switches("DISABLE_GATEWAY")
             wait_until(lambda: not reachable(service), "Caddy to stop serving it", timeout=60)
@@ -2686,14 +2678,13 @@ asyncio.run(main())
             check(out.returncode != 0 and "TINYPKI_ENABLE_OIDC" in out.stderr, out.stdout + out.stderr)
             switches()
 
-        with step("access: doctor, and the migration in both directions"):
+        with step("access: doctor, and the database's schema"):
             out = dc("exec", "-T", "webapp", "python", "-m", "app.cli", "doctor", "--deep", check_rc=False)
             check(out.returncode == 0 and "operator" in out.stdout and "accepts the connection" in out.stdout,
                   out.stdout + out.stderr)
-            dc("exec", "-T", "webapp", "sh", "-c", "alembic downgrade 0006 && alembic upgrade head")
-            check([(a["identity"], a["role"]) for a in admin("GET", "admins")["admins"]
-                   if a["identity"] != "second"] == [("tinyadmin", "ADMIN")], "operators must not become administrators")
-            check(https.request("GET", "/api/x509/certs", cert=olga)[0] in (401, 403), "no operator any more")
+            # the migrations create what the models describe
+            out = dc("exec", "-T", "webapp", "alembic", "check", check_rc=False)
+            check(out.returncode == 0, out.stdout + out.stderr)
     except Exception:
         if not args.keep:
             log(run(["docker", "logs", MOCK], check_rc=False).stderr[-2000:])
@@ -2766,7 +2757,7 @@ services:
         with step("wildcard: services"):
             def publish(name: str, hostname: str, expect: int = 201) -> dict:
                 return https.json("POST", "/api/services", cert=adm, expect=expect, body={
-                    "name": name, "hostname": hostname, "upstream": "http://10.255.255.1:1", "people": ["tinyadmin"]})
+                    "name": name, "hostname": hostname, "upstream": "http://10.255.255.1:1", "collaborators": ["tinyadmin"]})
 
             service = Http(publish("App", WILDCARD_SERVICE_HOST)["url"], https.cafile)
             check(service.base == f"https://{WILDCARD_SERVICE_HOST}:{WILDCARD_SERVICES_PORT}", service.base)

@@ -18,7 +18,7 @@ export interface Me {
     /** null: the certificate is valid, but doesn't give access to the panel. */
     role: PanelRole | null;
     landing_url: string | null;
-    /** Where people get certificates and find their services. */
+    /** Where collaborators get certificates and find their services. */
     portal_url: string | null;
     /** null for those without access to the panel. */
     panel_url: string | null;
@@ -27,6 +27,8 @@ export interface Me {
     disabled_features: Feature[];
     /** No certificate is issued without a one-time code sent by e-mail or SMS. */
     code_required: boolean;
+    /** TinyPKI's version; null for those without access to the panel. */
+    version: string | null;
     is_debug: boolean;
 }
 
@@ -500,7 +502,7 @@ export interface ServiceSettings {
     send_identity: boolean;
     /** Whether other websites can change something in it through the browser of somebody with access. */
     foreign_requests: boolean;
-    people: string[];
+    collaborators: string[];
     groups: string[];
     /** null: the ones allowed for signing in to the panel. */
     provisioners: string[] | null;
@@ -519,6 +521,6 @@ export interface ServiceAccess {
     enabled: boolean;
     allowed: boolean;
     trusted_provisioner: boolean;
-    people: string[];
+    collaborators: string[];
     groups: string[];
 }

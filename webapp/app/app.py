@@ -24,6 +24,7 @@ from .stepapi.ca_fingerprint import write_ca_bundle
 from .internal.exc import TinyPKIError, TinyPKIErrorReason
 from .routers import public_api_proxy, public_api_redeem, api_x509, api_blueprints, api_invitations, api_admins, \
     api_accounts, api_identity_providers, api_provisioners, api_services, api_session, api_step_ca, gateway, public_docs
+from .version import VERSION
 
 
 setup_logging(json_logs=LOG_JSON_FORMAT, log_level=LOG_LEVEL)
@@ -67,7 +68,7 @@ app = FastAPI(
     title="TinyPKI",
     description="API of TinyPKI, a self-hosted mTLS gateway with its own certificate authority, based on Step CA: certificates and their "
                 "revocation, invitations and self-service, access to published services, and Step CA's configuration.",
-    version="4.0.0",
+    version=VERSION,
     # served by routers/public_docs.py, from files in the image
     docs_url=None,
     redoc_url=None,
@@ -104,7 +105,7 @@ async def check_client_cert(request: Request, call_next):
 
 
 async def authenticate(request: Request, call_next):
-    # the gateway asks about people who mostly have no access to the panel
+    # the gateway asks about collaborators who mostly have no access to the panel
     if is_public_path(request) or request.scope["path"] == GATEWAY_PATH:
         return await call_next(request)
 

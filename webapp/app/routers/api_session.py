@@ -13,6 +13,7 @@ from ..indexer import indexer
 from ..internal.access import ME_PATH, operator_access
 from ..internal.features import DISABLED, Feature
 from ..internal.gateway import certificate_facts, decide_all, service_url
+from ..version import VERSION
 
 router = APIRouter()
 
@@ -33,7 +34,7 @@ class MeResponse(BaseModel):
     landing_url: Optional[str] = Field(examples=[None], description="TINYPKI_LANDING_URL: where to go without access to "
                                                                     "the panel")
     portal_url: Optional[str] = Field(examples=["https://pki.example.com"],
-                                      description="Where people get certificates and find their services")
+                                      description="Where collaborators get certificates and find their services")
     panel_url: Optional[str] = Field(examples=["https://pki-admin.example.lan:8443"],
                                      description="Only for those with access to the panel")
     services: list[AvailableService] = Field(description="Services behind the reverse proxy that the certificate gives access to")
@@ -42,6 +43,7 @@ class MeResponse(BaseModel):
                                    "that would use them are refused with FEATURE_DISABLED")
     code_required: bool = Field(examples=[False], description="TINYPKI_REQUIRE_CODE: no certificate is issued without a "
                                                               "one-time code sent by e-mail or SMS")
+    version: Optional[str] = Field(examples=["4.0.0"], description="TinyPKI's version, only for those with access to the panel")
     is_debug: bool = Field(examples=[False], description="Authentication is disabled (UNSAFE_OVERRIDE_CLIENT_CN); never in production")
 
 
@@ -83,6 +85,7 @@ def route_api_me(request: Request, session: Session = Depends(get_session)) -> M
         # of no concern to those without access to the panel
         disabled_features=sorted(DISABLED) if client["role"] else [],
         code_required=REQUIRE_CODE and bool(client["role"]),
+        version=VERSION if client["role"] else None,
         is_debug=request.state.is_debug,
     )
 

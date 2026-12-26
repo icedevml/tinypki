@@ -78,7 +78,7 @@ export default function Accounts() {
     return (
         <Page
             title="Accounts"
-            description="People who got a certificate, or entered a one-time code, after signing in with an identity provider. Deleting their account there doesn't affect certificates they already have: block them here."
+            description="Collaborators who got a certificate, or entered a one-time code, after signing in with an identity provider. Deleting their account there doesn't affect certificates they already have: block them here."
             actions={<Input.Search allowClear placeholder="Search by name or e-mail" aria-label="Search accounts"
                                    onSearch={(value) => {
                                        setSearch(value);

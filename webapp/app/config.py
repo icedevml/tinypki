@@ -160,14 +160,14 @@ def get_env_url(name: str) -> str | None:
     return (url.removesuffix(":443") if url.startswith("https://") else url) or None
 
 
-# The extranet: the portal, where people get their certificates, e.g. https://pki.example.com. Used in invitation links, as
-# the address that identity providers send people back to, and as the CRL distribution point in certificates issued through
+# The extranet: the portal, where collaborators get their certificates, e.g. https://pki.example.com. Used in invitation links, as
+# the address that identity providers send users back to, and as the CRL distribution point in certificates issued through
 # TinyPKI's managed provisioner
 TINYPKI_PUBLIC_URL = get_env_url("TINYPKI_PUBLIC_URL")
 # The panel and the API, which only administrators and operators need to reach
 TINYPKI_ADMIN_URL = get_env_url("TINYPKI_ADMIN_URL") or TINYPKI_PUBLIC_URL
 
-# Where people are sent whose certificate is valid, but doesn't give access to the panel, e.g. an intranet's home page
+# Where collaborators are sent whose certificate is valid, but doesn't give access to the panel, e.g. an intranet's home page
 TINYPKI_LANDING_URL = get_env_var("TINYPKI_LANDING_URL")
 
 if TINYPKI_LANDING_URL and not re.match(r"^https?://", TINYPKI_LANDING_URL):

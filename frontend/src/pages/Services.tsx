@@ -16,7 +16,7 @@ import {settingsOf, toServiceSettings} from "../lib/gateway";
 type FormValues = ServiceSettings & { name: string };
 
 const NEW_SERVICE = {
-    enabled: true, send_identity: false, foreign_requests: false, people: [], groups: [], provisioners: null, upstream_host: null,
+    enabled: true, send_identity: false, foreign_requests: false, collaborators: [], groups: [], provisioners: null, upstream_host: null,
     upstream_ca: null,
 };
 
@@ -27,7 +27,7 @@ function ServiceForm({service, onSaved}: { service: Service | null; onSaved: () 
     const save = useSaveService();
     const [form] = Form.useForm<FormValues>();
     const upstream = Form.useWatch("upstream", form);
-    const people = Form.useWatch("people", form);
+    const collaborators = Form.useWatch("collaborators", form);
     const chosen = Form.useWatch("groups", form);
     const trusted = Form.useWatch("provisioners", form);
     const acme = provisioners?.filter((o) => o.type === "ACME" && trusted?.includes(o.name)).map((o) => o.name) ?? [];
@@ -53,7 +53,7 @@ function ServiceForm({service, onSaved}: { service: Service | null; onSaved: () 
         <Form<FormValues> form={form} layout="vertical" onFinish={() => submit(form.getFieldsValue(true) as FormValues)}
                           initialValues={service ? {name: service.name, ...settingsOf(service)} : NEW_SERVICE}>
             <Form.Item name="name" label="Name" rules={[{required: true, whitespace: true}]}
-                       extra="People see it in the list of their services.">
+                       extra="Collaborators see it in the list of their services.">
                 <Input disabled={!!service} autoComplete="off" placeholder="Grafana"/>
             </Form.Item>
             <Form.Item name="hostname" label="Public hostname" rules={[{required: true, whitespace: true}]}
@@ -71,10 +71,10 @@ function ServiceForm({service, onSaved}: { service: Service | null; onSaved: () 
                        extra={groups?.length === 0 && <>Create one on the page <Link to="/access-groups">Access groups</Link>.</>}>
                 <Select mode="multiple" options={groups?.map(({name}) => ({value: name, label: name}))}/>
             </Form.Item>
-            <Form.Item name="people" label="People" extra="Common names, or DNS names or e-mail addresses in their certificates. Enter adds one.">
+            <Form.Item name="collaborators" label="Collaborators" extra="Common names, or DNS names or e-mail addresses in their certificates. Enter adds one.">
                 <Select mode="tags" open={false} suffixIcon={null} tokenSeparators={[","]} placeholder="janusz"/>
             </Form.Item>
-            {!people?.length && !chosen?.length && (
+            {!collaborators?.length && !chosen?.length && (
                 <Alert type="info" showIcon style={{marginBottom: 24}} title="Nobody can use the service until you choose somebody"/>
             )}
             <Collapse style={{marginBottom: 24}} items={[{
@@ -88,7 +88,7 @@ function ServiceForm({service, onSaved}: { service: Service | null; onSaved: () 
                                description="ACME gives certificates to everybody who controls a DNS name. Only allow names that you control."/>
                     )}
                     <Form.Item name="send_identity" valuePropName="checked" label="Tell the service who it is"
-                               extra="In the headers Remote-User, Remote-Name, Remote-Email and Remote-Groups. Only for a service that signs people in with them, and that nobody can reach past the reverse proxy.">
+                               extra="In the headers Remote-User, Remote-Name, Remote-Email and Remote-Groups. Only for a service that signs users in with them, and that nobody can reach past the reverse proxy.">
                         <Switch/>
                     </Form.Item>
                     <Form.Item name="foreign_requests" valuePropName="checked" label="Accept requests from other websites"
@@ -152,10 +152,10 @@ export default function Services() {
         {title: "Internal address", dataIndex: "upstream", render: (url: string) => <Typography.Text className="mono">{url}</Typography.Text>},
         {
             title: "Who can use it", key: "access",
-            render: (_, o) => o.groups.length || o.people.length ? (
+            render: (_, o) => o.groups.length || o.collaborators.length ? (
                 <Flex gap={4} wrap>
                     {o.groups.map((name) => <Tag key={name} color="blue" style={{margin: 0}}>{name}</Tag>)}
-                    {o.people.map((name) => <Tag key={name} style={{margin: 0}}>{name}</Tag>)}
+                    {o.collaborators.map((name) => <Tag key={name} style={{margin: 0}}>{name}</Tag>)}
                 </Flex>
             ) : "Nobody",
         },
@@ -178,7 +178,7 @@ export default function Services() {
     ];
 
     return (
-        <Page title="Services" description="Internal websites that people can use from anywhere with their certificate. TinyPKI's reverse proxy checks every request, so revoking a certificate ends the access at once."
+        <Page title="Services" description="Internal websites that collaborators can use from anywhere with their certificate. TinyPKI's reverse proxy checks every request, so revoking a certificate ends the access at once."
               actions={
                   <Button type="primary" icon={<PlusOutlined/>} disabled={turnedOff}
                           onClick={() => setEditing({open: true, service: null})}>

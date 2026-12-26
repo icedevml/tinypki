@@ -1,9 +1,10 @@
 # Services behind the reverse proxy
 
-People often need a certificate to get to something: Grafana, a wiki, an internal application. A reverse proxy only for this
-(the Caddy called `gateway`, see [Panel and extranet](setup-guide.md#panel-and-extranet)) can publish such services, also to the Internet, and let in only people whose certificate gives them access. They get
-the certificate from an invitation or by signing in, and open `https://grafana.example.com` in the same browser. No VPN is
-needed, and the services don't need to know anything about certificates.
+Collaborators often need a certificate to get to something: Grafana, a wiki, an internal application. A reverse proxy only for this
+(the Caddy called `gateway`, see [Panel and extranet](setup-guide.md#panel-and-extranet)) can publish such services, also to the
+Internet, and let in only collaborators whose certificate gives them access. They get the certificate from an invitation or by signing
+in, and open `https://grafana.example.com` in the same browser. No VPN is needed, and the services don't need to know anything about
+certificates.
 
 Every request is checked, not just the first one:
 
@@ -14,7 +15,7 @@ Every request is checked, not just the first one:
 3. Only then does the service get the request.
 
 Who gets in depends on the whole hostname, never on the path. Programs often disagree about what a path like `/public/..;/admin`
-means, and rules for paths have been bypassed that way in many reverse proxies. If a part of an application is for other people,
+means, and rules for paths have been bypassed that way in many reverse proxies. If a part of an application is for other collaborators,
 publish it under a hostname of its own.
 
 If TinyPKI doesn't answer, or doesn't know the latest revocations, nobody gets in. Whoever isn't named explicitly has no
@@ -27,11 +28,11 @@ Only services that speak HTTP can be published, WebSocket included. SSH, RDP and
 1. Add its hostname to DNS, with the same address as `TINYPKI_HOSTNAME`. It has to be a name of its own; a path of
    TinyPKI's address isn't possible. Services are on port `443`, unless you
    [change it](setup-guide.md#ports).
-2. Create a group under "Access groups", for example `staff`, unless you only want to name single people.
+2. Create a group under "Access groups", for example `staff`, unless you only want to name individual collaborators.
 3. Under "Services", choose "Publish service" and enter:
    * **Public hostname**, for example `grafana.example.com`,
    * **Internal address**, for example `http://10.0.0.5:3000`: how Caddy reaches the service,
-   * the groups and people who can use it.
+   * the groups and collaborators who can use it.
 
 After a few seconds it's available. If not, "Not published" in the list says why, and otherwise
 `docker compose logs gateway`.
@@ -85,13 +86,13 @@ service, whose name becomes public that way, or a wildcard one for all of them. 
 
 The reverse proxy keeps everybody without a certificate away. It doesn't make up for what a service itself does without:
 
-* **Keep the service's own login**, unless it signs people in with the headers [below](#who-somebody-is). Without either, everybody
+* **Keep the service's own login**, unless it signs users in with the headers [below](#who-somebody-is). Without either, everybody
   who can use the service is its administrator, and nobody knows who did what. It also protects from
   [other websites](#requests-from-other-websites) in cases that the reverse proxy can't recognize.
 * **Finish its setup first**, and change its default password. Otherwise the first visitor can become its administrator.
-* **Tell it the address of the reverse proxy**, usually as a "trusted proxy", so that it takes people's addresses from
-  `X-Forwarded-For`. Otherwise it sees everybody under one address, and a private one: it may take them all for people in your
-  own network and let them do more, or lock everybody out after the wrong passwords of one person. Enter exactly this address,
+* **Tell it the address of the reverse proxy**, usually as a "trusted proxy", so that it takes the users' addresses from
+  `X-Forwarded-For`. Otherwise it sees everybody under one address, and a private one: it may take them all for users in your
+  own network and let them do more, or lock everybody out after the wrong passwords of one user. Enter exactly this address,
   never a whole network. If you use fail2ban, exclude it there.
 * **Don't open a second way in** for webhooks, public links or mobile applications that can't use a client certificate. If you
   need one, let only these paths through.
@@ -137,7 +138,7 @@ has conditions, which **all** have to be met; one of the values is enough for a 
 | Organization (O), organizational unit (OU) | the certificate's subject |
 | Provisioner | a certificate issued through it |
 
-**Prefer blueprints.** A blueprint for each kind of people, for example `employees` and `contractors`, says who somebody is at
+**Prefer blueprints.** A blueprint for each kind of collaborator, for example `employees` and `contractors`, says who somebody is at
 the moment they are invited, and they can't choose it. O and OU don't work well for this: they are set in a
 [provisioner's template](setup-guide.md#certificate-templates), so everybody with a certificate from that provisioner has the same ones.
 
@@ -153,12 +154,12 @@ A name only means something if not everybody can get a certificate with it. That
 provisioners allowed for signing in to the panel, by default `tinypki`. Others, such as ACME provisioners, have to be chosen for each
 service under "Accepted provisioners". With ACME, whoever controls a DNS name gets a certificate for it.
 
-[Operators](setup-guide.md#panel-users) choose the names in the certificates they invite people to. If a service names people, an operator
-can invite somebody under such a name. If that isn't acceptable, use groups with blueprints that aren't available to operators.
+[Operators](setup-guide.md#panel-users) choose the names in the certificates they invite collaborators to. If a service names
+collaborators, an operator can invite somebody under such a name. If that isn't acceptable, use groups with blueprints that aren't available to operators.
 
 ## Who somebody is
 
-A service gets these headers if you turn on "Tell the service who it is". Do so only for a service that signs people in with them; the
+A service gets these headers if you turn on "Tell the service who it is". Do so only for a service that signs users in with them; the
 others don't need to know.
 
 | Header | |
@@ -168,8 +169,8 @@ others don't need to know.
 | `Remote-Email` | the first e-mail address in the certificate, in lower case |
 | `Remote-Groups` | this service's access groups that the person belongs to, separated by commas |
 
-Headers without a value are left out. Values are UTF-8. Caddy removes these headers from what people send themselves, so the
-service can use them to sign people in without a password. That includes other spellings of
+Headers without a value are left out. Values are UTF-8. Caddy removes these headers from what clients send themselves, so the
+service can use them to sign users in without a password. That includes other spellings of
 the names, such as `Remote_User`. It also removes what other reverse proxies would tell a service, such as `Forwarded`, `X-Real-IP`,
 `X-Original-URL` or `X-SSL-Client-Cert`, and headers with which some of them say who the user is, such as `X-User-Email` or
 `Tailscale-User-Login`. The client's address, as Caddy sees it, is in `X-Forwarded-For`. For Grafana:
@@ -179,7 +180,7 @@ GF_AUTH_PROXY_HEADER_NAME=Remote-User
 GF_AUTH_PROXY_HEADERS=Name:Remote-Name Email:Remote-Email
 # the address of the reverse proxy: nobody else can say who they are
 GF_AUTH_PROXY_WHITELIST=172.30.0.250
-# otherwise Grafana doesn't check where a request comes from if people sign in this way
+# otherwise Grafana doesn't check where a request comes from if users sign in this way
 GF_SECURITY_CSRF_ALWAYS_CHECK=true
 # signing in with a password would still work, also as admin with the default one
 GF_SECURITY_ADMIN_PASSWORD=<something long and random>
@@ -187,10 +188,10 @@ GF_AUTH_BASIC_ENABLED=false
 GF_AUTH_DISABLE_LOGIN_FORM=true
 ```
 
-If a service signs people in with these headers:
+If a service signs users in with these headers:
 
 * Use exactly these names. A header that isn't in the table comes from the client, if at all, who can put anybody's name in it.
-* **The name is the account.** Whoever has a certificate for `admin` is `admin` there. Don't let people choose their names
+* **The name is the account.** Whoever has a certificate for `admin` is `admin` there. Don't let collaborators choose their names
   themselves: in blueprints for self-service, `{email}` is better than `{name}` or `{username}`.
 * Somebody who is named directly, and isn't in any of the service's groups, has no `Remote-Groups`. If the service decides
   about permissions by group, give access to groups only: some take a missing header for "everything is allowed".
@@ -209,11 +210,11 @@ affected.
   another service, turn on "Accept requests from other websites" for this service. It then has to protect itself.
 * Links from other websites work, so a service that changes something with a plain link (`GET`) isn't protected from it.
 
-## What people see
+## What collaborators see
 
 * **Without a certificate**, or with an expired one or one of another CA: nothing. The TLS handshake fails, and the browser shows
   an error of its own.
-  Whoever scans your addresses doesn't learn what the service is, or how to get in. Tell people to get their certificate at
+  Whoever scans your addresses doesn't learn what the service is, or how to get in. Tell collaborators to get their certificate at
   `https://TINYPKI_HOSTNAME:8443/access` first, and to restart the browser after installing it: browsers remember that no
   certificate was chosen.
 * **With a certificate that gives no access**: a page that says who they are and which service it is.
@@ -230,7 +231,7 @@ there was no certificate aren't in it.
   [wildcard certificate](setup-guide.md#public-ca-with-dns-01), at least names that don't exist look the same. The service itself gets no request from them.
 * A client can send headers after the body of a request ("trailers"), and Caddy passes them on, whatever their names are. Nearly all
   programs keep them apart from the headers. Don't let a service merge them, e.g. with `MergeTrailers` in Apache.
-* Without [`TINYPKI_IPV6`](setup-guide.md#ipv6), people who connect over IPv6 appear in `X-Forwarded-For` with a private address of
+* Without [`TINYPKI_IPV6`](setup-guide.md#ipv6), users who connect over IPv6 appear in `X-Forwarded-For` with a private address of
   Docker's. A service that allows more in the local network, such as Home Assistant with `trusted_networks`, would count them in.
 * Connections can only be upgraded to WebSocket, not to other protocols, such as `h2c`.
 * An open WebSocket isn't checked again until it's closed, which Caddy does after an hour. After revoking a certificate, existing

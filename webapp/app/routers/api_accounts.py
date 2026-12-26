@@ -85,7 +85,7 @@ AccountId = Annotated[int, Path(examples=[7])]
 @operator_access
 async def route_api_block_account(account_id: AccountId, request: Request, session: Session = Depends(get_session)):
     """
-    For people who have left: deleting their account at the identity provider doesn't affect certificates that exist. The
+    For collaborators who have left: deleting their account at the identity provider doesn't affect certificates that exist. The
     account can't get new ones, and all of its valid certificates are revoked (reason: affiliationChanged). If that fails, it
     stays blocked and the request can be repeated. Operators can't block accounts that have certificates of panel users.
     """

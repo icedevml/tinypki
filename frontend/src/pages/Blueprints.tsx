@@ -200,10 +200,10 @@ function BlueprintForm({blueprint, onSaved}: { blueprint: Blueprint | null; onSa
                 {({getFieldValue}) => getFieldValue("grants_role") === "NONE" && <>
                     <Form.Item name="available_to_operators" valuePropName="checked"
                                extra="Without it, only administrators can.">
-                        <Checkbox>Operators can invite people with it</Checkbox>
+                        <Checkbox>Operators can invite collaborators with it</Checkbox>
                     </Form.Item>
                     <Form.Item name="self_service_on" valuePropName="checked"
-                               extra="People sign in with an identity provider and get a certificate on their own. Invitations still work.">
+                               extra="Collaborators sign in with an identity provider and get a certificate on their own. Invitations still work.">
                         <Checkbox>Available without an invitation</Checkbox>
                     </Form.Item>
                     {getFieldValue("self_service_on") && <SelfServiceFields/>}
@@ -270,7 +270,7 @@ export default function Blueprints() {
                 <Flex gap={6} wrap align="center">
                     {name}<RoleTag role={o.grants_role}/>
                     {o.available_to_operators && (
-                        <Tooltip title="Operators can invite people with it"><Tag style={{margin: 0}}>Operators</Tag></Tooltip>
+                        <Tooltip title="Operators can invite collaborators with it"><Tag style={{margin: 0}}>Operators</Tag></Tooltip>
                     )}
                     {o.self_service && (
                         <Tooltip title="Available without an invitation, after signing in with this provider">

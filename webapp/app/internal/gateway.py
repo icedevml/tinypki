@@ -148,12 +148,12 @@ def meets(rule: Rule, facts: Facts) -> bool:
 class Decision:
     trusted: bool
     # the certificate's identities that the service names itself, and its groups that the certificate belongs to
-    people: tuple[str, ...] = ()
+    collaborators: tuple[str, ...] = ()
     groups: tuple[str, ...] = ()
 
     @property
     def allowed(self) -> bool:
-        return self.trusted and bool(self.people or self.groups)
+        return self.trusted and bool(self.collaborators or self.groups)
 
 
 def decide(service: Service, groups: dict[str, list[Rule]], default_provisioners: Iterable[str], facts: Facts) -> Decision:
@@ -164,7 +164,7 @@ def decide(service: Service, groups: dict[str, list[Rule]], default_provisioners
 
     return Decision(
         trusted=True,
-        people=tuple(i for i in dict.fromkeys(facts.identities) if i in service.people),
+        collaborators=tuple(i for i in dict.fromkeys(facts.identities) if i in service.collaborators),
         groups=tuple(g for g in service.groups if any(meets(rule, facts) for rule in groups.get(g, ()))),
     )
 

@@ -44,7 +44,7 @@ themselves, so there is no need to edit `/etc/hosts`.
    fingerprint with the one printed in the bootstrap box.
 3. Install the root certificate as a trusted CA and the administrator certificate as a client certificate
    in your browser/system.
-4. Visit https://admin.tinypki.localhost:14443/ for the panel. It has an address of its own, apart from the one where people
+4. Visit https://admin.tinypki.localhost:14443/ for the panel. It has an address of its own, apart from the one where collaborators
    get certificates: see [Panel and extranet](setup-guide.md#panel-and-extranet).
 5. To issue certificates for regular users or devices, create another blueprint first: everyone invited with `admin`
-   becomes an administrator of the panel. See [Inviting people](setup-guide.md#inviting-people).
+   becomes an administrator of the panel. See [Inviting collaborators](setup-guide.md#inviting-collaborators).

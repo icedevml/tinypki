@@ -134,7 +134,7 @@ describe("durations", () => {
         expect(splitDuration("1h30m0s")).toEqual({amount: 90, unit: "m"});
     });
 
-    it("writes them for people", () => {
+    it("writes them out", () => {
         expect(["17760h0m0s", "24h", "5m0s", "30s", "1y", "2y", "?"].map(formatDuration))
             .toEqual(["740 days", "24 hours", "5 minutes", "30 seconds", "1 year", "2 years", "?"]);
     });
@@ -271,7 +271,7 @@ describe("services behind the reverse proxy", () => {
     it("cleans the settings of a service", () => {
         const settings = {
             hostname: " a.example.com ", upstream: "http://10.0.0.5", upstream_host: " ", upstream_ca: "PEM", enabled: true,
-            send_identity: true, foreign_requests: true, people: [], groups: ["staff"], provisioners: [],
+            send_identity: true, foreign_requests: true, collaborators: [], groups: ["staff"], provisioners: [],
         };
         expect(toServiceSettings(settings)).toMatchObject({
             hostname: "a.example.com", upstream_host: null, upstream_ca: null, provisioners: null, send_identity: true,

@@ -1,4 +1,4 @@
-"""Services that the reverse proxy publishes for holders of certificates, and groups of people who can use them."""
+"""Services that the reverse proxy publishes for holders of certificates, and groups of collaborators who can use them."""
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Body, Depends, Path, Request
@@ -33,14 +33,14 @@ def _needs_gateway() -> None:
 _NEEDS_GATEWAY = [Depends(_needs_gateway)]
 
 
-def _person(value: str) -> str:
+def _collaborator(value: str) -> str:
     if "*" in value:
         raise ValueError("everybody with an address in a domain is a rule for a group")
 
     return normalize_identity(value)
 
 
-Person = Annotated[NonEmptyStr, AfterValidator(_person)]
+Collaborator = Annotated[NonEmptyStr, AfterValidator(_collaborator)]
 # sent to services, separated by commas
 GroupName = Annotated[str, StringConstraints(strip_whitespace=True, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._@\-]*$")]
 
@@ -175,11 +175,11 @@ class ServiceSettings(BaseModel):
     enabled: bool = Field(default=True, description="Whether the reverse proxy publishes it")
     send_identity: bool = Field(
         default=False, description="Send Remote-User, Remote-Name, Remote-Email and Remote-Groups to the upstream. They are "
-                                   "always removed from what the client sends. Only for a service that signs people in with them")
+                                   "always removed from what the client sends. Only for a service that signs users in with them")
     foreign_requests: bool = Field(
         default=False, description="Accept requests that another website makes in somebody's browser and that could change "
                                    "something: other methods than GET, HEAD and OPTIONS, and WebSocket. Otherwise they get 403")
-    people: list[Person] = Field(
+    collaborators: list[Collaborator] = Field(
         default=[], examples=[["janusz"]], description="Who can use it: CN, DNS SAN or e-mail SAN of their certificates")
     groups: list[NonEmptyStr] = Field(default=[], examples=[["staff"]], description="Access groups that can use it")
     provisioners: Optional[list[NonEmptyStr]] = Field(
@@ -211,7 +211,7 @@ class ServiceOut(BaseModel):
     enabled: bool = Field(examples=[True])
     send_identity: bool = Field(examples=[True])
     foreign_requests: bool = Field(examples=[False])
-    people: list[str] = Field(examples=[["janusz"]])
+    collaborators: list[str] = Field(examples=[["janusz"]])
     groups: list[str] = Field(examples=[["staff"]])
     provisioners: Optional[list[str]] = Field(examples=[None])
     problem: Optional[str] = Field(examples=[None], description="Why it isn't published, although it's enabled")
@@ -223,7 +223,7 @@ class ListServicesResponse(BaseModel):
 
 _SERVICE_EXAMPLES = {
     "http": ("For one group and one person", {
-        "hostname": "grafana.example.com", "upstream": "http://10.0.0.5:3000", "groups": ["staff"], "people": ["janusz"],
+        "hostname": "grafana.example.com", "upstream": "http://10.0.0.5:3000", "groups": ["staff"], "collaborators": ["janusz"],
         "send_identity": True}),
     "https": ("Its own certificate is from a private CA", {
         "hostname": "wiki.example.com", "upstream": "https://wiki.lan", "upstream_host": "wiki.lan", "upstream_ca": ROOT_PEM,
@@ -269,7 +269,7 @@ async def route_api_create_service(
             **{k: (summary, {"name": name, **value}) for name, (k, (summary, value)) in
                zip(("Grafana", "Wiki"), _SERVICE_EXAMPLES.items())}))],
         session: Session = Depends(get_session)) -> ServiceOut:
-    """The reverse proxy needs a few seconds to take it over. Without people and groups, nobody can use it."""
+    """The reverse proxy needs a few seconds to take it over. Without collaborators and groups, nobody can use it."""
     if session.get(Service, body.name):
         raise TinyPKIError(409, TinyPKIErrorReason.SERVICE_ALREADY_EXISTS)
 
@@ -308,7 +308,7 @@ class ServiceAccess(BaseModel):
     allowed: bool = Field(examples=[True])
     trusted_provisioner: bool = Field(examples=[True], description="false: the service accepts no certificates from this one's "
                                                                    "provisioner")
-    people: list[str] = Field(examples=[[]], description="Names in the certificate that the service allows")
+    collaborators: list[str] = Field(examples=[[]], description="Names in the certificate that the service allows")
     groups: list[str] = Field(examples=[["staff"]], description="Groups of the service that the certificate belongs to")
 
 
@@ -325,4 +325,4 @@ def route_api_certificate_services(serial_no: Annotated[str, Path(examples=[SERI
 
     return ServiceAccessResponse(services=[
         ServiceAccess(service=s.name, url=service_url(s), enabled=s.enabled, allowed=d.allowed, trusted_provisioner=d.trusted,
-                      people=d.people, groups=d.groups) for s, d in decide_all(session, facts)])
+                      collaborators=d.collaborators, groups=d.groups) for s, d in decide_all(session, facts)])

@@ -21,7 +21,7 @@ type Stage =
 
 const STEP: Record<Stage["name"], number> = {loading: 0, code: 0, confirm: 0, request: 1, password: 2, verify: 2, download: 3};
 
-/** For people who get a certificate without an invitation. */
+/** For collaborators who get a certificate without an invitation. */
 function SelfServiceButtons({providers, only}: { providers: string[]; only: boolean }) {
     return providers.length > 0 && (
         <Flex vertical gap={12}>

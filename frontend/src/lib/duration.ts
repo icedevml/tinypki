@@ -49,7 +49,7 @@ export function splitDuration(value: string): SplitDuration | null {
     return {amount: seconds / unit.seconds, unit: unit.value};
 }
 
-/** For people: "90 days", "1 year". */
+/** Written out: "90 days", "1 year". */
 export function formatDuration(value: string): string {
     const split = splitDuration(value);
 

@@ -108,7 +108,7 @@ X509_TEMPLATE = """{
 
 class ErrorInfo(BaseModel):
     code: str = Field(description="Stable identifier of the reason", examples=["OBJECT_NOT_FOUND"])
-    message: str = Field(description="Explanation for people", examples=["Object not found."])
+    message: str = Field(description="Explanation for users", examples=["Object not found."])
 
 
 class ErrorResponse(BaseModel):

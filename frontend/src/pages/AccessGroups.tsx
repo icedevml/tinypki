@@ -125,7 +125,7 @@ function GroupForm({group, onSaved}: { group: AccessGroup | null; onSaved: () =>
             <Flex vertical gap={16}>
                 {usesSubject && (
                     <Alert type="info" showIcon title="Who sets O and OU?"
-                           description="In certificates of a provisioner they are the same for everybody, as set in its certificate template. To tell people apart, use blueprints."/>
+                           description="In certificates of a provisioner they are the same for everybody, as set in its certificate template. To tell collaborators apart, use blueprints."/>
                 )}
                 {save.error && <Alert type="error" showIcon title={save.error.message}/>}
                 <Button type="primary" htmlType="submit" loading={save.isPending} block>
@@ -176,7 +176,7 @@ export default function AccessGroups() {
     ];
 
     return (
-        <Page title="Access groups" description="Groups of people who can use services. Who belongs to one follows from their certificate, so nobody has to be added by hand."
+        <Page title="Access groups" description="Groups of collaborators who can use services. Who belongs to one follows from their certificate, so nobody has to be added by hand."
               actions={
                   <Button type="primary" icon={<PlusOutlined/>} disabled={turnedOff}
                           onClick={() => setEditing({open: true, group: null})}>
