@@ -111,7 +111,8 @@ Services get these headers, unless "Tell the service who it is" is off:
 
 Headers without a value are left out. Values are UTF-8. Caddy removes these headers from what people send themselves, so the
 service can use them to sign people in without a password. That includes other spellings of
-the names, such as `Remote_User`. For Grafana:
+the names, such as `Remote_User`. It also removes what other reverse proxies would tell a service, such as `Forwarded`, `X-Real-IP`,
+`X-Original-URL` or `X-SSL-Client-Cert`. The client's address, as Caddy sees it, is in `X-Forwarded-For`. For Grafana:
 ```
 GF_AUTH_PROXY_ENABLED=true
 GF_AUTH_PROXY_HEADER_NAME=Remote-User
@@ -137,6 +138,8 @@ there was no certificate aren't in it.
 * A service isn't invisible: its hostname is in DNS, and whoever connects to it sees the server's certificate and that a client
   certificate of your CA, by its name, is asked for. TLS works that way. With a
   [wildcard certificate](setup-guide.md#public-ca-with-dns-01), at least names that don't exist look the same. The service itself gets no request from them.
+* A client can send headers after the body of a request ("trailers"), and Caddy passes them on, whatever their names are. Nearly all
+  programs keep them apart from the headers. Don't let a service merge them, e.g. with `MergeTrailers` in Apache.
 * Connections can only be upgraded to WebSocket, not to other protocols, such as `h2c`.
 * An open WebSocket isn't checked again until it's closed, which Caddy does after an hour. After revoking a certificate, existing
   connections can last that long; restart `gateway` to close them at once.

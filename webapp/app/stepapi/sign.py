@@ -2,6 +2,7 @@ from typing import Optional
 
 import httpx
 from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat._oid import NameOID
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives._serialization import Encoding
@@ -38,8 +39,10 @@ class CSR:
 
             attributes = list(obj.subject)
             sans = unmap_sans(obj)
-        except (ValueError, TypeError, AttributeError) as e:
-            # not a CSR, a key of another type than its signature algorithm says, unsupported SAN types, ...
+        except (ValueError, TypeError, AttributeError, UnsupportedAlgorithm, x509.InvalidVersion, x509.DuplicateExtension,
+                x509.UnsupportedGeneralNameType) as e:
+            # not a CSR, a key of another type than its signature algorithm says, unsupported SAN types, ... The last four
+            # are no ValueErrors
             raise InvalidCSR(f"The CSR can't be used: {e}")
 
         # The subject must be exactly what the invitation says, a Common Name or nothing: TinyPKI's own provisioner

@@ -1,5 +1,6 @@
 """Limit of requests per client address, kept in memory (TinyPKI runs as one process)."""
 import ipaddress
+import threading
 import time
 from collections import deque
 
@@ -33,6 +34,8 @@ class RateLimit:
     def __init__(self, limit: int, window: float = 60.0):
         self.limit, self.window = limit, window
         self._hits: dict[str, deque[float]] = {}
+        # requests are counted in several threads
+        self._lock = threading.Lock()
 
     def _prune(self, now: float) -> None:
         for key in [k for k, hits in self._hits.items() if not hits or now - hits[-1] >= self.window]:
@@ -47,20 +50,22 @@ class RateLimit:
             return True
 
         now = time.monotonic() if now is None else now
+        bucket = _bucket(address)
 
-        if len(self._hits) > MAX_TRACKED:
-            self._prune(now)
+        with self._lock:
+            if len(self._hits) > MAX_TRACKED:
+                self._prune(now)
 
-        hits = self._hits.setdefault(_bucket(address), deque())
+            hits = self._hits.setdefault(bucket, deque())
 
-        while hits and now - hits[0] >= self.window:
-            hits.popleft()
+            while hits and now - hits[0] >= self.window:
+                hits.popleft()
 
-        if len(hits) >= self.limit:
-            return False
+            if len(hits) >= self.limit:
+                return False
 
-        hits.append(now)
-        return True
+            hits.append(now)
+            return True
 
     def __call__(self, request: Request) -> None:
         if not self.allow(client_address(request)):

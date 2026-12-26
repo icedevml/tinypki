@@ -355,11 +355,16 @@ function DownloadStep({bundle}: { bundle: IssuedBundle }) {
     );
 }
 
+// what the address says after a sign-in that led nowhere
+const SIGN_IN_NOTICES: Partial<Record<string, string>> = {
+    expired: "Signing in took too long or was started in another browser. Try again.",
+    failed: "Signing in isn't possible at the moment. Try again in a few minutes.",
+};
+
 export default function Redeem() {
     const [stage, setStage] = useState<Stage>({name: "loading"});
     const [params, setParams] = useSearchParams();
-    const [notice] = useState(params.get("sign-in") === "expired"
-        ? "Signing in took too long or was started in another browser. Try again." : null);
+    const [notice] = useState(() => SIGN_IN_NOTICES[params.get("sign-in") ?? ""] ?? null);
     let content: ReactNode;
 
     const reload = async () => {

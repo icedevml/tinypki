@@ -1,4 +1,4 @@
-import {describe, expect, it} from "vitest";
+import {afterEach, describe, expect, it, vi} from "vitest";
 
 import {parseError} from "../api/client";
 import type {Certificate, Invitation} from "../api/types";
@@ -8,6 +8,7 @@ import {EMAIL_DOMAIN, fromSelfServiceForm, PRESETS, toSelfServiceForm} from "./i
 import {describeRule, fromRuleForm, toRuleForm, toServiceSettings} from "./gateway";
 import {generatePKCS12Password, normalizeRedeemCode, parseKeyAlgorithm} from "./redeem";
 import {sanProblem} from "./san";
+import {recall, remember} from "./storage";
 import {
     cleanClaims, cleanSimple, cleanTemplate, crlMismatch, durationProblem, emptyPolicy, NEW_CLAIMS, provisionerUrl, refusedNames,
     renderTemplate, withDefaults,
@@ -19,6 +20,27 @@ const cert = (fields: Partial<Certificate>) => ({
     serial_no: "123", subject_name: "CN=alice", subject_alt_names: [], revocation: null,
     time_not_before: "2026-01-01T00:00:00", time_not_after: "2027-01-01T00:00:00", ...fields,
 }) as Certificate;
+
+describe("remembered settings", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("are kept in the browser", () => {
+        const kept = new Map<string, string>();
+        vi.stubGlobal("localStorage", {getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => kept.set(k, v)});
+        expect(recall("a")).toBeNull();
+        remember("a", "b");
+        expect(recall("a")).toBe("b");
+    });
+
+    it("are only lost if the browser stores nothing", () => {
+        const refuse = () => {
+            throw new Error("The operation is insecure.");
+        };
+        vi.stubGlobal("localStorage", {getItem: refuse, setItem: refuse});
+        expect(recall("a")).toBeNull();
+        expect(() => remember("a", "b")).not.toThrow();
+    });
+});
 
 describe("API errors", () => {
     it("reads TinyPKI errors", () => {

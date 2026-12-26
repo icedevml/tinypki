@@ -79,9 +79,13 @@ func checkCSR(value string) (string, error) {
 
 	switch key := csr.PublicKey.(type) {
 	case *rsa.PublicKey:
-		// also limits what verifying the signature costs
-		if key.N.BitLen() < 2048 || key.N.BitLen() > 8192 {
-			return "", errors.New("The CSR's key must have between 2048 and 8192 bits.")
+		// The webapp accepts no longer keys either. Whoever sends the CSR chooses what verifying its signature costs, and nothing
+		// limits the number of requests yet: 8192 bits and a large exponent take nearly 10 times as long as the most allowed here
+		if key.N.BitLen() < 2048 || key.N.BitLen() > 4096 {
+			return "", errors.New("The CSR's key must have between 2048 and 4096 bits.")
+		}
+		if key.E != 65537 {
+			return "", errors.New("The public exponent of the CSR's key must be 65537.")
 		}
 	case *ecdsa.PublicKey, ed25519.PublicKey:
 	default:

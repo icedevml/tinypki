@@ -49,6 +49,22 @@ WILDCARD_FILE = "/run/tinypki/wildcard/server.pem"
 # what a service is told about whoever uses it, and only by the reverse proxy
 IDENTITY_HEADERS = ("Remote-User", "Remote-Name", "Remote-Email", "Remote-Groups")
 
+# What only a reverse proxy tells a service, so none of it may come from the client. Services may trust some of these because they
+# are behind a proxy. Caddy itself replaces only X-Forwarded-For, -Host and -Proto, and removes names with "_", which some programs
+# can't tell from "-". "*" stands for any ending, so "Remote*" also covers "Remote.User".
+CLIENT_HEADERS = (
+    # who the user is: ours, and those of other proxies
+    "Remote*", "X-Remote*", "X-TinyPKI*", "X-WebAuth*", "X-Auth-Request*", "X-Authentik*",
+    # the client's certificate
+    "Client-Cert*", "X-Client-Cert*", "X-SSL*", "SSL-Client*", "X-ARR-ClientCert",
+    # the address the request came from
+    "Forwarded", "X-Forwarded*", "X-Real-IP", "X-Client-IP", "Client-IP", "X-Cluster-Client-IP", "True-Client-IP", "CF-Connecting-IP*",
+    # the original address of the page, which some frameworks use instead of the one in the request
+    "X-Original*", "X-Rewrite-URL", "X-Scheme", "X-Url-Scheme", "Front-End-Https",
+    # CGI programs would take it for the setting HTTP_PROXY ("httpoxy")
+    "Proxy",
+)
+
 _LABEL = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
 _HOSTNAME = re.compile(rf"{_LABEL}(\.{_LABEL})+")
 # names of containers may have underscores
@@ -170,8 +186,7 @@ def render_service(service: Service, directory: str) -> str:
     files = f" {pem} {pem}" if pem else ""
     # otherwise the service's own header, if it sends one, stays as it is
     hsts = '\n\theader >Strict-Transport-Security "max-age=31536000"' if SERVICES_HSTS else ""
-    # programs that get headers as variables can't tell "-" from "_"
-    removed = "\n".join(f"\t\trequest_header -{name}" for header in IDENTITY_HEADERS for name in (header, header.replace("-", "_")))
+    removed = "\n".join(f"\t\trequest_header -{name}" for name in CLIENT_HEADERS)
 
     return f"""\
 {host} {{
@@ -187,7 +202,6 @@ def render_service(service: Service, directory: str) -> str:
 		request_header @other -Connection
 		request_header @websocket Upgrade websocket
 		request_header @websocket Connection Upgrade
-		request_header -X-TinyPKI-Proxy
 {removed}
 		forward_auth dmz:8080 {{
 			uri {GATEWAY_PATH}?hostname={host}

@@ -578,10 +578,15 @@ configs:
     content: |
       {
       	admin unix//run/caddy-admin.sock
-      	# otherwise this proxy's token would be in the log whenever a client interrupts a request
+      	# Otherwise, whenever a client interrupts a request or nothing answers it, the log would have this proxy's token, and what
+      	# an identity provider sends the browser back with
       	log {
       		format filter {
       			request>headers>X-Tinypki-Proxy delete
+      			request>uri query {
+      				delete code
+      				delete state
+      			}
       		}
       	}
       	auto_https off
@@ -782,10 +787,15 @@ configs:
       	{$$CADDY_CERTIFICATES}
       	key_type p384
       	admin unix//run/caddy-admin.sock
-      	# otherwise this proxy's token would be in the log whenever a client interrupts a request
+      	# Otherwise, whenever a client interrupts a request or nothing answers it, the log would have this proxy's token, and what
+      	# an identity provider sends the browser back with
       	log {
       		format filter {
       			request>headers>X-Tinypki-Proxy delete
+      			request>uri query {
+      				delete code
+      				delete state
+      			}
       		}
       	}
       	servers {
@@ -914,7 +924,8 @@ configs:
       	}
       }
 
-      # every other hostname, and connections without one: no different from the services
+      # Every other hostname, and connections without one. With a wildcard certificate, names under its domain look the same as
+      # the services. Otherwise there is no certificate for them, so somebody who guesses a service's name can tell that it exists
       https:// {
       	tls {
       		import certificate_required

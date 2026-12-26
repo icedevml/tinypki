@@ -206,6 +206,14 @@ func (s *server) pass(w http.ResponseWriter, r *http.Request, e endpoint, client
 		}
 		s.refuse(w, r, reason)
 	}
+	// Whoever signs in opens these addresses in the browser, and would see the JSON of an error
+	isPage := e.answer == answersRedirect && strings.Contains(r.Header.Get("Accept"), "text/html")
+	fail := func(reason refusal) {
+		if isPage {
+			e.otherwise = "/access?sign-in=failed"
+		}
+		refuse(reason)
+	}
 
 	// browsers say so when another website is behind the request
 	if site := r.Header.Get("Sec-Fetch-Site"); r.Method != http.MethodGet && site != "" && site != "same-origin" && site != "none" {
@@ -289,17 +297,22 @@ func (s *server) pass(w http.ResponseWriter, r *http.Request, e endpoint, client
 	}
 	if err != nil {
 		slog.Error("The webapp doesn't answer", "path", e.path, "error", err.Error())
-		refuse(unavailable)
+		fail(unavailable)
 		return
 	}
 	defer res.Body.Close()
+
+	if isPage && res.StatusCode >= 400 {
+		fail(refusal{message: fmt.Sprintf("The webapp answered with the status %d.", res.StatusCode)})
+		return
+	}
 
 	if err := s.answer(w, e, res); err != nil {
 		slog.Error("Unexpected answer of the webapp", "path", e.path, "status", res.StatusCode, "error", err.Error())
 		for _, name := range []string{"Set-Cookie", "Location", "Content-Type", "Cache-Control", "Retry-After", "X-Time-Generated"} {
 			w.Header().Del(name)
 		}
-		refuse(unavailable)
+		fail(unavailable)
 	}
 }
 

@@ -263,6 +263,44 @@ func TestCSR(t *testing.T) {
 	}
 }
 
+// The same primes with another public exponent, if they allow it
+func withExponent(key *rsa.PrivateKey, e int) *rsa.PrivateKey {
+	p, q := key.Primes[0], key.Primes[1]
+	one := big.NewInt(1)
+	d := new(big.Int).ModInverse(big.NewInt(int64(e)), new(big.Int).Mul(new(big.Int).Sub(p, one), new(big.Int).Sub(q, one)))
+	if d == nil {
+		return nil
+	}
+	out := &rsa.PrivateKey{PublicKey: rsa.PublicKey{N: key.N, E: e}, D: d, Primes: []*big.Int{p, q}}
+	out.Precompute()
+	return out
+}
+
+func TestCostlyCSR(t *testing.T) {
+	generate := func(bits int) *rsa.PrivateKey {
+		key, err := rsa.GenerateKey(rand.Reader, bits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	if _, err := checkCSR(csr(t, generate(4096), x509.SHA256WithRSA)); err != nil {
+		t.Errorf("4096 bits: %v", err)
+	}
+	if _, err := checkCSR(csr(t, generate(4104), x509.SHA256WithRSA)); err == nil || !strings.Contains(err.Error(), "bits") {
+		t.Errorf("4104 bits: %v", err)
+	}
+	for _, e := range []int{3, 1<<31 - 1} {
+		key := withExponent(generate(2048), e)
+		for key == nil {
+			key = withExponent(generate(2048), e)
+		}
+		if _, err := checkCSR(csr(t, key, x509.SHA256WithRSA)); err == nil || !strings.Contains(err.Error(), "exponent") {
+			t.Errorf("exponent %d: %v", e, err)
+		}
+	}
+}
+
 func TestCertificate(t *testing.T) {
 	h, got := setUp(t, jsonReply(200, "{}"))
 	der := certificate(t)
@@ -342,6 +380,32 @@ func TestAuthorization(t *testing.T) {
 		if w := ask(h, "a.test"); w.Code != 502 {
 			t.Errorf("%d: %d", status, w.Code)
 		}
+	}
+}
+
+func TestFailedSignInShowsThePage(t *testing.T) {
+	html := []string{"Accept", "text/html,application/xhtml+xml;q=0.9"}
+	for _, path := range []string{"sign-in", "callback"} {
+		for name, reply := range map[string]http.HandlerFunc{
+			"429": jsonReply(429, "{}"), "502": jsonReply(502, "{}"), "503": jsonReply(503, "{}"), "unexpected": jsonReply(200, "{}"),
+			"none": func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
+		} {
+			h, _ := setUp(t, reply)
+			w := send(h, "GET", redeem+path, "", html...)
+			if w.Code != 303 || w.Header().Get("Location") != "/access?sign-in=failed" || w.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("%s, %s: %d %v", path, name, w.Code, w.Header())
+			}
+		}
+		// programs get the error
+		h, _ := setUp(t, jsonReply(429, `{"error":{}}`))
+		if w := send(h, "GET", redeem+path, "", "Accept", "application/json"); w.Code != 429 || w.Body.String() != `{"error":{}}` {
+			t.Errorf("%s for a program: %d %s", path, w.Code, w.Body)
+		}
+	}
+	// other endpoints aren't pages
+	h, _ := setUp(t, jsonReply(503, "{}"))
+	if w := send(h, "GET", redeem+"providers", "", html...); w.Code != 503 {
+		t.Errorf("providers: %d", w.Code)
 	}
 }
 

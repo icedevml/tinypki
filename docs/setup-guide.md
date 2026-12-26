@@ -439,6 +439,16 @@ Somebody who opens `https://TINYPKI_HOSTNAME` with a valid certificate sees that
 `TINYPKI_LANDING_URL=https://intranet.example.com` in `.env`, there is also a button that takes them there. All other
 endpoints of the API still refuse them; revoked and expired certificates are errors.
 
+### An expired certificate in the browser
+
+Nobody needs a certificate to open `https://TINYPKI_HOSTNAME`, but one that the browser presents must be valid. With an expired one, or
+one of another CA, the connection fails and the browser shows an error of its own, such as `ERR_BAD_SSL_CLIENT_AUTH_CERT`. This
+happens to people who come for a new certificate after the old one has expired. They can:
+
+* choose "Cancel" when the browser asks for a certificate. It remembers the choice until it's restarted, so restart it or open a
+  private window to be asked again;
+* or delete the expired certificate from the browser or the system.
+
 ## Verifying invited people
 
 By default, whoever has the invitation code gets the certificate. An invitation can require more, in any combination:

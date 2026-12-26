@@ -1,6 +1,8 @@
 import {App as AntApp, ConfigProvider, theme as antTheme, type ThemeConfig} from "antd";
 import {createContext, type ReactNode, useContext, useEffect, useMemo, useState} from "react";
 
+import {recall, remember} from "./lib/storage";
+
 export type ThemeMode = "system" | "light" | "dark";
 
 const STORAGE_KEY = "tinypki-theme";
@@ -14,7 +16,7 @@ const ThemeContext = createContext<{ mode: ThemeMode; setMode: (mode: ThemeMode)
 export const useThemeMode = () => useContext(ThemeContext);
 
 function storedMode(): ThemeMode {
-    const value = localStorage.getItem(STORAGE_KEY);
+    const value = recall(STORAGE_KEY);
     return value === "light" || value === "dark" ? value : "system";
 }
 
@@ -31,7 +33,7 @@ export function ThemeProvider({children}: { children: ReactNode }) {
     const dark = mode === "dark" || (mode === "system" && systemDark);
 
     useEffect(() => {
-        localStorage.setItem(STORAGE_KEY, mode);
+        remember(STORAGE_KEY, mode);
         document.documentElement.style.colorScheme = dark ? "dark" : "light";
     }, [mode, dark]);
 

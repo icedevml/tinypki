@@ -105,12 +105,25 @@ def decrypt_client_secret(provider: IdentityProvider) -> str:
 
 # --- mapping ---
 
+# the Ohm, Kelvin and Angstrom signs: in lower case they are ordinary letters, so "\u212aate" would become somebody else's "kate"
+_LOOKALIKES = frozenset("\u2126\u212a\u212b")
+
+
 def _text(value: Any) -> Optional[str]:
+    """
+    None for a text with invisible or control characters too. Without them it would be another one, which the provider never
+    confirmed, and which may belong to somebody else.
+    """
     if isinstance(value, str):
-        # control characters have no place in names
-        return "".join(c for c in value if c.isprintable()).strip() or None
+        text = value.strip()
+        return text if text and text.isprintable() and _LOOKALIKES.isdisjoint(text) else None
 
     return str(value) if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _display_name(value: Any) -> Optional[str]:
+    """People choose these freely, and in some languages they contain invisible characters."""
+    return _text("".join(c for c in value if c.isprintable()) if isinstance(value, str) else value)
 
 
 def _texts(value: Any) -> list[str]:
@@ -119,7 +132,7 @@ def _texts(value: Any) -> list[str]:
 
 
 def normalize_email(value: Any) -> Optional[str]:
-    """None unless it's an address that a certificate could contain."""
+    """None unless it's an address that a certificate could contain, exactly as the provider gave it, except for the case."""
     text = (_text(value) or "").lower()
 
     try:
@@ -152,7 +165,7 @@ def map_profile(provider: IdentityProvider, data: dict) -> Profile:
         issuer=provider_issuer(provider),
         id=user_id,
         username=_text(found.get("username")),
-        name=_text(found.get("name")),
+        name=_display_name(found.get("name")),
         email=normalize_email(found.get("email")),
         # some providers send it as a string
         email_verified=found.get("email_verified") is True or found.get("email_verified") == "true",

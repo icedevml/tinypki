@@ -835,6 +835,11 @@ def test_bundle(args, workdir: str) -> None:
                        body={"token": init["token"], "csr": open(csr).read()})
             https.json("POST", "/public/api/redeem/client-side", expect=400,
                        body={"token": init["token"], "csr": "not a CSR"})
+            # x400Address and ediPartyName, which cryptography can't read
+            for tag in ("A3", "A5"):
+                _, csr = new_csr(workdir, "odd", "/CN=fixed-name", f"DER:30:02:{tag}:00")
+                https.json("POST", "/public/api/redeem/client-side", expect=400,
+                           body={"token": init["token"], "csr": open(csr).read()})
             # ...and the invitation can still be redeemed with a proper one
             fixed = redeem_client_side(https, workdir, code, "fixed", "/CN=fixed-name", "DNS:fixed.e2e.lan")
             subject = openssl("x509", "-in", fixed[0], "-noout", "-subject", "-nameopt", "RFC2253").strip()
@@ -1000,13 +1005,10 @@ def token(age):
     return create_api_redeem_token(invitation, "invite-redeem-server-side", "x")
 print(json.dumps([token(age) for age in (0, 14 * 60, 17 * 60, -300)]))
 """).stdout
-            answers = []
-            for token in json.loads(made.splitlines()[-1]):
-                status, content, _ = https.request("POST", "/public/api/redeem/server-side", body={"token": token})
-                answers.append((status, "Too much time" in content.decode()))
             # the first two are only of an invitation that doesn't exist
-            check(answers[0] == answers[1] and answers[0][0] in (403, 404, 409), f"tokens that are still good: {answers}")
-            check(answers[2:] == [(401, True), (401, False)], f"an expired token, and one from the future: {answers}")
+            for token, expected, too_old in zip(json.loads(made.splitlines()[-1]), (403, 403, 401, 401), (False, False, True, False)):
+                answer = https.json("POST", "/public/api/redeem/server-side", body={"token": token}, expect=expected)
+                check(("Too much time" in json.dumps(answer)) == too_old, f"{expected}: {answer}")
 
         with step("bundle: provisioners with other kinds of keys"):
             blueprint = {"key_algorithm": "ECDSA/P-256/SHA-256", "keygen_flow": "SERVER_SIDE", "subject_mode": "SIMPLE_DNS",
@@ -1345,6 +1347,20 @@ print(json.dumps([token(age) for age in (0, 14 * 60, 17 * 60, -300)]))
                         for _ in range(40)]
             check(statuses[0] == 403 and statuses[-1] == 429 and set(statuses) == {403, 429}, f"rate limit: {statuses}")
             check(https.request("GET", "/public/healthz")[0] == 200, "other endpoints aren't limited")
+            # counted in several threads, with more addresses than it remembers
+            out = dc("exec", "-T", "webapp", "python3", "-c", """
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from app.internal import rate_limit
+rate_limit.MAX_TRACKED = 500
+sys.setswitchinterval(1e-6)
+limit = rate_limit.RateLimit(5)
+def count(thread):
+    return sum(limit.allow(f"10.{thread}.{i >> 8 & 255}.{i & 255}") for i in range(20000))
+with ThreadPoolExecutor(8) as pool:
+    print("allowed", sum(pool.map(count, range(8))))
+""", check_rc=False)
+            check("allowed 160000" in out.stdout, f"many addresses at once: {out.stdout[-300:]} {out.stderr[-300:]}")
     except Exception:
         if not args.keep:
             log(dc.logs("bootstrap")[-3000:])
@@ -1527,6 +1543,8 @@ networks:
 
 class Browser:
     """Keeps cookies, and signs in with the providers of mock_services.py."""
+    # "code" and "state" of every answer of a provider
+    answers: set[str] = set()
 
     def __init__(self, https: Http):
         self.https, self.cookies = https, {}  # by the site they belong to
@@ -1558,6 +1576,8 @@ class Browser:
         self.mock.json("POST", "/control/user", body=user)
         status, _, headers = self.mock.request("GET", url.removeprefix(self.mock.base))
         check(status == 302 and headers["Location"].startswith(self.https.base), f"provider: {status} {headers}")
+        answer = urllib.parse.parse_qs(urllib.parse.urlsplit(headers["Location"]).query)
+        self.answers.update(v for name in ("code", "state") for v in answer.get(name, []))
         return headers["Location"].removeprefix(self.https.base)
 
     def sign_in(self, user: dict, provider: str | None = None) -> dict:
@@ -1947,9 +1967,16 @@ services:
         with step("access: an e-mail address that programs read in different ways counts as none"):
             before = Browser(https).mock.json("GET", "/control/messages")
             for address in ("=?utf-8?q?mallory=40evil.test=2C?=x@e2e.test", "1:victim@e2e.test", "victim@e2e.test,mallory@evil.test",
-                            '"mallory@evil.test"@e2e.test', "<mallory@evil.test>@e2e.test", "mallory@evil.test(x)@e2e.test", "x@e2e.test;"):
+                            '"mallory@evil.test"@e2e.test', "<mallory@evil.test>@e2e.test", "mallory@evil.test(x)@e2e.test", "x@e2e.test;",
+                            # not those that would become another address: a Kelvin sign in lower case, an invisible character
+                            "\u212aate@e2e.test", "kate\u200b@e2e.test", "kate@e2e.test\u200b"):
                 session = Browser(https).sign_in({**zoe, "sub": "m-1", "userinfo": {"email": address, "email_verified": False}}, "Work / SSO")
                 check(session["account"] is not None and session["offers"] == [], f"{address}: {session}")
+            # the same with usernames
+            for username, expected in (("\u212aate", None), ("ka\u200bte", None), ("Kate", "Kate"), ("Łucja", "Łucja")):
+                account = Browser(https).sign_in({**zoe, "sub": "m-2", "claims": {**zoe["claims"], "preferred_username": username}},
+                                                 "Work / SSO")["account"]
+                check(account["username"] == expected, f"{username!r}: {account}")
             # nor is anything sent to one that is in the database already
             out = dc("exec", "-T", "webapp", "python3", "-c", """
 import asyncio
@@ -2133,13 +2160,24 @@ asyncio.run(main())
         with step("access: services behind the reverse proxy: what the service gets"):
             allow(groups=["staff"], people=["janusz"])
             spoofed = {"Remote-User": "root", "Remote_User": "root", "Remote-Groups": "admins", "remote_groups": "admins",
-                       "Remote-Email": "root@e2e.test", "Remote_Email": "root", "Remote_Name": "root", "X-TinyPKI-Proxy": "x"}
+                       "Remote-Email": "root@e2e.test", "Remote_Email": "root", "Remote_Name": "root", "X-TinyPKI-Proxy": "x",
+                       "Remote.User": "root"}
+            # what a service could believe because it's behind a reverse proxy
+            untrusted = ["Forwarded", "X-Forwarded-Uri", "X-Forwarded-Prefix", "X-Forwarded-User", "X-Forwarded-Client-Cert", "X-Real-IP",
+                         "X_Real_IP", "X-Client-IP", "True-Client-IP", "X-Original-URL", "X-Rewrite-URL", "X-Remote-User", "X-WebAuth-User",
+                         "X-Auth-Request-Email", "X-SSL-Client-Verify", "SSL-Client-Cert", "Client-Cert", "X-Scheme", "Proxy"]
             got = service.json("POST", "/api/x?a=%2F&b=1", cert=janusz, body={"a": 1}, headers=spoofed)
             check((got["method"], got["path"], got["body"]) == ("POST", "/api/x?a=%2F&b=1", '{"a": 1}'), f"{got}")
             seen = {k: v for k, v in got["headers"].items() if k.startswith("remote") or "tinypki" in k}
             check(seen == {"remote-user": "janusz", "remote-name": "janusz", "remote-email": "janusz@staff.test",
                            "remote-groups": "staff"}, f"{seen}")
             check(got["headers"]["host"] == f"{SERVICE_HOST}:{ACCESS_SERVICES_PORT}", f"{got}")
+            kept = {"X-Requested-With": "spoofed", "X-Auth-Token": "spoofed", "X-Client-Version": "spoofed", "Authorization": "spoofed"}
+            got = service.json("GET", "/", cert=janusz, headers={**kept, **{name: "spoofed" for name in untrusted},
+                                                                 "X-Forwarded-For": "6.6.6.6", "X-Forwarded-Host": "spoofed",
+                                                                 "X-Forwarded-Proto": "http"})["headers"]
+            check({k for k, v in got.items() if "spoofed" in v} == {k.lower() for k in kept}, f"headers of the client's: {got}")
+            check("6.6.6.6" not in got["x-forwarded-for"] and got["x-forwarded-proto"] == "https", f"{got}")
             # "Connection" names headers that a proxy must not pass on
             for value in ("close, Remote-User, Remote-Groups", "remote-user", "keep-alive, X-Forwarded-For, Remote-Email, Remote-Name"):
                 # urllib would replace it
@@ -2235,7 +2273,22 @@ asyncio.run(main())
             # nobody gets in while TinyPKI doesn't answer, and Caddy also starts with services it can't use
             dc("stop", "webapp")
             check(status_of(grazyna, tls_service) in (502, 503), "TinyPKI is down")
-            dc("start", "webapp")
+            # the reverse proxies log requests that nothing answers
+            dc("stop", "dmz")
+            unused = "code=unused-code-1&state=unused-state-1"
+            check(https.request("GET", f"/public/api/redeem/callback?{unused}&iss=x")[0] in (502, 503), "the DMZ is down")
+            check(https.request("GET", f"/api/identity-provider-test/callback?{unused}", cert=adm)[0] in (502, 503), "the webapp is down")
+            for name, path in (("caddy-portal", "/public/api/redeem/callback"), ("caddy-admin", "/api/identity-provider-test/callback")):
+                wait_until(lambda: path in dc.logs(name), f"{name} to log the request", timeout=20, interval=0.5)
+            # with what providers send browsers back with, somebody signs in
+            check(len(Browser.answers) > 20, f"answers of providers: {len(Browser.answers)}")
+            for name in ("webapp", "dmz", "caddy-portal", "caddy-admin", "gateway"):
+                logs = dc.logs(name)
+                leaked = [v for v in (*Browser.answers, "unused-code-1", "unused-state-1") if v in logs]
+                check(not leaked, f"{name}: {len(leaked)} answers of providers are in its log, e.g. {leaked[:1]}")
+            logs = dc.logs("webapp")
+            check("/public/api/redeem/callback" in logs and "/sign-in?provider=" in logs, "other addresses are logged completely")
+            dc("start", "dmz", "webapp")
             wait_until(lambda: https.request("GET", "/public/healthz")[0] == 200, "the webapp", interval=0.5)
             dc("exec", "-T", "webapp", "sh", "-c", "echo 'broken {' > /run/tinypki/gateway/gateway.caddy")
             dc("restart", "gateway")

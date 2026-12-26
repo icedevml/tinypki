@@ -13,6 +13,10 @@ app_logger = structlog.stdlib.get_logger(config.LOG_NAME)
 access_logger = structlog.stdlib.get_logger(config.LOG_ACCESS_NAME)
 
 
+# of signing in, and of testing a provider in the panel
+CALLBACK_PATHS = ("/public/api/redeem/callback", "/api/identity-provider-test/callback")
+
+
 class AccessInfo(TypedDict, total=False):
     status_code: int
     start_time: float
@@ -64,7 +68,8 @@ class StructLogMiddleware:
             client_host, client_port = scope["client"]
             http_method = scope["method"]
             http_version = scope["http_version"]
-            url = get_path_with_query_string(scope)
+            # with what an identity provider sends the browser back with, somebody signs in: that has no place in a log
+            url = scope["path"] if scope["path"] in CALLBACK_PATHS else get_path_with_query_string(scope)
 
             # Recreate the Uvicorn access log format, but add all parameters as structured information
             access_logger.info(

@@ -1,6 +1,7 @@
 /** Collecting a certificate with an invitation code: key and CSR generation in the browser, PKCS#12 packaging. */
 import {request} from "../api/client";
 import type {Enrollment, RedeemInit} from "../api/types";
+import {recall, remember} from "./storage";
 
 type KeyAlgorithm = (RsaHashedKeyGenParams & { saltLength: number })
     | (EcKeyGenParams & { hash: string })
@@ -223,18 +224,10 @@ const DOWNLOADED_KEY = "tinypki-certificate-downloaded";
 export function downloadBundle({pkcs12B64}: IssuedBundle): void {
     downloadFile(Uint8Array.from(atob(pkcs12B64), (c) => c.charCodeAt(0)), "application/x-pkcs12", "bundle.p12");
 
-    try {
-        localStorage.setItem(DOWNLOADED_KEY, "true");
-    } catch {
-        // storage is blocked: only the hint in the panel is lost
-    }
+    remember(DOWNLOADED_KEY, "true");
 }
 
 /** Whether a certificate has been downloaded in this browser. */
 export function hasDownloadedCertificate(): boolean {
-    try {
-        return localStorage.getItem(DOWNLOADED_KEY) !== null;
-    } catch {
-        return false;
-    }
+    return recall(DOWNLOADED_KEY) !== null;
 }
