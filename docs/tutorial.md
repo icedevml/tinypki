@@ -14,22 +14,29 @@ public wildcard certificate from Let's Encrypt for its addresses. Why this one:
 The price is an API key for your DNS, which TinyPKI keeps away from everything that faces the Internet.
 [Certificates of TinyPKI's addresses](setup-guide.md#certificates-of-tinypkis-addresses) compares it with the other ways.
 
-The example uses the domain `example.com` at OVH; for others, see [Other DNS providers](#other-dns-providers). At the end you'll have:
+## The domain
+
+You need **a public domain of your own**. The tutorial assumes that you have `example.com`, with its DNS at OVH; for others, see
+[Other DNS providers](#other-dns-providers).
+
+Set a part of it aside for TinyPKI. Here it's `gw.example.com`: everything under it, `*.gw.example.com`, is only for TinyPKI and the services that
+it publishes. You can go on using `example.com` itself and all its other subdomains, such as `www.example.com`, for ordinary public
+websites, on any server. They have nothing to do with TinyPKI, and the key of the wildcard certificate is good for none of them.
+
+At the end you'll have:
 
 | Address | |
 |---|---|
 | `https://pki.gw.example.com:8443/access` | the portal, where collaborators get their certificates |
 | `https://<service>.gw.example.com` | your internal websites, only for collaborators with a certificate |
-| `https://admin.tinypki.localhost:14443` | the panel, only through an SSH tunnel |
-
-Everything is under `gw.example.com`, so that the key of the wildcard certificate is good for nothing else in your domain.
+| `https://admin.tinypki.localhost:14443` | the panel, only through an SSH tunnel or a VPN |
 
 ## 1. What you need
 
 * A Linux server with [Docker Engine](https://docs.docker.com/engine/install/) 26 and Docker Compose 2.26, or later.
 * Ports 443, 8443 and 80 open to it from the Internet. If it's behind a router, forward them. Port 80 isn't needed for the wildcard
   certificate, but for the [CRL](setup-guide.md#crl).
-* A domain whose DNS provider has an API.
+* The public domain from above, whose DNS provider has an API.
 
 ## 2. DNS records
 
@@ -138,13 +145,13 @@ docker compose logs bootstrap
    ```
    openssl x509 -in roots.pem -noout -fingerprint -sha256
    ```
-4. Open a tunnel from your computer to the server, and keep it open:
+4. The panel can't be reached from the Internet. Open an SSH tunnel from your computer to the server, and keep it open:
    ```
    ssh -L 14443:127.0.0.1:14443 <server>
    ```
 5. Open `https://admin.tinypki.localhost:14443` and choose your certificate. If the browser doesn't ask for it, restart it.
 
-For several administrators, a VPN is more convenient than a tunnel: see [Panel and extranet](setup-guide.md#panel-and-extranet).
+If you have a VPN to the server, the panel can listen there instead, which is more convenient for several administrators: see [Panel and extranet](setup-guide.md#panel-and-extranet).
 
 ## 7. The first service and the first collaborator
 
