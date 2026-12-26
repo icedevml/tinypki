@@ -21,6 +21,7 @@ from the hostname. The panel has [an address of its own](#panel-and-extranet). T
 | `TINYPKI_ADMIN_HOSTNAME`, `TINYPKI_ADMIN_BIND`, `TINYPKI_ADMIN_PORT` | `admin.tinypki.localhost`, `127.0.0.1`, `14443` | see [Panel and extranet](#panel-and-extranet) |
 | `TINYPKI_CA_NAME` | `TinyPKI` | see [Name of the CA](#name-of-the-ca) |
 | `TINYPKI_SERVICES_PORT`, `TINYPKI_PORTAL_PORT`, `TINYPKI_HTTP_PORT`, `TINYPKI_SERVICES_BIND`, `TINYPKI_PORTAL_BIND` | `443`, `8443`, `80` | see [Ports](#ports) |
+| `TINYPKI_IPV6` | `false` | see [IPv6](#ipv6) |
 | `TINYPKI_PUBLIC_ACME...`, `TINYPKI_WILDCARD_DOMAIN`, `TINYPKI_DNS_...` | | see [Certificates of TinyPKI's addresses](#certificates-of-tinypkis-addresses) |
 | `TINYPKI_LANDING_URL` | | see [Certificates without access to the panel](#certificates-without-access-to-the-panel) |
 | `TINYPKI_SMTP_...`, `TINYPKI_TWILIO_...` | | see [Verifying invited people](#verifying-invited-people) |
@@ -110,6 +111,22 @@ All of them run without Linux capabilities, except for the few that the compose 
 `webapp`, `ca`, `frontend`, `dmz`, `acme`, `bootstrap` and `secrets` also have a read-only file system, apart from their volumes and
 `/tmp`; Compose can't do that for services that get their configuration from the compose file. If you add a service or a
 `compose.override.yml`, connect it to the networks it needs: the database isn't in `default` any more.
+
+### IPv6
+
+If people can reach the server over IPv6, for example because its hostnames have `AAAA` records, set:
+```
+TINYPKI_IPV6=true
+```
+Otherwise it works, too, but Docker then hides who connects: everybody who uses IPv6 has the same private address, such as `172.18.0.1`. They
+share one limit of requests to the portal, the logs don't tell them apart, and [services](services.md) may take them for people in your
+own network.
+
+It needs Docker 27 or later, and a system with IPv6. If `docker compose up` says `could not find an available, non-overlapping
+IPv6 address pool` or `Cannot read IPv6 setup for bridge`, one of them is missing. Compose creates the network `edge` anew when you
+change the setting, so services are interrupted for a moment.
+
+It's for the extranet. The panel's `caddy-admin` still sees IPv6 addresses this way.
 
 ### Limits
 

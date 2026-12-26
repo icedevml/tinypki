@@ -986,8 +986,10 @@ secrets:
     file: ${TINYPKI_DNS_CREDENTIALS_FILE:-./dns-credentials.env}
 
 networks:
-  # the reverse proxies that face the Internet, with their published ports
+  # The reverse proxies that face the Internet, with their published ports. Without IPv6 here, they see everybody who connects over
+  # IPv6 under one private address of Docker's. Not by default: Docker before 27, or on a system without IPv6, can't create it then
   edge:
+    enable_ipv6: ${TINYPKI_IPV6:-false}
   # the way out for obtaining wildcard certificates, and nothing else
   wildcard:
   # caddy-portal, gateway and the dmz; this network and the next one have no way out

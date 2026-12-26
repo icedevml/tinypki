@@ -30,6 +30,7 @@ against mock_dns.py.
 import argparse
 import base64
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -1688,7 +1689,7 @@ services:
     env = {"TINYPKI_HOSTNAME": ACCESS_HOST, "TINYPKI_PORTAL_PORT": str(ACCESS_HTTPS_PORT),
            "TINYPKI_HTTP_PORT": str(ACCESS_HTTP_PORT), "STEPCA_PORT": "19001", "TINYPKI_CA_NAME": "E2E Works",
            "TINYPKI_ADMIN_HOSTNAME": ACCESS_ADMIN_HOST, "TINYPKI_ADMIN_PORT": str(ACCESS_ADMIN_PORT),
-           "TINYPKI_SERVICES_PORT": str(ACCESS_SERVICES_PORT), "TINYPKI_SERVICES_HSTS": "True",
+           "TINYPKI_SERVICES_PORT": str(ACCESS_SERVICES_PORT), "TINYPKI_SERVICES_HSTS": "True", "TINYPKI_IPV6": "true",
            "TINYPKI_PUBLIC_ACME": "https://ca:9000/acme/public/directory", "TINYPKI_PUBLIC_ACME_EMAIL": "pki@e2e.test",
            "TINYPKI_LANDING_URL": "https://intranet.e2e.test", "TINYPKI_ENABLE_OIDC": "true", "TINYPKI_ENABLE_OAUTH": "true",
            "TINYPKI_SMTP_HOST": MOCK_HOST, "TINYPKI_SMTP_USERNAME": "mailer", "TINYPKI_SMTP_PASSWORD": "e2e-smtp",
@@ -2180,6 +2181,17 @@ asyncio.run(main())
                                                                  "X-Forwarded-Proto": "http"})["headers"]
             check({k for k, v in got.items() if "spoofed" in v} == {k.lower() for k in kept}, f"headers of the client's: {got}")
             check("6.6.6.6" not in got["x-forwarded-for"] and got["x-forwarded-proto"] == "https", f"{got}")
+            # Over IPv6 all the way. From this machine, Docker always shows its own address, but without IPv6 it would be an IPv4 one
+            addresses = [ipaddress.ip_address(c["Gateway"]) for c in json.loads(
+                run(["docker", "network", "inspect", f"{ACCESS_PROJECT}_edge"]).stdout)[0]["IPAM"]["Config"]]
+            ipv6 = next(str(a) for a in addresses if a.version == 6)
+            context = ssl.create_default_context(cafile=https.cafile)
+            context.load_cert_chain(*janusz)
+            with socket.create_connection((ipv6, ACCESS_SERVICES_PORT), timeout=20) as sock:
+                with context.wrap_socket(sock, server_hostname=SERVICE_HOST) as conn:
+                    conn.sendall(f"GET / HTTP/1.1\r\nHost: {SERVICE_HOST}:{ACCESS_SERVICES_PORT}\r\nConnection: close\r\n\r\n".encode())
+                    got = json.loads(conn.makefile("rb").read().partition(b"\r\n\r\n")[2])["headers"]
+            check(ipaddress.ip_address(got["x-forwarded-for"]).version == 6, f"over IPv6: {got}")
             # "Connection" names headers that a proxy must not pass on
             for value in ("close, Remote-User, Remote-Groups", "remote-user", "keep-alive, X-Forwarded-For, Remote-Email, Remote-Name"):
                 # urllib would replace it

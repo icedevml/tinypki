@@ -230,9 +230,8 @@ there was no certificate aren't in it.
   [wildcard certificate](setup-guide.md#public-ca-with-dns-01), at least names that don't exist look the same. The service itself gets no request from them.
 * A client can send headers after the body of a request ("trailers"), and Caddy passes them on, whatever their names are. Nearly all
   programs keep them apart from the headers. Don't let a service merge them, e.g. with `MergeTrailers` in Apache.
-* If Docker has no IPv6 in the network `edge`, which is the default, people who connect over IPv6 appear in `X-Forwarded-For`
-  with a private address of Docker's. A service that allows more in the local network, such as Home Assistant with `trusted_networks`,
-  would count them in. Don't use such exceptions, or publish the hostname in DNS only with an IPv4 address.
+* Without [`TINYPKI_IPV6`](setup-guide.md#ipv6), people who connect over IPv6 appear in `X-Forwarded-For` with a private address of
+  Docker's. A service that allows more in the local network, such as Home Assistant with `trusted_networks`, would count them in.
 * Connections can only be upgraded to WebSocket, not to other protocols, such as `h2c`.
 * An open WebSocket isn't checked again until it's closed, which Caddy does after an hour. After revoking a certificate, existing
   connections can last that long; restart `gateway` to close them at once.
