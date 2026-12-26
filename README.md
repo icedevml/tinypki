@@ -41,6 +41,9 @@ a separate application that uses only the public JSON API served by the backend 
 
 ## Quick start
 
+To install it for real use on the Internet, follow the [Tutorial](docs/tutorial.md): it's the recommended setup, with a public wildcard
+certificate. This is the shortest way to a running instance:
+
 ```
 curl -O https://raw.githubusercontent.com/tinypki/tinypki/v4.1.0/compose.yml
 echo "TINYPKI_VERSION=4.1.0" > .env
@@ -71,6 +74,7 @@ More recent versions will most likely also work fine.
 
 ## Documentation
 
+* [Tutorial](docs/tutorial.md) - the recommended installation from scratch, step by step, with a public wildcard certificate;
 * [Demo Guide](docs/demo-guide.md) - a minimal guide if you want to quickly setup the project to try it on;
 * [Setup Guide](docs/setup-guide.md) - the full setup guide;
 * [Migrating existing Step CA](docs/migration.md) - moving an existing Step CA instance into the bundle;

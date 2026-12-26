@@ -209,7 +209,7 @@ There are three ways to get the certificates that the portal and the services id
 | Names of services become public | no | **yes**, in Certificate Transparency logs | no, only `*.example.com` |
 | Needs | nothing; no public CA is ever contacted | public DNS records, port 80 open to the Internet | an account with a DNS provider that has an API |
 
-For a gateway on the Internet, `dns-01` is the best choice.
+For a gateway on the Internet, `dns-01` is the best choice. The [Tutorial](tutorial.md) shows it step by step, with OVH and other DNS providers.
 
 The panel's certificate is always from your CA, whose root administrators need to have anyway. Whoever signs in, signs in with a
 certificate of your CA, whatever you choose here. There is no fallback: if a public CA refuses, the portal or the service can't be
