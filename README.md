@@ -1,7 +1,12 @@
 # TinyPKI
 
-Convenience wrapper for [Step CA](https://smallstep.com/docs/step-ca/) to facilitate the usage of mTLS for small businesses and home labs, with significantly
-minimized hassle.
+**Self-hosted mTLS gateway with its own certificate authority.** Publish internal websites on the Internet, and let in only people and
+devices whose certificate you issued. For small businesses and home labs.
+
+TinyPKI covers the whole path: people get a certificate in their browser, with an invitation or by signing in at GitHub, Google or your
+own identity provider. The gateway checks it with every request, and you decide who can use which service. Revoking a certificate ends
+access with the next request. The certificates come from [Step CA](https://smallstep.com/docs/step-ca/), either the bundled one or one
+that you already have.
 
 <img width="1600" height="914" alt="The certificates page of the TinyPKI panel" src="docs/img/dashboard.png" />
 
